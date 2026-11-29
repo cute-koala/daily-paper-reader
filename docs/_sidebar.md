@@ -1,6 +1,9 @@
 * <a class="dpr-sidebar-root-link" href="#/">首页</a>
 * <a class="dpr-sidebar-root-link dpr-sidebar-noactive-link" href="javascript:void(0)" data-dpr-hash="#/tutorial/README">使用教程</a>
 * Daily Papers
+  * 2026-11-29 <!--dpr-date:20261129-->
+    * 速读区
+      * <a class="dpr-sidebar-item-link dpr-sidebar-item-structured" href="#/202611/29/2611.32900v1-motion-conditioned-world-modeling-for-embodied-visual-tracking" data-sidebar-item="{&quot;title&quot;: &quot;Motion Conditioned World Modeling for Embodied Visual Tracking&quot;, &quot;link&quot;: &quot;https://arxiv.org/abs/2611.32900v1-motion-conditioned-world-modeling-for-embodied-visual-tracking&quot;, &quot;score&quot;: &quot;7.0&quot;, &quot;tags&quot;: [{&quot;kind&quot;: &quot;query&quot;, &quot;label&quot;: &quot;vot&quot;}], &quot;evidence&quot;: &quot;面向具身视觉跟踪的运动条件世界建模&quot;}">Motion Conditioned World Modeling for Embodied Visual Tracking</a>
   * 2026-11-28 <!--dpr-date:20261128-->
     * 精读区
       * <a class="dpr-sidebar-item-link dpr-sidebar-item-structured" href="#/202611/28/2611.34084v1-taco-rethinking-correlation-for-visual-tracking-on-edge-devices" data-sidebar-item="{&quot;title&quot;: &quot;TaCo: Rethinking Correlation for Visual Tracking on Edge Devices&quot;, &quot;link&quot;: &quot;https://arxiv.org/abs/2611.34084v1-taco-rethinking-correlation-for-visual-tracking-on-edge-devices&quot;, &quot;score&quot;: &quot;9.0&quot;, &quot;tags&quot;: [{&quot;kind&quot;: &quot;query&quot;, &quot;label&quot;: &quot;vot&quot;}], &quot;evidence&quot;: &quot;面向边缘设备的视觉目标跟踪器设计&quot;}">TaCo: Rethinking Correlation for Visual Tracking on Edge Devices</a>
