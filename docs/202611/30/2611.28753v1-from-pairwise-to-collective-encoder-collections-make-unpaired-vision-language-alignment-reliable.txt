@@ -1,0 +1,5236 @@
+From Pairwise to Collective: Encoder Collections
+Make Unpaired Vision-Language Alignment Reliable
+Xuanhua Yin* Shunqi Mao
+Chuanzhi Xu
+Boyu Wei
+Wei Guo
+Weidong Cai
+School of Computer Science, The University of Sydney
+Sydney, NSW 2006, Australia
+ Project
+§ Code
+a Encoder collection
+A chef slides
+a pizza into
+a brick oven.
+❄
+DINOv2-B
+❄
+iBOT-B
+❄
+DINOv3
++4 more
+❄
+MPNet
+❄Qwen3-Emb
+❄Qwen3-Gen
+no image–text pairs
+C
+b Street with buses
+iBOT-B → MPNet
+GeoWarP
+“A herd of zebras
+is grazing in a
+grassy field.”
+ConsensusAlign
+“A bus pulls up to
+a group of people
+and a sidewalk.”
+c COCO grid, every run
+fails
+ConsensusAlign
+Restarts-4
+GeoWarP
+mini-vec2vec
+UCCA
+0.003
+0.01
+0.05
+0.2
+Figure 1. From pairwise to collective alignment. (a) One bridge serves all encoder pairs. (b) COCO rank-1 retrieval for iBOT-B/MPNet;
+both captions belong to other images. (c) One dot per encoder pair and seed on the 7 × 3 grid; FOSCTTM > 0.05 marks failure.
+Abstract
+Strong vision and text encoders can be trained independently,
+but their representations are not directly comparable. Con-
+necting them usually requires paired image-text data, which
+may be unavailable. Unpaired alignment instead fits a map
+between a vision and a text encoder from feature-space ge-
+ometry alone, enabling text-based retrieval and zero-shot
+classification without paired data. Treating each pair in-
+dependently leads to fragile searches, repeated fitting, and
+uncertain map quality. A collection of encoders supplies
+additional supervision: all vision encoders embed the same
+images and all text encoders the same texts. Correspon-
+dences within each modality are therefore known exactly,
+while the cross-modal correspondence remains hidden. Con-
+sensusAlign pools each modality into a shared space, fits
+one unpaired cross-modal bridge, and transfers it in closed
+form to every encoder pair. New encoders join through same-
+modality fitting without repeating the cross-modal search.
+On 21 vision-text encoder pairs and five seeds, pooled fitting
+aligns every pair, whereas pairwise fits fail in 68 of 105 pair-
+seed cells. Mean alignment error (FOSCTTM) falls from
+0.1457 to 0.0099, and zero-shot accuracy nearly doubles on
+ten datasets. Gains persist across the tested within-modality
+pooling constructions with a WP bridge. New corpora reuse
+the bridge through native maps fitted to unlabeled target fea-
+tures from every source encoder. Agreement with separately
+fitted reference maps detects failures on COCO.
+*Email: xuanhua.yin@sydney.edu.au.
+1. Introduction
+Self-supervised vision encoders such as DINOv3, Franca
+and I-JEPA learn strong image representations without cap-
+tions [5, 10, 23, 57, 63], while sentence encoders provide text
+representations [49]. Independent training leaves their coor-
+dinate systems unaligned. Text-based retrieval and zero-shot
+classification require a map from these vision features into a
+text encoder’s space. This map provides a language interface.
+Such interfaces are usually built from paired image-text data.
+CLIP learns a joint image-text space from hundreds of mil-
+lions of pairs [47], while ASIF connects frozen encoders
+through paired anchors [42]. Images and texts are often
+available as separate, unmatched collections.
+Unpaired alignment fits this map without image-text pairs.
+GeoWarP [54] aligns one vision encoder with one text en-
+coder by Wasserstein Procrustes (WP), which alternates
+matching a batch of images to a batch of texts with fitting
+an orthogonal map to the matches. UCCA and vec2vec use
+other objectives [7, 28]. These methods treat alignment as
+a search between two feature clouds, using distributional
+evidence from the chosen pair alone. The search is fragile:
+on our COCO grid of seven vision configurations and three
+text encoders, pairwise WP fails in 65% of the pair-seed
+cells (FOSCTTM > 0.05). The WP objective can be high
+even for incorrect image-text matches. Aligning every pair
+independently also requires MN cross-modal fits for M
+vision and N text encoders.
+A collection provides additional information through
+shared inputs within each modality. We run all vision en-
+1
+arXiv:2611.28753v1  [cs.CV]  21 Nov 2026
+
+
+coders on the same images and all text encoders on the same
+texts. The known item correspondences let us pool the en-
+coders’ representations into one space per modality before
+cross-modal fitting. The resulting cross-modal search uses
+the combined geometry of the collection. In the base COCO
+collection, the pooled image and text spaces have more simi-
+lar geometry than any native encoder pair. This observation
+motivates aligning the two pooled spaces (Figure 1).
+We propose ConsensusAlign, which constructs these
+pooled spaces by concatenation and principal component
+analysis (PCA), then fits one unpaired WP bridge between
+them. A closed-form orthogonal Procrustes fit uses the
+known item correspondences to map each encoder into its
+own pooled space. Composing these maps with the bridge
+produces a native map for every vision-text pair, so inference
+uses only the two target encoders and one matrix. For het-
+erogeneous collections, within-modality agreement weights
+reduce the contribution of outlying encoders. An optional
+diagnostic compares candidate matches with those from sep-
+arately fitted pairwise reference maps.
+We evaluated seven vision configurations and three text
+encoders on COCO, fitting on disjoint image and text halves
+so that no fitting image has its caption in the text pool. Across
+five seeds, each pooled fit aligns all 21 encoder pairs. Mean
+FOSCTTM falls from 0.1457 to 0.0099, and fitting from
+stored features takes roughly the time of one pairwise fit.
+Average zero-shot classification accuracy nearly doubles on
+ten datasets. The bridge supports new encoders and corpora
+through same-modality fitting without another cross-modal
+search. Our contributions are:
+• We identify the exact within-modality correspondences in
+a collection of frozen unimodal encoders as a supervision
+source for unpaired vision-language alignment.
+• We propose ConsensusAlign, which pools each modality,
+fits one cross-modal bridge and constructs native maps for
+every encoder pair in closed form. One fit replaces one
+search per pair.
+• Across 21 encoder pairs and five seeds, pooled fitting
+reduces alignment failures from 68/105 with pairwise WP
+to 0/105. Average zero-shot accuracy on ten datasets rises
+from 10.9% to 19.6%, and the bridge transfers to new
+encoders and corpora without another cross-modal search.
+2. Related Work
+Multimodal Spaces and Language Interfaces.
+The stan-
+dard language interface of a vision encoder is a joint image-
+text space. CLIP, ALIGN, LiT and SigLIP learn such spaces
+from hundreds of millions of pairs [29, 47, 61, 77, 78], and
+ImageBind, LanguageBind and related systems bind further
+modalities to them or fuse their features [19, 73, 74, 82].
+Text-to-Concept and GPUA map a unimodal encoder into
+a pretrained vision-language model (VLM) and use its text
+tower as the interface [38, 76]. In both cases the interface
+rests on paired supervision. We build this interface from uni-
+modal encoder collections and include a VLM as an optional
+member.
+Aligning Two Frozen Encoders with Few or No Pairs.
+A cheaper route keeps two frozen encoders and fits a map
+between them. ASIF, Local CKA, STRUCTURE, SUE and
+SOTAlign do so from a few paired anchors or a paired
+teacher [21, 37, 42, 51, 69]. Without any pair, the map
+must come from the geometry of the two spaces alone.
+Related searches in bilingual lexicon induction use adver-
+sarial initialization, self-learning, Gromov-Wasserstein dis-
+tances and Wasserstein Procrustes with Sinkhorn match-
+ing [3, 4, 13, 15, 20, 46], and can fail even when a linear
+map exists [22]. Recent work carries this approach across
+modalities: vec2vec and mini-vec2vec translate between text
+embedding spaces [16, 28], Blind Match and RankAlign
+match class prototypes to class names [53, 80], MACK and
+MASK learn unpaired image-text matching through word-
+level bridges [26, 71], and GeoWarP and UCCA align a
+vision encoder with a text encoder [7, 54]. Encoder-level
+pairwise alignment fits one map from two feature distribu-
+tions. We apply WP to two pooled spaces built from the
+encoder collection, so that one search serves every encoder
+pair.
+Representation Similarity and Multi-Space Alignment.
+The Platonic Representation Hypothesis concerns shared
+geometry across independently trained models [6, 27];
+SVCCA, PWCCA and centered kernel alignment (CKA)
+measure representation similarity on corresponding in-
+puts [30, 39, 48]. Relative representations, latent transla-
+tion and atlas construction connect spaces through shared
+anchors [14, 35, 40]. Multi-space methods include unsuper-
+vised multilingual hyperalignment and barycenter alignment,
+as well as generalized Procrustes constructions [1, 2, 33].
+Combining several embeddings of the same words also pro-
+duces NLP meta-embeddings [8, 72]. Our setting supplies
+exact correspondences within each modality, where the en-
+coders process the same inputs. We use these correspon-
+dences to pool each side and reserve the unpaired search
+for one cross-modal bridge. Concatenation-PCA, GPA and
+known-ID hyperalignment are alternative constructions un-
+der this resource.
+3. Method
+ConsensusAlign uses known within-modality correspon-
+dences to construct shared image and text spaces, fits one
+WP bridge between them, and distributes it to native encoder
+pairs (Figure 2). For heterogeneous collections, member
+agreement sets each encoder’s weight. The fitted bridge can
+be reused for new encoders and corpora. A separate, optional
+2
+
+
+(a) Overview
+❄DINOv2-B
+❄
+iBOT-B
+more
+Pooled images
+Pooled texts
+A chef slides
+a pizza into
+a brick oven.
+❄
+MPNet
+❄Qwen3-Emb
+more
+A surfer rides…
+A chef slides…
+A dog catches…
+same image
+same text
+Shared
+bridge
+(b) Pool within each modality
+PCA
+PCA
+A chef slides…
+(c) Fit one bridge
+update
+rematch
+(d) Distribute to native pairs
+❄iBOT-B
+same
+images
+❄MPNet
+same
+texts
+=
+Qwen3-Emb
+MPNet
+DINOv2-B
+W
+W
+iBOT-B
+W
+W
+DINOv3
+W
+W
+DINOv2-S
+W
+W
+Inference
+A cat sits on the grass.
+❄iBOT-B
+❄MPNet
+cos
+(e) Check a map without pairs
+WWP WWP WWP WWP
+WWP
+W
+WWP WWP
+✕
+Figure 2. The ConsensusAlign pipeline. Circles are images, squares are texts, colors mark encoders, and gold marks the bridge C. (a–b)
+Shared inputs permit modality pooling by (1), with unit weights or agreement weights (6). (c) WP fits one bridge by alternating assignment
+and map updates (2). (d) Closed-form factors give Wvℓ= QvCR⊤
+ℓ(3); a new encoder needs only its own factor. (e) Optional diagnosis
+adds pairwise WP reference fits and compares their assignments with the candidate’s (Sec. 3.5). Graphics are schematic.
+diagnostic uses reference maps to assess alignment quality
+without image-text pairs.
+3.1. Problem Formulation
+Let V and L contain M frozen vision encoders and N frozen
+text encoders. Every vision encoder processes the same nx
+images, and every text encoder the same ny texts. Their
+features are Xv ∈Rnx×dv and Yℓ∈Rny×dℓ. We center
+each matrix using its column mean on the fitting data, the
+fitting mean, and normalize its rows. Row i of every Xv
+describes the same image, and row j of every Yℓthe same
+text. The images and texts come from disjoint corpus halves,
+so no fitting image has its caption among the fitting texts.
+We seek a map Wvℓ∈Rdv×dℓfor each requested pair, so
+that new images from v can be compared with new texts from
+ℓ. Known row identities supervise each pool; cross-modal
+matches are inferred during bridge fitting.
+3.2. Shared Spaces and a Single Bridge
+Constructing Shared Spaces.
+Native vectors can have
+different dimensions and coordinate axes. Horizontal con-
+catenation combines their information along the known item
+rows before choosing a shared basis. We reduce the resulting
+representation to d = 768 dimensions by PCA. On the vision
+side:
+TV =
+1
+√
+M [ wvXv ]v∈V,
+ZV = HTV PV ,
+(1)
+where brackets denote horizontal concatenation, H = Inx −
+1
+nx 11⊤centers columns, and PV contains the leading d
+right singular vectors of HTV , without whitening. The text
+side gives ZL in the same way. The base collection uses
+wv = wℓ= 1, and Sec. 3.3 gives weights for heterogeneous
+collections. The extra centering removes the column mean
+left by row normalization.
+Aligning the Shared Spaces.
+The two pools have separate
+coordinate systems and no observed image-text matches. We
+fit an orthogonal bridge C ∈O(d) between the two pools
+with Wasserstein Procrustes (WP) [20, 54]. For the centered,
+row-normalized pooled features eZV , eZL, WP optimizes:
+max
+C∈O(d), π∈Πb
+1
+b
+b
+X
+i=1
+  eZV [I] C eZL[J]⊤
+i,π(i),
+(2)
+where I, J index independent image and text batches of size
+b, and Πb is the set of permutations. WP alternates a Hungar-
+ian assignment for π with an orthogonal Procrustes update
+for C. We write Hung(S) = arg maxπ∈Πb
+P
+i Si,π(i) for
+the assignment of a score matrix S. WP centers and row-
+normalizes the PCA features for this matching step. The
+native factors below use the raw PCA coordinates ZV , ZL.
+The two steps thus share a basis but use different normal-
+ization. Distribution retains the fitted matrix C, and native
+fitting means are stored separately for inference. On COCO,
+both pooled and pairwise WP use 30 geometric centers, 30
+initialization restarts, batches of 10,000 and 100 refinement
+updates. Pooling changes only the input spaces.
+With k paired anchors, we project them into the pools
+using the fixed PCA bases and include them in WP initial-
+ization and updates. All encoders share the same k physical
+pairs. A VLM joins through its two towers, added to the
+corresponding pools before fitting a new bridge.
+Native Maps and Inference.
+The bridge acts on pooled
+coordinates, so each encoder needs a map into its pool.
+3
+
+
+Known item identities give closed-form maps into each
+pool [25, 55]:
+Qv = polar(X⊤
+v ZV ),
+Rℓ= polar(Y ⊤
+ℓZL),
+Wvℓ= QvCR⊤
+ℓ.
+(3)
+For a thin SVD A = UAΣAV ⊤
+A , polar(A) = UAV ⊤
+A . The
+factor Qv ∈Rdv×d maximizes tr(Q⊤X⊤
+v ZV ) over semi-
+orthogonal Q, and Rℓis analogous. Their cross-covariances
+use observed row correspondences, so these fits need no
+estimated permutation. Each encoder requires one factor
+against its own pool, and all cross-modal search for align-
+ment remains in C.
+The
+bilinear
+score
+factorizes
+as
+xvWvℓy⊤
+ℓ
+=
+(xvQvC)(yℓRℓ)⊤:
+every native pair uses the same
+bridge between its two pooled coordinates. At inference,
+we center xv, yℓwith their fitting means and normalize their
+rows to ˆxv, ˆyℓ. Their score is cos(ˆxvWvℓ, ˆyℓ). We form Wvℓ
+once; its rank is at most d. Other collection members affect
+the deployed pair through this matrix. Only the two target
+encoders run on a new query. Cosine between ˆxvQvC and
+ˆyℓRℓshares the deployed score’s numerator but normalizes
+the projected vectors. The native-factor ablation in Sec. 4.3
+uses this factored cosine to compare distribution factors
+under fixed bridges.
+3.3. Weighting Heterogeneous Collections
+Different encoders can disagree about which images or texts
+are similar. We use agreement within each modality to re-
+duce the influence of outlying members. The pooled Gram
+matrix shows how each member contributes before PCA:
+KV = HTV T ⊤
+V H = 1
+M
+X
+v∈V
+w2
+vKv,
+Kv = HXvX⊤
+v H.
+(4)
+Independent orthogonal changes of native feature axes pre-
+serve each member’s inner products and thus leave KV un-
+changed. Pooling combines how the members relate the
+same items, with weights controlling each contribution.
+For
+centered
+Gram
+matrices,
+linear
+CKA
+is
+⟨A, B⟩F /(∥A∥F ∥B∥F ).
+Expanding this inner prod-
+uct against any nonzero centered reference Gram matrix K⋆
+on the same items gives:
+CKA(KV , K⋆) = γ
+X
+v
+αv CKA(Kv, K⋆),
+(5)
+where αv = w2
+v∥Kv∥F / P
+u w2
+u∥Ku∥F sum to one and γ =
+P
+u w2
+u∥Ku∥F /(M∥KV ∥F ) ≥1 by the triangle inequality.
+The pooled kernel therefore has at least the norm-weighted
+mean CKA of its members. PCA retains its best rank-d
+approximation ZV Z⊤
+V , and Sec. 4.3 tests the geometry after
+this truncation. High-norm members contribute more to the
+mean, motivating weights that attenuate members with little
+shared structure:
+κv =
+1
+M −1
+X
+u̸=v
+CKA(Kv, Ku),
+wv = min(1, κv/κmed)2,
+(6)
+where CKA is linear centered kernel alignment [30] and
+κmed is the upper median member agreement. The weight
+enters Equation (4) squared, attenuating outliers to the fourth
+power of their relative agreement. We compute text weights
+in the same way and use unit weights for fewer than three
+members. The reference kernel K⋆serves only the analysis.
+Weight computation uses within-modality features on known
+matching items. We estimate agreement on at most 8,000
+shared fitting rows, selected with generator seed 0.
+3.4. Reusing the Bridge
+Once the bridge is fitted, a new encoder only needs a map
+into its modality’s pooled space. For a new corpus, we keep
+these coordinate systems and the bridge fixed while refitting
+the native factors.
+A new vision encoder u /∈V embeds the fitting im-
+ages and receives Qu = polar(X⊤
+u ZV ). Its maps Wuℓ=
+QuCR⊤
+ℓreuse the bridge and text factors. Text encoders
+attach likewise. Attachment keeps both source pools and the
+bridge fixed.
+On a new corpus, we keep the source PCA bases, weights,
+bridge and concatenation means µV = 1⊤TV /nx. Target
+features use their own fitting means and form T ′
+V by Equa-
+tion (1). We project them as Z′
+V = (T ′
+V −1µV )PV and refit
+Q′
+v = polar(X′⊤
+v Z′
+V ). Text factors are refitted in the same
+way. These fits use only same-modality correspondences.
+Recomputing PCA on the target modalities would change
+the coordinate systems joined by C. Reuse preserves the
+source bases and adapts the native factors. Corpus adaptation
+extracts target features with every source encoder, then refits
+the native factors in the frozen coordinates.
+3.5. Assessing Maps Without Pairs
+The WP objective can be high even when image-text matches
+are wrong. To assess map quality without true pairs, we
+ask whether other encoder pairs support the same matches.
+This optional diagnostic uses separately fitted pairwise WP
+reference maps.
+For e = (v, ℓ), let E−e = {(v′, ℓ′) : v′̸ = v, ℓ′̸ = ℓ}
+contain the pairs that share neither endpoint configuration
+with e. Reference families can overlap. Scores are indexed
+by the same item identities, so averaging takes place in a
+common item space despite differing feature dimensions.
+On common unpaired batches (I, J) of size b, the reference
+score is:
+¯S−e =
+1
+|E−e|
+X
+(v′,ℓ′)∈E−e
+Xv′[I]W WP
+v′ℓ′ Yℓ′[J]⊤.
+(7)
+4
+
+
+The assignment from (7) is π−e = Hung( ¯S−e). A candi-
+date W gives πW = Hung(Xv[I]WYℓ[J]⊤) and agreement
+a(W) = b−1 P
+i 1[πW (i) = π−e(i)]. Both use raw bilinear
+scores. Agreement measures support for the candidate’s item
+matches from encoders outside that pair. On COCO, we fit
+21 reference maps once per seed and share them across can-
+didates. Each target uses its 12 encoder-disjoint references.
+These cheaper fits use batches of 5,000, 30 initialization
+restarts and 30 refinement updates. Their fitting and assign-
+ment costs are additional to alignment. Section 4.3 evaluates
+how well agreement ranks candidate maps.
+4. Experiments
+4.1. Setup
+Encoders and Data.
+We evaluate seven vision config-
+urations and three text encoders on COCO, forming 21
+vision-text pairs. The vision configurations are DINOv2-
+B/G [44], DINOv3-7B [57], Franca-G with CLS and mean
+read-out [63] and iBOT-Swin/B [81]. The text encoders are
+MPNet [58], Qwen3-Embedding-8B [79] and Qwen3-8B
+generative features [70]. The grid uses unimodally trained
+encoders. COCO train2014 is split into disjoint image and
+text halves of about 41k items each [34, 54], so no fitting
+image has its caption in the text half. The 40,504 COCO
+validation pairs serve for development and evaluation. The
+base method pools all ten encoders with unit weights and
+d = 768.
+Baselines.
+Zero-pair: GeoWarP [54], Restarts-4 (the best
+of four shorter WP fits by objective), mini-vec2vec [16],
+vec2vec [28], UCCA [7], unaligned shared-component
+analysis (SCA) [60], and the classical bilingual aligners
+VecMap [4], MUSE [13] and Gromov-Wasserstein fol-
+lowed by WP [3]. Few-pair: ASIF [42], LocalCKA [37],
+SUE [69], STRUCTURE [21] and SOTAlign [51], plus lin-
+ear and orthogonal maps. Same-resource controls use these
+within-modality correspondences with alternative construc-
+tions: generalized Procrustes pooling, known-ID hyperalign-
+ment [1, 2] and a graph coordination of pairwise maps. All
+baseline scores come from our runs; UCCA uses the settings
+of its paper.
+Protocols and Metrics.
+FOSCTTM is the fraction of texts
+ranked above an image’s true caption, so 0 is perfect and
+0.5 is chance, and a pair-seed cell fails when it exceeds 0.05.
+Grid results report the mean and sample SD of five seed-level
+means over 21 pairs (Tab. 1). Downstream evaluation uses
+the six vision configurations other than DINOv3, crossed
+with MPNet and Qwen3-Embedding-8B, for which evalua-
+tion features were prepared. AVG10 averages top-1 accuracy
+on ImageNet-1k, Food-101, Flowers102, DTD, EuroSAT,
+Oxford-IIIT Pets, Caltech101, FGVC Aircraft, STL-10 and
+GTSRB. We also report ImageNet-1k alone and R@1 on the
+1k-image/5k-caption Flickr30k split [75]. Few-pair compar-
+isons use DINOv2-B/Qwen3-generative, k known pairs and
+three seeds [54] (Figure 4a).
+4.2. Main Results
+Pooling improves both failed and usable interfaces (Tab. 1
+and Figure 3). The iBOT-B row shows independent fits re-
+maining poor across its text encoders while pooling aligns
+the same frozen features. Even the worst pooled cell has
+FOSCTTM 0.0256. On the 21 downstream pair-seed cells
+where WP already succeeds, AVG10 rises from 15.4% to
+21.4% and image-to-text R@1 from 12.2% to 26.3%, aver-
+aging first within each seed and then over five seeds. Classi-
+fication improves on all ten datasets; STL-10 and Caltech101
+gain most, while Aircraft and GTSRB remain weak even
+with paired orthogonal fitting.
+The expensive search is shared across native interfaces.
+From stored features on one 20-core CPU at seed 0, the
+pooled pipeline takes 36.0 min, compared with 35.9 min for
+one pairwise WP fit. Native-factor construction takes 2.5 s;
+the factors are then reused across encoder pairs. Optional
+diagnosis requires additional reference fits.
+On DINOv2-B/Qwen3-generative, paired anchors refine
+usable pairwise and pooled zero-pair interfaces (Figure 4a).
+Anchors fix some cross-modal identities; pooling changes
+the geometry used to infer the remaining matches. Their
+combination gives the lowest error at every shared budget,
+also against an orthogonal map on the same pooled features
+and pairs. On the harder iBOT-B/MPNet pair, WP with 1,000
+anchors reaches 0.0227, compared with 0.0198 for zero-pair
+pooling.
+4.3. Mechanism and Reliability
+The controls show that the benefit survives different uses of
+the within-modality correspondences (Tab. 2). WP remains
+more reliable than the tested bridge replacements on the
+same concat-PCA pools. Propagating one pairwise bridge
+through the same correspondences gives a grid mean above
+0.05 for 64 of 103 hub choices. Reducing each encoder to
+768 dimensions before pairwise WP leaves 13 of 21 seed-0
+cells failed. Projection size is flexible within the tested range:
+a matched two-seed sweep from 256 to 1,536 dimensions
+retains zero failures, with FOSCTTM between 0.0062 and
+0.0085.
+The geometry measurements explain why pooling helps
+this search. On COCO validation, the base pooled spaces
+have linear CKA 0.73, above the 0.48–0.68 range of na-
+tive pairs [30, 54]. Across 39 unit-weight vision-subset fits
+spanning 3 seeds, CKA and grid-mean FOSCTTM have
+Spearman correlation −0.88. Subset CKA tracks the mem-
+ber mean rather than the best member, consistent with the
+aggregate geometry in Equation (5). The collection’s com-
+5
+
+
+Table 1. Alignment and downstream performance. FOSCTTM mean±SD; downstream in %. Bold: best zero-pair result. The paired
+reference uses 41,391 true training pairs.
+Fit
+Failed
+IN-1k
+Flickr30k R@1 ↑
+Method
+seeds
+FOSCTTM ↓
+cells ↓
+AVG10 ↑
+↑
+I→T
+T→I
+VecMap [4]
+5
+0.3352±0.0169
+105/105
+3.5
+0.4
+0.3
+0.3
+MUSE [13]
+5
+0.4310±0.0190
+105/105
+3.5
+0.4
+0.3
+0.3
+GW + WP [3]
+5
+0.4667±0.0396
+103/105
+3.3
+0.2
+0.2
+0.2
+Unaligned SCA [60]
+5
+0.4929±0.0038
+105/105
+3.2
+0.1
+0.1
+0.1
+vec2vec [28]
+5
+0.4782±0.0242
+105/105
+3.2
+0.1
+0.1
+0.1
+mini-vec2vec [16]
+5
+0.2304±0.0082
+102/105
+6.2
+1.0
+1.1
+1.1
+GeoWarP [54]
+5
+0.1457±0.0151
+68/105
+10.9
+4.3
+6.2
+5.3
+Restarts-4
+5
+0.1274±0.0060
+65/105
+11.6
+4.4
+5.9
+5.2
+UCCA [7]
+5
+0.3304±0.0139
+105/105
+3.5
+0.1
+0.2
+0.1
+ConsensusAlign
+5
+0.0099±0.0040
+0/105
+19.6
+12.1
+22.0
+18.9
+Paired orthogonal [55]
+5
+0.0036±0.0000
+0/105
+24.7
+19.3
+36.0
+29.2
+B
+G
+7B
+CLS
+mean
+Swin
+B
+GeoWarP
+mini-vec2vec
+UCCA
+ConsensusAlign
+DINOv2
+DINOv3
+Franca
+iBOT
+(a) Recovery across model pairs and seeds
+0.002
+0.01
+0.05
+0.2
+0.65
+0.005
+0.05
+0.3
+pairwise FOSCTTM
+-0.04
+0.00
+0.04
+0.08
+Δ objective
+pooled − pairwise
+(b) Native objective
+WP ok  13/38
+WP fails  44/48
+chance  2/17
+FOSCTTM ↓ (log scale)
+Figure 3. Pooling recovers the grid, while native objective preference depends on the failure regime. (a) COCO validation FOSCTTM
+for seven vision configurations, three text encoders and five seeds (log color scale); ConsensusAlign uses the uniform 7 × 3 pool. (b) Native
+WP objective of polar(Wvℓ) minus that of the pairwise map, against pairwise FOSCTTM (103 cells with stored maps). The projected
+pooled map scores higher in 44/48 non-chance failures, but only 2/17 near-chance cells. Dashed lines mark the failure (0.05) and near-chance
+(0.3) cutoffs.
+position therefore matters to the pooled search.
+This dependence on membership is visible in Figure 5.
+Adding encoders does not improve alignment monotonically.
+The two MAE configurations [23] have both low member
+agreement and poor attachment quality; unit weights let
+their geometry enter the pool at full strength. Agreement
+weighting attenuates those contributions and removes the
+observed collapses in the expanded collection. Its mean
+FOSCTTM remains 0.0126, against 0.0099 for the base
+pool. In this expansion, weighting improves tolerance of
+heterogeneous additions, while the smaller base collection
+remains the more accurate interface.
+The changed geometry also reduces initialization sensi-
+tivity. Four pooled restarts reach FOSCTTM 0.0110 with no
+failed cell; one restart fails on 3/105 cells, against 58/63 for
+native fits on three seeds. The native-objective analysis in
+Figure 3b further distinguishes search failures from objective
+mismatch. We evaluate polar(Wvℓ) to satisfy native WP’s
+semi-orthogonal constraint when both native dimensions ex-
+ceed d; the maximum FOSCTTM change is about 5 × 10−6.
+In the 48 non-chance failures, five native WP updates from
+the projected pooled map reach a higher objective than the
+original pairwise solution; updates from that solution change
+its objective by less than 0.0006. The pooled construction
+supplies better native initializations.
+Near-chance failures also show objective mismatch: the
+native objective can prefer the incorrect map to the projected
+pooled map (Figure 3b). Further optimization of that ob-
+jective need not improve semantic matching. Assignment
+agreement provides evidence from other encoder pairs when
+objective value and alignment quality disagree. On 161 sep-
+arately fitted COCO candidates, 124 fail; agreement ranks
+failures against successes with AUROC 0.974, compared
+with 0.873 for the objective. This tests cross-encoder sup-
+port for item matches, using the encoder-disjoint references
+defined in Sec. 3.5.
+Distributing the bridge to native maps incurs a quality
+cost. On five matched seeds with fixed cached bridges,
+pooled-space retrieval using every encoder at inference
+reaches FOSCTTM 0.0060.
+Native-factor arms score
+6
+
+
+1
+10
+100
+1,000
+Paired anchors (k)
+0.005
+0.01
+0.05
+0.2
+0.5
+FOSCTTM ↓ (log)
+(a) FOSCTTM against known pairs
+Linear
+Orthogonal
+ASIF
+LocalCKA
+GeoWarP + k
+STRUCTURE
+SOTAlign
+SUE
+Ours + k
+Ours (0 pairs)
+(b) Retrieval on COCO validation
+GeoWarP
+A bunch of types of food that are sitting
+on a plate.
+ConsensusAlign
+A living room next to a kitchen and a
+dinning room.
+Query text: “a traffic light on the same pole as a street light”
+GeoWarP
+ConsensusAlign
+Figure 4. Few-pair alignment and bidirectional retrieval. (a) Few-pair alignment on DINOv2-B/Qwen3-generative for all eight paired-
+anchor baselines and ConsensusAlign+k, three seeds per curve and budget, with shading for the sample SD. On this target pair, the zero-pair
+pooled fit (dashed) matches orthogonal fitting with 200 to 500 true pairs. (b) Retrieval with iBOT-B/MPNet on the COCO validation gallery
+for method-independent medoid queries: the rank-1 caption of an image query, and the top-3 images of a caption query.
+Table 2. Collection and bridge controls. Five seeds on 21 COCO
+pairs; FOSCTTM mean±SD and failed cells (> 0.05).
+Method
+FOSCTTM ↓
+Failed
+Collective construction using WP [54]
+ConsensusAlign
+0.0099±0.0040
+0/105
+GPA [1]
+0.0104±0.0045
+0/105
+Known-ID hyperalignment [2]
+0.0118±0.0049
+0/105
+Graph coordination (control)
+0.0151±0.0064
+0/105
+Bridge on fixed concat-PCA pools
+VecMap [4]
+0.3424±0.1019
+105/105
+MUSE [13]
+0.4750±0.2491
+105/105
+GW + WP [3]
+0.3811±0.1369
+105/105
+mini-vec2vec [16]
+0.1072±0.0351
+94/105
+vec2vec [28]
+0.4358±0.0734
+105/105
+UCCA [7]
+0.2015±0.0084
+105/105
+cos(fv(ˆxv)C, gℓ(ˆyℓ)): orthogonal factors on one encoder
+pair give 0.0098, while least squares and an MLP both give
+0.0079. These regressors use only the known native-to-pool
+correspondences. Improving the factors narrows the retrieval
+gap without changing the bridge, and all arms retain zero
+alignment failures.
+4.4. Generalization and Limitations
+Reuse separates cross-modal search from native calibration.
+New encoders in Tab. 3a fit only their same-modality fac-
+tor, keeping the source pools and bridge fixed. The cross-
+product and polar fit take 0.2–1.0 s after feature extraction.
+Attachment FOSCTTM averages three text targets per seed;
+AVG10 averages two. I-JEPA-H [5] attaches below the fail-
+ure threshold, while MAE remains weak. On SPC, DCI
+and DOCCI [31, 43, 62] (8k–20k images before splitting),
+Tab. 3b compares fresh bridges with COCO-bridge reuse and
+refitted native factors, all scored on COCO validation. Fresh
+pooled fits fail on DCI and DOCCI, while reuse succeeds.
+The held-out column scores target pairs entering no fit: its
+mean stays below 0.05 on every corpus, while fresh pooled
+fits exceed 0.1 on the same target split for DCI and DOCCI.
+Fixed source coordinates let unlabeled target inputs calibrate
+native factors without a new cross-modal search. Pooling
+the corpus union also yields a successful fresh fit (Tab. 4).
+A separate English-Chinese experiment tests the construc-
+tion with sentence encoders [13, 50]. We fit a new bridge
+between five encoders per language on disjoint TED halves
+of 30k sentences. The pooled fits recover the language grid
+over five seeds (Tab. 4). At seed 0, English-to-Chinese R@1
+is 89.5%, close to the 92.9% paired reference. The same di-
+agnostic separates failed maps, scoring at most 0.0028, from
+successful maps, scoring at least 0.077. Both pooling and
+diagnostic voting use item identities within each language,
+so their definitions carry over. A cutoff of 0.0207, chosen us-
+ing COCO evaluation labels, separates the seed-0 language
+fits but flags 13 of 20 successful pooled maps on the corpus
+union. Agreement’s absolute scale therefore depends on the
+corpus and its reference ensemble.
+Adding CLIP’s towers [47] tests whether the collection re-
+mains useful when a paired-pretraining resource is available.
+Across six self-supervised (SSL) vision configurations and
+7
+
+
+Table 3. Bridge reuse. (a) New encoders: five seeds, mean±SD. (b) New corpora: five seeds. AVG10 in %. Bold: best; tint: reuse.
+(a) New vision encoders
+Encoder
+FOSCTTM ↓
+AVG10 ↑
+DINOv2-S [44]
+0.0093±0.0036
+19.8
+I-JEPA-H [5]
+0.0154±0.0052
+16.0
+MAE-L (CLS) [23]
+0.0372±0.0054
+13.9
+MAE-L (mean) [23]
+0.1808±0.0049
+7.0
+(b) One COCO bridge, new corpora
+COCO FOSCTTM ↓
+Held-out
+Pairwise
+ConsensusAlign
+target
+Corpus
+WP [54]
+fit
+reuse
+(reuse)
+SPC
+0.2312
+0.0104
+0.0105
+0.0164
+DCI
+0.3595
+0.3573
+0.0152
+0.0413
+DOCCI
+0.3546
+0.3068
+0.0142
+0.0335
+1 2
+4
+7
+11
+Visual encoders in bridge
+0
+50
+100
+Failed runs (%)
+(a) Scaling the visual pool
+Uniform
+Weighted
+Uniform
+Weighted
+0.005
+0.01
+0.05
+0.2
+Mean FOSCTTM ↓
+0.05
+4/5 fail
+0/5 fail
+(b) Expanded 11 × 13 pool
+0.2
+0.4
+0.6
+0.8
+Visual member agreement (CKA)
+0.002
+0.01
+0.05
+0.2
+Attachment FOSCTTM ↓
+MAE CLS
+MAE Mean
+(c) Member agreement
+In bridge
+Held out
+9 runs/size; 3 runs at size 11
+Paired seeds; 21 target pairs
+55 correlated measurements
+Figure 5. Agreement weighting prevents collapse of the tested 11 × 13 collection. (a) Vision pools of growing size drawn from the
+eleven-encoder collection (text pool fixed), evaluated on the original 21 target pairs, where counts are failed runs (grid-mean FOSCTTM
+above 0.05) over available runs. (b) The full 11 × 13 collection on five matched seeds, with and without agreement weights, with lines
+joining the same seed. (c) Member agreement (mean CKA with the other members) against attachment quality, eleven vision configurations
+over five seeds (55 points), where MAE is the outlier that weighting attenuates.
+Table 4. Alignment beyond COCO. FOSCTTM and assignment
+agreement (random: 0.0002). Ours: ConsensusAlign. Paired fits
+orthogonal maps with training pairs; WP [54] uses seed 0 on TED.
+FOSCTTM ↓
+Agreement
+Corpus (pairs, seeds)
+WP
+Ours
+Paired
+Ours
+SPC+DCI+DOCCI (21, 5) 0.314
+0.024
+0.005 0.005–0.054
+TED En-Zh (25, 5)
+0.277 0.0018 0.0015 0.093–0.184
+ROCOv2 (18, 3)
+0.47
+0.51
+0.15
+0.0004
+Molecules (20, 5)
+0.510
+0.524
+0.056
+≤0.0016
+five seeds, the new bridge raises AVG10 to 24.9%, against
+21.9% for Text-to-Concept [38]. Image-to-text retrieval also
+improves, but text-to-image R@1 is lower (23.9% against
+30.8%). Both methods use the SSL image tower and the
+same CLIP ViT-L/14 text tower at inference. For the evalu-
+ated collection, the preferred interface therefore depends on
+whether retrieval starts from an image query or a text query.
+ROCOv2 radiology [52] and molecule-text identify a
+boundary of the construction (Tab. 4). The all-pairs orthog-
+onal reference shows how well a linear interface aligns the
+frozen features when pairing is supplied. Pooling and pair-
+wise WP both remain near chance, and the unpaired objec-
+tive prefers these maps to the all-pairs orthogonal references.
+These cases differ from the native search failures recovered
+on COCO: the criterion itself rewards poor semantic matches.
+Assignment agreement stays near its random reference level,
+so the diagnostic flags these maps.
+5. Conclusion
+ConsensusAlign uses exact within-modality correspon-
+dences to replace pairwise cross-modal searches with one
+WP bridge. Across five seeds, each pooled fit aligns all 21
+COCO pairs, with two encoders and one matrix at inference.
+On the subset of successful pairwise WP fits, AVG10 rises by
+six percentage points, with gains in image-to-text and text-to-
+image retrieval. New encoders and corpora reuse it through
+same-modality fitting. The controls retain the gains across
+collective constructions and identify the bridge solver’s role.
+Geometry and search experiments locate the improvement
+before native distribution; encoder agreement weights hetero-
+geneous pools and ranks maps against reference fits. Align-
+ment reliability depends on collection composition, the size
+of the unpaired fitting pools, and similar semantic cover-
+age across modalities. On ROCOv2 and molecule-text, the
+unpaired objective favors near-chance maps over the paired
+references, limiting alignment even after pooling. Separating
+the shared cross-modal relation from native calibration lets
+the model library grow without repeating the search for each
+new interface.
+8
+
+
+LLM Usage Statement
+OpenAI Codex was used to assist with polishing the
+manuscript and monitoring experimental progress.
+An-
+thropic Claude was used to assist with code implementa-
+tion and experiment execution. The authors developed the
+method, designed the experiments, verified all reported num-
+bers against the raw experiment logs, and were responsible
+for all other aspects of the work. The authors take full re-
+sponsibility for all claims, citations, and results.
+References
+[1] Akshit Achara, Tatiana Gaintseva, Mat´eo Mahaut, Pri-
+tish Chakraborty, Viktor Stenby Johansson, Melih Barsbey,
+Emanuele Rodol`a, and Donato Crisostomi. Multi-way repre-
+sentation alignment. In Proceedings of the 43rd International
+Conference on Machine Learning (ICML), pages 310–331,
+2026.
+[2] Jean Alaux, Edouard Grave, Marco Cuturi, and Armand
+Joulin. Unsupervised hyper-alignment for multilingual word
+embeddings. In International Conference on Learning Repre-
+sentations (ICLR), 2019.
+[3] David Alvarez-Melis and Tommi Jaakkola.
+Gromov-
+Wasserstein alignment of word embedding spaces. In Pro-
+ceedings of the 2018 Conference on Empirical Methods in
+Natural Language Processing (EMNLP), pages 1881–1890,
+2018.
+[4] Mikel Artetxe, Gorka Labaka, and Eneko Agirre. A robust
+self-learning method for fully unsupervised cross-lingual map-
+pings of word embeddings. In Proceedings of the 56th Annual
+Meeting of the Association for Computational Linguistics
+(Volume 1: Long Papers) (ACL), pages 789–798, 2018.
+[5] Mahmoud Assran, Quentin Duval, Ishan Misra, Piotr Bo-
+janowski, Pascal Vincent, Michael Rabbat, Yann LeCun, and
+Nicolas Ballas. Self-Supervised Learning From Images With
+a Joint-Embedding Predictive Architecture. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 15619–15629, 2023.
+[6] Randall Balestriero and Yann LeCun. Proving and improving
+the platonic representation hypothesis with JEPAs. arXiv
+preprint arXiv:2610.39302, 2026.
+[7] Nir Ben-Ari, Ronen Talmon, and Uri Shaham. Unpaired
+canonical correlation analysis. In Advances in Neural Infor-
+mation Processing Systems (NeurIPS), 2026. To appear.
+[8] Danushka Bollegala. Learning meta word embeddings by
+unsupervised weighted concatenation of source embeddings.
+In Proceedings of the Thirty-First International Joint Con-
+ference on Artificial Intelligence (IJCAI), pages 4058–4064,
+2022.
+[9] Lukas Bossard, Matthieu Guillaumin, and Luc Van Gool.
+Food-101 – mining discriminative components with random
+forests. In Proceedings of the European Conference on Com-
+puter Vision (ECCV), pages 446–461. Springer, 2014.
+[10] Mathilde Caron, Hugo Touvron, Ishan Misra, Herv´e J´egou,
+Julien Mairal, Piotr Bojanowski, and Armand Joulin. Emerg-
+ing Properties in Self-Supervised Vision Transformers. In
+Proceedings of the IEEE/CVF International Conference on
+Computer Vision (ICCV), pages 9650–9660, 2021.
+[11] Mircea Cimpoi, Subhransu Maji, Iasonas Kokkinos, Sammy
+Mohamed, and Andrea Vedaldi. Describing textures in the
+wild. In Proceedings of the IEEE Conference on Computer
+Vision and Pattern Recognition (CVPR), pages 3606–3613,
+2014.
+[12] Adam Coates, Honglak Lee, and Andrew Y. Ng. An analysis
+of single-layer networks in unsupervised feature learning. In
+Proceedings of the Fourteenth International Conference on
+Artificial Intelligence and Statistics (AISTATS), pages 215–
+223, 2011.
+[13] Alexis Conneau, Guillaume Lample, Marc’Aurelio Ranzato,
+Ludovic Denoyer, and Herv´e J´egou. Word translation with-
+out parallel data. In International Conference on Learning
+Representations (ICLR), 2018.
+[14] Donato Crisostomi, Irene Cannistraci, Luca Moschella, Pietro
+Barbiero, Marco Ciccone, Pietro Li`o, and Emanuele Rodol`a.
+From charts to atlas: Merging latent spaces into one. In
+Proceedings of the 2nd Workshop on Symmetry and Geometry
+in Neural Representations (NeurReps) at the Conference on
+Neural Information Processing Systems (NeurIPS), pages
+388–404. PMLR, 2024.
+[15] Marco Cuturi. Sinkhorn distances: Lightspeed computation
+of optimal transport. In Advances in Neural Information Pro-
+cessing Systems (NIPS), pages 2292–2300. Curran Associates,
+Inc., 2013.
+[16] Guy Dar.
+mini-vec2vec:
+Scaling universal geometry
+alignment with linear transformations.
+arXiv preprint
+arXiv:2510.02348, 2025.
+[17] Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li, and Li
+Fei-Fei. ImageNet: A large-scale hierarchical image database.
+In Proceedings of the IEEE Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 248–255, 2009.
+[18] Li Fei-Fei, Rob Fergus, and Pietro Perona. Learning gener-
+ative visual models from few training examples: An incre-
+mental Bayesian approach tested on 101 object categories. In
+Proceedings of the IEEE Conference on Computer Vision and
+Pattern Recognition Workshops (CVPRW), page 178, 2004.
+[19] Rohit Girdhar, Alaaeldin El-Nouby, Zhuang Liu, Mannat
+Singh, Kalyan Vasudev Alwala, Armand Joulin, and Ishan
+Misra. ImageBind: One embedding space to bind them all.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pages 15180–15190,
+2023.
+[20] Edouard Grave, Armand Joulin, and Quentin Berthet. Un-
+supervised alignment of embeddings with wasserstein pro-
+crustes. In Proceedings of the Twenty-Second International
+Conference on Artificial Intelligence and Statistics (AISTATS),
+pages 1880–1890, 2019.
+[21] Fabian Gr¨oger, Shuo Wen, Huyen Le, and Maria Brbi´c. With
+limited data for multimodal alignment, let the STRUCTURE
+guide you. In Advances in Neural Information Processing
+Systems (NeurIPS), pages 151747–151776, 2025.
+[22] Mareike Hartmann, Yova Kementchedjhieva, and Anders
+Søgaard. Why is unsupervised alignment of English em-
+beddings from different algorithms so hard? In Proceedings
+of the 2018 Conference on Empirical Methods in Natural
+Language Processing (EMNLP), pages 582–586, 2018.
+9
+
+
+[23] Kaiming He, Xinlei Chen, Saining Xie, Yanghao Li, Piotr
+Doll´ar, and Ross Girshick. Masked Autoencoders Are Scal-
+able Vision Learners. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+pages 16000–16009, 2022.
+[24] Patrick Helber, Benjamin Bischke, Andreas Dengel, and
+Damian Borth. EuroSAT: A novel dataset and deep learning
+benchmark for land use and land cover classification. IEEE
+Journal of Selected Topics in Applied Earth Observations and
+Remote Sensing, 12(7):2217–2226, 2019.
+[25] Nicholas J. Higham. Computing the polar decomposition—
+with applications. SIAM Journal on Scientific and Statistical
+Computing, 7(4):1160–1174, 1986.
+[26] Yan Huang, Yuming Wang, Yunan Zeng, and Liang Wang.
+MACK: Multimodal aligned conceptual knowledge for un-
+paired image-text matching. In Advances in Neural Informa-
+tion Processing Systems (NeurIPS), pages 7892–7904, 2022.
+[27] Minyoung Huh, Brian Cheung, Tongzhou Wang, and Phillip
+Isola. Position: The platonic representation hypothesis. In
+Proceedings of the 41st International Conference on Machine
+Learning (ICML), pages 20617–20642, 2024.
+[28] Rishi Jha, Collin Zhang, Vitaly Shmatikov, and John Morris.
+Harnessing the universal geometry of embeddings. In Ad-
+vances in Neural Information Processing Systems (NeurIPS),
+pages 45963–45987, 2025.
+[29] Chao Jia, Yinfei Yang, Ye Xia, Yi-Ting Chen, Zarana Parekh,
+Hieu Pham, Quoc Le, Yun-Hsuan Sung, Zhen Li, and Tom
+Duerig. Scaling up visual and vision-language representation
+learning with noisy text supervision. In Proceedings of the
+38th International Conference on Machine Learning (ICML),
+pages 4904–4916. PMLR, 2021.
+[30] Simon Kornblith, Mohammad Norouzi, Honglak Lee, and
+Geoffrey Hinton. Similarity of neural network representations
+revisited. In Proceedings of the 36th International Conference
+on Machine Learning (ICML), pages 3519–3529, 2019.
+[31] Jonathan Krause, Justin Johnson, Ranjay Krishna, and Li
+Fei-Fei. A hierarchical approach for generating descriptive
+image paragraphs. In Proceedings of the IEEE Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+317–325, 2017.
+[32] Zehan Li, Xin Zhang, Yanzhao Zhang, Dingkun Long,
+Pengjun Xie, and Meishan Zhang. Towards general text em-
+beddings with multi-stage contrastive learning. arXiv preprint
+arXiv:2308.03281, 2023.
+[33] Xin Lian, Kshitij Jain, Jakub Truszkowski, Pascal Poupart,
+and Yaoliang Yu. Unsupervised multilingual alignment using
+wasserstein barycenter. In Proceedings of the Twenty-Ninth
+International Joint Conference on Artificial Intelligence (IJ-
+CAI), pages 3702–3708, 2020.
+[34] Tsung-Yi Lin, Michael Maire, Serge Belongie, James Hays,
+Pietro Perona, Deva Ramanan, Piotr Doll´ar, and C. Lawrence
+Zitnick. Microsoft COCO: Common objects in context. In
+Proceedings of the European Conference on Computer Vision
+(ECCV), pages 740–755, 2014.
+[35] Valentino Maiorca, Luca Moschella, Antonio Norelli, Marco
+Fumero, Francesco Locatello, and Emanuele Rodol`a. Latent
+space translation via semantic alignment. In Advances in
+Neural Information Processing Systems (NeurIPS), pages
+55394–55414. Curran Associates, Inc., 2023.
+[36] Subhransu Maji, Esa Rahtu, Juho Kannala, Matthew
+Blaschko, and Andrea Vedaldi.
+Fine-grained visual clas-
+sification of aircraft. arXiv preprint arXiv:1306.5151, 2013.
+[37] Mayug Maniparambil, Raiymbek Akshulakov, Yasser Ab-
+delaziz Dahou Djilali, Mohamed El Amine Seddik, Sanath
+Narayan, Karttikeya Mangalam, and Noel E. O’Connor. Do
+vision and language encoders represent the world similarly?
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pages 14334–14343,
+2024.
+[38] Mazda Moayeri, Keivan Rezaei, Maziar Sanjabi, and Soheil
+Feizi. Text-To-Concept (and back) via cross-model align-
+ment. In Proceedings of the 40th International Conference
+on Machine Learning (ICML), pages 25037–25060, 2023.
+[39] Ari Morcos, Maithra Raghu, and Samy Bengio. Insights on
+representational similarity in neural networks with canonical
+correlation. In Advances in Neural Information Processing
+Systems (NeurIPS). Curran Associates, Inc., 2018.
+[40] Luca Moschella, Valentino Maiorca, Marco Fumero, Antonio
+Norelli, Francesco Locatello, and Emanuele Rodol`a. Relative
+representations enable zero-shot latent space communication.
+In International Conference on Learning Representations
+(ICLR), 2023.
+[41] Maria-Elena Nilsback and Andrew Zisserman. Automated
+flower classification over a large number of classes.
+In
+Proceedings of the Indian Conference on Computer Vision,
+Graphics & Image Processing (ICVGIP), pages 722–729,
+2008.
+[42] Antonio Norelli, Marco Fumero, Valentino Maiorca, Luca
+Moschella, Emanuele Rodol`a, and Francesco Locatello. ASIF:
+Coupled data turns unimodal models to multimodal without
+training. In Advances in Neural Information Processing Sys-
+tems (NeurIPS), pages 15303–15319, 2023.
+[43] Yasumasa Onoe, Sunayana Rane, Zachary Berger, Yonatan
+Bitton, Jaemin Cho, Roopal Garg, Alexander Ku, Zarana
+Parekh, Jordi Pont-Tuset, Garrett Tanzer, Su Wang, and Jason
+Baldridge. DOCCI: Descriptions of connected and contrast-
+ing images. In Proceedings of the European Conference on
+Computer Vision (ECCV), pages 291–309, 2024.
+[44] Maxime Oquab, Timoth´ee Darcet, Th´eo Moutakanni, Huy V.
+Vo, Marc Szafraniec, Vasil Khalidov, Pierre Fernandez,
+Daniel Haziza, Francisco Massa, Alaaeldin El-Nouby, Mido
+Assran, Nicolas Ballas, Wojciech Galuba, Russell Howes,
+Po-Yao Huang, Shang-Wen Li, Ishan Misra, Michael Rab-
+bat, Vasu Sharma, Gabriel Synnaeve, Hu Xu, Herve Jegou,
+Julien Mairal, Patrick Labatut, Armand Joulin, and Piotr Bo-
+janowski. DINOv2: Learning Robust Visual Features without
+Supervision. Transactions on Machine Learning Research,
+2024.
+[45] Omkar M. Parkhi, Andrea Vedaldi, Andrew Zisserman, and
+C. V. Jawahar. Cats and dogs. In Proceedings of the IEEE Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+pages 3498–3505, 2012.
+[46] Gabriel Peyr´e and Marco Cuturi. Computational optimal
+transport with applications to data sciences. Foundations and
+Trends in Machine Learning, 11(5–6):355–607, 2019.
+10
+
+
+[47] Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya
+Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry,
+Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen
+Krueger, and Ilya Sutskever. Learning transferable visual
+models from natural language supervision. In Proceedings
+of the 38th International Conference on Machine Learning
+(ICML), pages 8748–8763, 2021.
+[48] Maithra Raghu, Justin Gilmer, Jason Yosinski, and Jascha
+Sohl-Dickstein. SVCCA: Singular vector canonical correla-
+tion analysis for deep learning dynamics and interpretabil-
+ity. In Advances in Neural Information Processing Systems
+(NIPS). Curran Associates, Inc., 2017.
+[49] Nils Reimers and Iryna Gurevych. Sentence-BERT: Sentence
+Embeddings using Siamese BERT-Networks. In Proceedings
+of the 2019 Conference on Empirical Methods in Natural
+Language Processing and the 9th International Joint Con-
+ference on Natural Language Processing (EMNLP-IJCNLP),
+pages 3982–3992, Hong Kong, China, 2019. Association for
+Computational Linguistics.
+[50] Nils Reimers and Iryna Gurevych. Making monolingual sen-
+tence embeddings multilingual using knowledge distillation.
+In Proceedings of the 2020 Conference on Empirical Methods
+in Natural Language Processing (EMNLP), pages 4512–4525,
+2020.
+[51] Simon Roschmann, Paul Krzakala, Sonia Mazelet, Quentin
+Bouniot, and Zeynep Akata. SOTAlign: Semi-supervised
+alignment of unimodal vision and language models via opti-
+mal transport. In Proceedings of the 43rd International Con-
+ference on Machine Learning (ICML), pages 105643–105672,
+2026.
+[52] Johannes R¨uckert, Louise Bloch, Raphael Br¨ungel, Ahmad
+Idrissi-Yaghir, Henning Sch¨afer, Cynthia S. Schmidt, Sven
+Koitka, Obioma Pelka, Asma Ben Abacha, Alba G. Seco
+de Herrera, Henning M¨uller, Peter A. Horn, Felix Nensa,
+and Christoph M. Friedrich. ROCOv2: Radiology objects
+in COntext version 2, an updated multimodal image dataset.
+Scientific Data, 11(1):688, 2024.
+[53] Dominik Schnaus, Nikita Araslanov, and Daniel Cremers. It’s
+a (blind) match! towards vision-language correspondence
+without parallel data. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+pages 24983–24992, 2025.
+[54] Dominik Schnaus, Thomas Dag`es, Daniel Cremers, Xi Wang,
+and Phillip Isola.
+Shared geometry as a rosetta stone:
+Cross-modal alignment without paired data. arXiv preprint
+arXiv:2610.09411, 2026.
+[55] Peter H. Sch¨onemann. A generalized solution of the orthogo-
+nal Procrustes problem. Psychometrika, 31(1):1–10, 1966.
+[56] Piyush Sharma, Nan Ding, Sebastian Goodman, and Radu
+Soricut. Conceptual captions: A cleaned, hypernymed, im-
+age alt-text dataset for automatic image captioning. In Pro-
+ceedings of the 56th Annual Meeting of the Association for
+Computational Linguistics (ACL), pages 2556–2565, 2018.
+[57] Oriane Sim´eoni, Huy V. Vo, Maximilian Seitzer, Federico
+Baldassarre, Maxime Oquab, Cijo Jose, Vasil Khalidov, Marc
+Szafraniec, Seung Eun Yi, Michael Ramamonjisoa, Fran-
+cisco Massa, Daniel Haziza, Luca Wehrstedt, Jianyuan Wang,
+Timoth´ee Darcet, Th´eo Moutakanni, Leonel Sentana, Claire
+Roberts, Andrea Vedaldi, Jamie Tolan, John Brandt, Camille
+Couprie, Julien Mairal, Herve Jegou, Patrick Labatut, and Pi-
+otr Bojanowski. DINOv3. Transactions on Machine Learning
+Research, 2026.
+[58] Kaitao Song, Xu Tan, Tao Qin, Jianfeng Lu, and Tie-Yan Liu.
+MPNet: Masked and Permuted Pre-training for Language Un-
+derstanding. In Advances in Neural Information Processing
+Systems (NeurIPS), pages 16857–16867. Curran Associates,
+Inc., 2020.
+[59] Johannes Stallkamp, Marc Schlipsing, Jan Salmen, and Chris-
+tian Igel. The german traffic sign recognition benchmark: A
+multi-class classification competition. In Proceedings of the
+International Joint Conference on Neural Networks (IJCNN),
+pages 1453–1460, 2011.
+[60] Subash Timilsina, Sagar Shrestha, and Xiao Fu. Identifi-
+able shared component analysis of unpaired multimodal mix-
+tures. In Advances in Neural Information Processing Systems
+(NeurIPS), pages 127799–127833, 2024.
+[61] Michael Tschannen, Alexey Gritsenko, Xiao Wang, Muham-
+mad Ferjad Naeem,
+Ibrahim Alabdulmohsin,
+Nikhil
+Parthasarathy, Talfan Evans, Lucas Beyer, Ye Xia, Basil
+Mustafa, Olivier H´enaff, Jeremiah Harmsen, Andreas Steiner,
+and Xiaohua Zhai. SigLIP 2: Multilingual vision-language
+encoders with improved semantic understanding, localization,
+and dense features. arXiv preprint arXiv:2502.14786, 2025.
+[62] Jack Urbanek,
+Florian Bordes,
+Pietro Astolfi,
+Mary
+Williamson, Vasu Sharma, and Adriana Romero-Soriano.
+A picture is worth more than 77 text tokens: Evaluating
+CLIP-style models on dense captions. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 26700–26709, 2024.
+[63] Shashanka Venkataramanan, Valentinos Pariza, Moham-
+madreza Salehi, Lukas Knobel, Elias Ramzi, Spyros Gidaris,
+Andrei Bursuc, and Yuki M Asano. Franca: Nested Ma-
+tryoshka Clustering for Scalable Visual Representation Learn-
+ing. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 10533–
+10544, 2026.
+[64] Liang Wang, Nan Yang, Xiaolong Huang, Binxing Jiao, Lin-
+jun Yang, Daxin Jiang, Rangan Majumder, and Furu Wei. Text
+embeddings by weakly-supervised contrastive pre-training.
+arXiv preprint arXiv:2212.03533, 2022.
+[65] Wenhui Wang, Furu Wei, Li Dong, Hangbo Bao, Nan Yang,
+and Ming Zhou. MiniLM: Deep self-attention distillation for
+task-agnostic compression of pre-trained transformers. In Ad-
+vances in Neural Information Processing Systems (NeurIPS),
+pages 5776–5788, 2020.
+[66] Yuxin Wang, Qingxuan Sun, and Sicheng He. M3E: Moka
+massive mixed embedding model.
+https://github.
+com/wangyuxinwhy/uniem, 2023.
+[67] Shitao Xiao, Zheng Liu, Peitian Zhang, Niklas Muennighoff,
+Defu Lian, and Jian-Yun Nie. C-pack: Packed resources
+for general chinese embeddings. In Proceedings of the 47th
+International ACM SIGIR Conference on Research and De-
+velopment in Information Retrieval (SIGIR), pages 641–649,
+2024.
+11
+
+
+[68] Ming Xu. Text2vec: Text to vector toolkit. https://
+github.com/shibing624/text2vec, 2023.
+[69] Amitai Yacobi, Nir Ben-Ari, Ronen Talmon, and Uri Shaham.
+Learning shared representations from unpaired data. In Ad-
+vances in Neural Information Processing Systems (NeurIPS),
+pages 46634–46666, 2025.
+[70] An Yang, Anfeng Li, Baosong Yang, Beichen Zhang, Binyuan
+Hui, Bo Zheng, Bowen Yu, Chang Gao, Chengen Huang,
+Chenxu Lv, Chujie Zheng, Dayiheng Liu, Fan Zhou, Fei
+Huang, Feng Hu, Hao Ge, Haoran Wei, Huan Lin, Jialong
+Tang, Jian Yang, Jianhong Tu, Jianwei Zhang, Jianxin Yang,
+Jiaxi Yang, Jing Zhou, Jingren Zhou, Junyang Lin, Kai Dang,
+Keqin Bao, Kexin Yang, Le Yu, Lianghao Deng, Mei Li,
+Mingfeng Xue, Mingze Li, Pei Zhang, Peng Wang, Qin Zhu,
+Rui Men, Ruize Gao, Shixuan Liu, Shuang Luo, Tianhao
+Li, Tianyi Tang, Wenbiao Yin, Xingzhang Ren, Xinyu Wang,
+Xinyu Zhang, Xuancheng Ren, Yang Fan, Yang Su, Yichang
+Zhang, Yinger Zhang, Yu Wan, Yuqiong Liu, Zekun Wang,
+Zeyu Cui, Zhenru Zhang, Zhipeng Zhou, and Zihan Qiu.
+Qwen3 Technical Report. arXiv preprint arXiv:2505.09388,
+2025.
+[71] Laiguo Yin, Yixin Zhang, Yuqing Sun, and Lizhen Cui. Mul-
+timodal aligned semantic knowledge for unpaired image-text
+matching. In International Conference on Learning Repre-
+sentations (ICLR), pages 141009–141036, 2026.
+[72] Wenpeng Yin and Hinrich Sch¨utze. Learning word meta-
+embeddings. In Proceedings of the 54th Annual Meeting of
+the Association for Computational Linguistics (ACL), pages
+1351–1360, 2016.
+[73] Xuanhua Yin, Runkai Zhao, and Weidong Cai. Improving
+multimodal brain encoding model with dynamic subject-
+awareness routing.
+In Proceedings of the IEEE Interna-
+tional Conference on Acoustics, Speech and Signal Process-
+ing (ICASSP), pages 8137–8141, 2026.
+[74] Xuanhua Yin, Runkai Zhao, Lina Yao, and Weidong Cai.
+BrainVista: Modeling naturalistic brain dynamics as multi-
+modal next-token prediction. In Advances in Neural Informa-
+tion Processing Systems (NeurIPS), 2026. To appear.
+[75] Peter Young, Alice Lai, Micah Hodosh, and Julia Hocken-
+maier. From image descriptions to visual denotations: New
+similarity metrics for semantic inference over event descrip-
+tions. Transactions of the Association for Computational
+Linguistics, 2:67–78, 2014.
+[76] Shuwen Yu, Zhanxuan Hu, Yi Zhao, Yonghang Tai, and
+Huafeng Li. Geometry-preserving unsupervised alignment
+for heterogeneous foundation models. In Proceedings of the
+43rd International Conference on Machine Learning (ICML),
+pages 150364–150378, 2026.
+[77] Xiaohua Zhai, Xiao Wang, Basil Mustafa, Andreas Steiner,
+Daniel Keysers, Alexander Kolesnikov, and Lucas Beyer. LiT:
+Zero-shot transfer with locked-image text tuning. In Proceed-
+ings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), pages 18123–18133, 2022.
+[78] Xiaohua Zhai, Basil Mustafa, Alexander Kolesnikov, and
+Lucas Beyer. Sigmoid loss for language image pre-training.
+In Proceedings of the IEEE/CVF International Conference
+on Computer Vision (ICCV), pages 11975–11986, 2023.
+[79] Yanzhao Zhang, Mingxin Li, Dingkun Long, Xin Zhang,
+Huan Lin, Baosong Yang, Pengjun Xie, An Yang, Dayiheng
+Liu, Junyang Lin, Fei Huang, and Jingren Zhou. Qwen3 Em-
+bedding: Advancing Text Embedding and Reranking Through
+Foundation Models. arXiv preprint arXiv:2506.05176, 2025.
+[80] Enzhe Zhao,
+Marco Fiorucci,
+and Lamberto Ballan.
+RankAlign: Unsupervised vision-language representation
+alignment via rank transformation. In Advances in Neural
+Information Processing Systems (NeurIPS), 2026. To appear.
+[81] Jinghao Zhou, Chen Wei, Huiyu Wang, Wei Shen, Cihang
+Xie, Alan Yuille, and Tao Kong. iBOT: Image BERT Pre-
+Training with Online Tokenizer. In International Conference
+on Learning Representations (ICLR), 2022.
+[82] Bin Zhu, Bin Lin, Munan Ning, Yang Yan, Jiaxi Cui, Hongfa
+Wang, Yatian Pang, Wenhao Jiang, Junwu Zhang, Zongwei Li,
+Wancai Zhang, Zhifeng Li, Wei Liu, and Li Yuan. Language-
+Bind: Extending video-language pretraining to n-modality by
+language-based semantic alignment. In International Confer-
+ence on Learning Representations (ICLR), pages 9588–9608,
+2024.
+12
+
+
+Supplementary Material
+This supplement gives the implementation of ConsensusAlign (Appendix A) and the proof of the pooled CKA identity
+(Appendix B), the experimental setup (Appendix C), complete results for every experiment of the main paper (Appendices D
+to I), the nonlinear extensions (Appendix J) and an expanded discussion of the limitations (Appendix K).
+A. Implementation Details
+Native Features and Pooled Features.
+The released loader normalizes input embeddings; for multiple captions it normalizes
+each valid caption, averages them and normalizes again. Each encoder then estimates its own mean from its fitting half. We
+subtract that mean and normalize rows to obtain Xv, Yℓ. The main B runs load the saved generative-text pooled alias through
+the same loader. Stored preprocessing conventions are part of the experiment record.
+Within each modality we concatenate these matrices with scale 1/
+√
+M, optionally multiplying each block by its amplitude
+weight. We subtract the concatenated matrix’s own column mean and run a full thin SVD, retaining the first 768 right singular
+vectors. PCA does not whiten the output, and the resulting ZV , ZL are not row-normalized when fitting native-to-pooled maps.
+Member Agreement.
+The linear CKA of matrices A, B uses column-centered rows:
+CKA(A, B) =
+∥A⊤
+c Bc∥2
+F
+∥A⊤
+c Ac∥F ∥B⊤
+c Bc∥F
+.
+(S1)
+Each modality uses a shared subset of at most 8,000 fitting rows, selected by a generator seeded with zero. Mean agreement
+is averaged over other members. The weight denominator is the sorted value at index ⌊M/2⌋+ 1 in one-based indexing,
+that is, the upper median for even M. Weights are capped at one and squared before multiplying the features. Consequently
+their contribution to the concatenated Gram matrix is squared again. Uniform pooling is the seven-by-three base experiment;
+agreement weighting is the heterogeneous-collection extension. Neither uses image-text pairs for its weights.
+One Cross-Modal Fitting Problem.
+The bridge uses GeoWarP’s released WP implementation [54], with 30 geometric
+centers, 30 initialization restarts, batches of 10,000 and 100 refinement updates. The run uses seed s + 7. The 30 restarts
+belong to the geometric initialization, whose correspondence estimates are averaged; they are not 30 complete WP fits followed
+by best-fit selection.
+WP computes its own means of ZV , ZL and centers and row-normalizes its inputs before matching and polar updates. The
+distribution step retains only the learned matrix C. Native maps are fitted to the raw PCA latents, as stated in the main paper.
+Inference uses the stored native fitting means. The five seeds are those of Appendix C.
+Full Procedure.
+Algorithm 1 lists the steps of the main paper’s method; equation numbers refer to the main paper.
+Algorithm 1 ConsensusAlign: one pooled bridge, many native maps
+Require: Frozen encoder features with shared inputs within each modality
+1: Store each encoder’s fitting mean; center and normalize its rows
+2: Set wv = wℓ= 1, or compute agreement weights by main-paper Eq. (6)
+3: Pool each modality by Eq. (1); obtain ZV , ZL
+4: C ←WASSERSTEINPROCRUSTES(ZV , ZL) by Eq. (2)
+5: Qv ←polar(X⊤
+v ZV ) for each v ∈V
+6: Rℓ←polar(Y ⊤
+ℓZL) for each ℓ∈L
+7: Wvℓ←QvCR⊤
+ℓfor each requested pair (v, ℓ) by Eq. (3)
+8: return {Wvℓ} and fitting means; keep PV , PL, µV , µL, C for reuse
+Rectangular Factors.
+For A = X⊤
+v ZV ∈Rdv×d, the thin SVD retains r = min(dv, d) singular vectors: UA ∈Rdv×r
+and VA ∈Rd×r. The map Qv = UAV ⊤
+A maximizes tr(Q⊤A) over the corresponding semi-orthogonal set. If dv ≥d, then
+Q⊤
+v Qv = Id; if dv ≤d, then QvQ⊤
+v = Idv. The same applies to text maps. For raw features and dv > d, this trace fit
+is not generally the minimizer of ∥XvQv −ZV ∥2
+F , since tr(Q⊤
+v X⊤
+v XvQv) depends on Qv. The factors use the raw PCA
+coordinates and the bridge uses normalized coordinates, as specified above.
+The composition satisfies rank(Wvℓ) ≤min(dv, dℓ, d). When both native dimensions exceed d, its rank is d. In the
+native-objective comparison, the SVD of Wvℓretains all min(dv, dℓ) singular-vector pairs, including those associated with
+13
+
+
+zero singular values. Their bases are supplied by the numerical SVD, giving a semi-orthogonal completion. The deployed map
+remains QvCR⊤
+ℓ; this completion is used only for the native-objective test of Appendix F, where the maximum FOSCTTM
+change is approximately 5 × 10−6 over the 103 stored COCO cells.
+Native and Factored Cosine Scores.
+For unit-normalized native inputs, let snative = cos(ˆxvWvℓ, ˆyℓ) and sfactor =
+cos(ˆxvQvC, ˆyℓRℓ). When dℓ≥d, R⊤
+ℓRℓ= Id and C is orthogonal, so
+∥ˆxvWvℓ∥2 = ∥ˆxvQv∥2,
+snative = sfactor ∥ˆyℓRℓ∥2.
+(S2)
+The candidate-text norm can affect image-to-text rankings. It is constant for a fixed text query, so these two scores give the
+same text-to-image ranking. For dℓ= d, the text factor is square orthogonal and the two scores coincide. Bidirectional retrieval
+uses one score matrix and its transpose. The distribution-factor ablation uses the factored cosine; Appendix F.3 separately
+evaluates query direction and input normalization on cached maps.
+Scope of the Pooled CKA Identity.
+The identity proved in Appendix B concerns the centered concatenated Gram matrix
+before PCA. The lower bound applies to that pre-PCA kernel. Geometry after PCA and row normalization is measured
+empirically: Appendix F.3 evaluates the inputs actually used by WP. The polar factors, CKA and WP’s row normalization are
+invariant to a common positive scale of the concatenated features; the relative weights of individual encoder blocks still affect
+the construction.
+Attachment and Corpus Reuse.
+Attachment holds the original pooled representations and C fixed. A new encoder estimates
+its native mean from the same fitting inputs and fits one native-to-pooled factor. Its features do not enter the original bridge. For
+reported corpus reuse, the encoder collection and block order stay fixed. Target native means are recomputed; target features
+are projected with the source concatenation means and PCA bases. Target same-modality factors are then fitted against these
+projected target inputs, while C remains the COCO bridge. The reported transfer uses the uniform source construction. This
+procedure preserves the source coordinate system; refitting PCA independently on the target corpus would require additional
+coordinate alignment. For µ′
+V = 1⊤
+n′xT ′
+V /n′
+x, the target latent mean is (µ′
+V −µV )PV , which need not vanish. The native
+factor uses X′⊤
+v Z′
+V with this frozen source offset. The held-out protocol of Appendix H.2 keeps target evaluation pairs out of
+every fit; earlier evaluation that includes attachment inputs is transductive.
+Optional Paired Anchors and VLM Members.
+The few-pair extension keeps the unpaired fitting projections fixed and
+maps k known image-caption pairs through those projections. It supplies the resulting anchor coordinates to WP. The same k
+physical item identities are shared across the encoder collection. Known pairs affect both geometric initialization and later
+polar updates. In a Procrustes update with b′ matched unpaired rows and k > 0 anchors, the anchor cross-product is multiplied
+by b′/k, following the released solver. The anchor budget is separate from the zero-pair experiment.
+The VLM-assisted extension includes CLIP’s visual and text towers in their corresponding pools before fitting a new bridge.
+Although the fitting halves remain unpaired, the towers retain CLIP’s paired-pretraining resource. These measurements are
+separate from unimodal-only results.
+Diagnostic Scores.
+The agreement diagnostic is optional and requires reference fits in addition to the pooled bridge. Its
+COCO references are the cheaper pairwise WP fits: batches of 5,000, 30 geometric-initialization restarts and 30 refinement
+updates. All 21 reference fits are shared across targets. Each target uses the 12 edges sharing neither endpoint encoder. Their
+cost is not part of the reported alignment runtime. For seed 0 on one 20-core CPU with no other job running, the 21 reference
+fits take 136 minutes in total, 4.7 to 11.8 minutes each. Scoring all 21 targets then takes 3 minutes. Data loading adds 13
+minutes. The diagnostic uses raw bilinear scores for both candidates and references, without mapped-output normalization or
+per-edge score standardization. The COCO cohort uses a 5,000-row batch with a generator seeded at s + 5. Reference edges
+still share fitting data and some models with one another. The COCO evaluation scores 161 independently fitted candidates
+(Appendix I). ROCO uses ten encoder-disjoint reference edges per target on its six-by-three grid. The cutoff is calibrated on
+COCO, and Tab. S40 reports its cross-corpus behavior.
+14
+
+
+Feature Extraction and Fitting Cost.
+The reported CPU timings start from stored features and exclude encoder feature
+extraction and the optional diagnostic fits. Direct deployment of a frozen Wvℓruns only its two target encoders. Attaching
+a new encoder on the source items requires its features and the cached pooled coordinates. Recalibration on a new corpus
+constructs T ′
+V , T ′
+L using every encoder in the source collection before projecting with the frozen PCA bases and refitting native
+factors. It therefore requires target features from the whole collection, even when only one final interface is requested.
+B. Proof of the Pooled CKA Identity
+Proposition 1. Let Kv be nonzero centered positive-semidefinite kernels on the same items, with weights wv > 0, and let
+KV = M −1 P
+v w2
+vKv. For any nonzero centered positive-semidefinite kernel KL on these items and the Frobenius norm
+∥· ∥,
+CKA(KV , KL) = γ
+X
+v
+αv CKA(Kv, KL),
+(S3)
+where αv = w2
+v∥Kv∥/ P
+u w2
+u∥Ku∥sum to one and γ = P
+u w2
+u∥Ku∥/(M∥KV ∥) ≥1. Equality γ = 1 holds if and only if
+the member kernels are proportional. This identity concerns the full pooled kernel before PCA truncation.
+Proof.
+Write ⟨A, B⟩= tr(A⊤B) and ∥A∥= ⟨A, A⟩1/2, so that CKA(A, B) = ⟨A, B⟩/(∥A∥∥B∥). Linearity gives
+⟨KV , KL⟩=
+1
+M
+P
+v w2
+v∥Kv∥∥KL∥CKA(Kv, KL). Dividing by ∥KV ∥∥KL∥gives (S3). The triangle inequality gives
+∥KV ∥≤
+1
+M
+P
+v w2
+v∥Kv∥, hence γ ≥1, with equality exactly when the positive-semidefinite member kernels are proportional.
+Since their CKAs are nonnegative and P
+v αv = 1, the pooled CKA is at least the norm-weighted member mean. On the
+subsets below, rank-d PCA truncation changes pooled CKA by at most 0.0002.
+Numerical Verification.
+On the 39 vision subsets of the collection-size study (Appendix F.2; 3 seeds, COCO validation, the
+pooled text space as the other kernel), the directly computed pooled CKA and the right-hand side of (S3) agree to 8 × 10−14,
+γ lies in 1.000 to 1.423, and the pooled CKA is never below the norm-weighted member mean (Tabs. S1 and S2). Of the
+10 unit-weight subsets whose pooled CKA falls below the plain member mean, 10 have a largest-Gram-norm member with
+a below-median CKA, consistent with the norm weighting in (S3). The size means of γ are 1.14, 1.23, 1.36 and 1.41 for
+M = 2, 4, 7, 11. One expectation did not hold: with agreement weights the α of below-median members decreases in 21 of the
+30 multi-member subsets and the pooled CKA rises in 20 (predicted at least 25). Within-modality agreement and alignment
+with text therefore remain distinct quantities.
+Table S1. Pooled CKA identity, unit weights: size averages of γ, the pooled CKA (full pooled kernel), the norm-weighted member mean
+P
+v αvCKAv (so that pooled = γ× this column), the plain member mean and the best member.
+M
+subsets
+γ
+pooled
+P
+v αv CKAv
+mean
+best
+1
+9
+1.000
+0.535
+0.535
+0.535
+0.535
+2
+9
+1.142
+0.502
+0.444
+0.490
+0.640
+4
+9
+1.233
+0.575
+0.477
+0.559
+0.701
+7
+9
+1.362
+0.570
+0.424
+0.547
+0.706
+11
+3
+1.412
+0.600
+0.425
+0.548
+0.718
+Table S2. As Tab. S1, with agreement weights.
+M
+subsets
+γ
+pooled
+P
+v αv CKAv
+mean
+best
+1
+9
+1.000
+0.533
+0.533
+0.533
+0.533
+2
+9
+1.142
+0.501
+0.444
+0.490
+0.640
+4
+9
+1.137
+0.699
+0.620
+0.558
+0.699
+7
+9
+1.140
+0.720
+0.632
+0.546
+0.704
+11
+3
+1.132
+0.723
+0.639
+0.547
+0.716
+15
+
+
+C. Experimental Setup
+Data and Splits.
+We use the stored GeoWarP embeddings and its disjoint-split protocol [54]. A seeded permutation divides
+the 82,783 COCO train2014 items into 41,391 image items and 41,392 different text items, and all encoders use the same
+permutation. The 40,504 COCO val2014 pairs form the evaluation set. For items with several captions, each caption vector is
+normalized, valid captions are averaged and the average is normalized again. Each encoder’s fitting mean is estimated on its
+own fitting half and reused at evaluation. Mapped image vectors are normalized again before they are compared with text
+vectors, because a rectangular map can change vector lengths.
+Frozen representation
+Dim.
+DINOv2 ViT-B/14, 224, token mean
+768
+DINOv2 ViT-g/14, 224, token mean
+1536
+DINOv3 ViT-7B/16, 512, token mean
+4096
+Franca ViT-g/14, LAION, CLS token
+1536
+Franca ViT-g/14, LAION, token mean
+1536
+iBOT Swin-T, token mean
+768
+iBOT ViT-B/16, token mean
+768
+all-mpnet-base-v2
+768
+Qwen3-Embedding-8B
+4096
+Qwen3-8B, generative token pooling
+4096
+Table S3. The complete alignment grid. Dimensions were checked against the stored COCO embedding tensors. Franca’s two outputs are
+read-outs of the same model.
+Encoders.
+Table S3 lists the grid. DINOv2 and Franca token means include the class, register and patch tokens, and iBOT
+averages its last-layer tokens. Qwen3 generative features average the hidden states of up to 128 greedily decoded tokens. All
+results use the released stored vectors. The larger collection of Sec. 4.3 of the main paper adds four vision configurations,
+MAE-L with CLS and mean read-out [23], I-JEPA-H [5] and DINOv2-S, and ten text encoders: BGE-base, BGE-large,
+Contriever, DistilRoBERTa, E5-large-v2, GTE-large, GTR-T5-large, MiniLM-L6, MiniLM-L12 and Qwen3-Embedding-0.6B.
+Seeds and Pairwise WP.
+The five seeds come from derive seeds(42,5) in the released WP code and are numbered 0
+to 4. A seed fixes the disjoint split and the randomness of every fit. Pairwise WP uses the defaults of the release: 30 clusters,
+30 initialization restarts, 100 refinement steps and batches of 10,000.
+Downstream Protocol.
+AVG10 averages zero-shot top-1 accuracy over ImageNet-1k, Caltech101, STL-10 [12, 17, 18],
+Food-101, Flowers102, Pets, Aircraft [9, 36, 41, 45], DTD, EuroSAT and GTSRB [11, 24, 59]. We use the test sets where
+provided, the ImageNet validation set, DTD partition 1 and the full EuroSAT and Caltech101 collections. Each class uses
+18 prompt templates whose vectors are normalized, averaged and normalized again. Method averages weight twelve pairs
+equally: the six vision configurations other than DINOv3, crossed with MPNet and Qwen3-Embedding-8B. Flickr30k uses
+the Karpathy 1k test split of 1,000 images with five captions each [75]. Image-to-text recall asks whether any of an image’s
+captions is in the top k of 5,000 captions, and text-to-image recall asks whether a caption’s image is in the top k of 1,000
+images.
+Checkpoint identifiers and the exact class templates are given in Appendix C.1.
+Record Selection.
+We canonicalize the generative Qwen text alias, retain the pre-reduced alias when both forms occur,
+remove exact repeated records, and require complete 21-pair alignment or twelve-pair downstream seeds. Thus each logical
+target has one value.
+Baseline Resources.
+WP and UCCA use their released implementations; UCCA retains the official fixed PCA-10/output-2
+configuration. Our GeoWarP reproduction gives FOSCTTM 0.1457, close to the authors' reported 0.154. Unaligned SCA uses
+the authors' word-alignment code with a 256-dimensional shared component, batch size 32 and five epochs of one million
+samples, scored after the final epoch. The mini-vec2vec and vec2vec entries use the adaptations released with GeoWarP,
+including rectangular maps and adaptation-specific optimization. Few-pair baselines use the adaptations in the same release.
+16
+
+
+VecMap, MUSE and GW are our adaptations of the bilingual-lexicon methods to the encoder grid. Restarts-4 selects among
+four shorter pairwise fits using the unpaired objective. Generalized Procrustes and known-ID hyperalignment are same-input
+multiway controls. Graph coordination fits all pairwise maps and makes them consistent through the shared encoders.
+GPUA Implementation.
+Our port calls the official geometry-preserving alignment and pseudo-label functions. It concate-
+nates DINOv2-B and CLIP visual features for the query representation, uses CLIP class prototypes, and uses the evaluation
+images as its unlabeled fitting pool. Labels are used for scoring. It is run with one seed and uses CLIP's paired-pretrained
+image tower, so it is not a zero-pair method.
+C.1. Checkpoint Identifiers and Class Prompts
+The additional English text checkpoints are listed in Tab. S4. The E5 prefix is followed by one space before the text; the
+other listed models receive the text without this prefix. The TED English subset uses MPNet and the BGE-large, E5-large-v2,
+GTE-large and MiniLM-L12 checkpoints. The molecular text subset uses MPNet, Qwen3-Embedding-0.6B, BGE-large and
+E5-large-v2. The five Chinese checkpoints and the additional domain-specific checkpoints appear in Tab. S5.
+Table S4. Additional English text checkpoints used for the expanded pool and attachment. Prefix denotes text prepended by the extraction
+code.
+Encoder
+Checkpoint identifier
+Prefix
+minilm-l6
+sentence-transformers/all-MiniLM-L6-v2
+None
+minilm-l12
+sentence-transformers/all-MiniLM-L12-v2
+None
+distilroberta
+sentence-transformers/all-distilroberta-v1
+None
+contriever
+facebook/contriever
+None
+bge-base
+BAAI/bge-base-en-v1.5
+None
+bge-large
+BAAI/bge-large-en-v1.5
+None
+gte-large
+thenlper/gte-large
+None
+gtr-t5-large
+sentence-transformers/gtr-t5-large
+None
+e5-large-v2
+intfloat/e5-large-v2
+query:
+qwen3-embedding-0.6b
+Qwen/Qwen3-Embedding-0.6B
+None
+MAE-L CLS and mean use facebook/vit-mae-large with mask ratio zero. I-JEPA-H uses facebook/ijepa_
+vith14_1k. DINOv2-S uses the dinov2 vits14 entry point at the same pinned DINOv2 code revision as B and G. Their
+output dimensions are 1,024, 1,280 and 384, respectively. MPNet is sentence-transformers/all-mpnet-base-
+v2; the base Qwen checkpoints are Qwen/Qwen3-Embedding-8B and Qwen/Qwen3-8B. The generative read-out is
+the latter’s generated-token pooling, as specified above.
+Table S5. Additional Chinese, radiology-text and molecule checkpoints. Molecular ChemBERTa outputs average the last hidden states over
+non-padding tokens; MoLFormer uses its pooler output.
+Encoder
+Checkpoint identifier
+bge-base-zh
+BAAI/bge-base-zh-v1.5
+bge-large-zh
+BAAI/bge-large-zh-v1.5
+text2vec-zh
+shibing624/text2vec-base-chinese
+m3e-base
+moka-ai/m3e-base
+gte-base-zh
+thenlper/gte-base-zh
+PubMedBERT
+NeuML/pubmedbert-base-embeddings
+chemberta-10m-mtr
+DeepChem/ChemBERTa-10M-MTR
+chemberta2-mtr
+DeepChem/ChemBERTa-77M-MTR
+chemberta2-mlm
+DeepChem/ChemBERTa-77M-MLM
+chemberta-zinc
+seyonec/ChemBERTa-zinc-base-v1
+MoLFormer-XL
+ibm/MoLFormer-XL-both-10pct
+Class Prompts and the Downstream Subset.
+The twelve downstream targets are the six base vision configurations other
+than DINOv3, crossed with MPNet and Qwen3-Embedding-8B. This is the collection for which the ten-dataset and Flickr30k
+17
+
+
+evaluation features were prepared. Attachment AVG10 uses the same two text targets, and the VLM comparison uses the same
+six SSL vision configurations. The 18 class templates are listed in Tab. S6; {} is replaced with the stored class name. Each
+prompt vector is normalized, the 18 vectors are averaged and the result is normalized again.
+Table S6. The 18 classification templates used by AVG10. Each row pairs the indefinite-article and definite-article forms.
+Templates 1–9
+Templates 10–18
+a photo of a {}.
+a photo of the {}.
+a blurry photo of a {}.
+a blurry photo of the {}.
+a black and white photo of a {}.
+a black and white photo of the {}.
+a low contrast photo of a {}.
+a low contrast photo of the {}.
+a high contrast photo of a {}.
+a high contrast photo of the {}.
+a bad photo of a {}.
+a bad photo of the {}.
+a good photo of a {}.
+a good photo of the {}.
+a photo of a small {}.
+a photo of the small {}.
+a photo of a big {}.
+a photo of the big {}.
+C.2. Control Protocols
+Graph Coordination.
+The graph control in Table 2 of the main paper is the final arm of the multi-edge procedure below.
+All 21 native pairs first receive a cheap WP fit with batches of 5,000, 30 geometric-initialization restarts and 30 refinement
+updates. DINOv2-B and MPNet define canonical coordinates. Known within-modality item IDs give
+Av = polar(X⊤
+v Xc),
+Bℓ= polar(Y ⊤
+c Yℓ),
+Hvℓ= A⊤
+v W WP
+vℓB⊤
+ℓ.
+(S4)
+Each He is scored by the WP matching objective on the canonical features, using one 10,000-row batch sampled with seed 0.
+With omax = maxe oe and τ = 0.02, the retained set is Gτ = {e : oe ≥omax −τ}. Its canonical map is
+G = polar
+ X
+e∈Gτ
+ωeHe
+!
+,
+ωe =
+oe −omax + τ
+P
+j∈Gτ (oj −omax + τ).
+(S5)
+Two synchronization rounds initialize every native edge at AvGBℓ, apply 20 Hungarian/polar updates on 5,000-item batches,
+then lift the maps, rescore them and recompute G by the same rule. Refinement round t ∈{0, 1} uses seed s + t.
+Six further rounds use shared pseudo-pairs. A generator seeded with s + 11 draws image and text batches of 10,000 items.
+The average native score is
+S = 1
+21
+X
+v,ℓ
+Xv[I]AvGBℓYℓ[J]⊤.
+(S6)
+One Hungarian assignment π is used by every edge. Each edge is refitted as c
+Wvℓ= polar(Xv[I]⊤Yℓ[J]π), where the subscript
+permutes text rows, and the next canonical map is G = polar(21−1 P
+v,ℓA⊤
+v c
+WvℓB⊤
+ℓ). The final maps are AvGBℓ. The six
+rounds are fixed; there is no label-based stopping or selection. This control uses the same encoder features and within-modality
+correspondences as pooling, but fits all native edges and coordinates their maps.
+Restarts-4.
+This baseline runs four complete cheap pairwise WP fits, each with 30 geometric centers, 30 initialization
+restarts, 5,000-item batches and 30 refinement updates. Fit k ∈{0, 1, 2, 3} uses seed s + 7 + 101k. The fit with the largest
+unpaired WP objective is retained. Objective selection uses one 10,000-row batch with generator seed 0. These four complete
+fits are distinct from the single pooled fit with four geometric-initialization restarts in Appendix F.
+Resources in the Few-Pair Comparison.
+The curves use the same target pair, the same k physical image-caption anchors
+and the same three seeds. Native pairwise baselines use the two target encoders, while ConsensusAlign uses the collection and
+the unpaired fitting halves. The pooled-feature Orthogonal control uses the same collection, PCA bases, native factors and
+anchors as ConsensusAlign + k, but fits its bridge from the anchors alone. This control holds the encoder and data resources
+fixed while varying bridge fitting. The full-collection controls in Table 2 of the main paper compare alternative uses of the
+within-modality correspondences without anchors.
+18
+
+
+D. Complete COCO Results
+Tables S7 and S8 give the seed-level and per-pair numbers behind Table 1 of the main paper. Table S9 adds the classical
+bilingual-lexicon methods adapted to the grid, Tab. S10 further ablations of the pooled fit, and Tab. S11 retrieval on the
+Karpathy COCO test split.
+Table S7. Complete per-seed 21-target means. Columns S0 to S4 follow the five seed IDs listed in the implementation section. Missing
+seeds are not imputed. Bold: best zero-pair mean per seed, including rounded ties.
+Method
+S0
+S1
+S2
+S3
+S4
+Failures
+GeoWarP [54]
+0.1686
+0.1269
+0.1401
+0.1466
+0.1463
+68/105
+Restarts-4
+0.1248
+0.1296
+0.1361
+0.1200
+0.1265
+65/105
+mini-vec2vec [16]
+0.2382
+0.2316
+0.2269
+0.2369
+0.2181
+102/105
+UCCA (official 10/2) [7]
+0.3390
+0.3092
+0.3429
+0.3236
+0.3373
+105/105
+vec2vec [28]
+0.5069
+0.4522
+0.4693
+0.5005
+0.4622
+105/105
+ConsensusAlign
+0.0055
+0.0116
+0.0119
+0.0060
+0.0147
+0/105
+ConsensusAlign + 10 pairs
+0.0056
+0.0061
+0.0057
+0.0061
+0.0056
+0/105
+ConsensusAlign + head
+0.0020
+0.0091
+0.0093
+0.0025
+0.0110
+0/105
+GPA + WP
+0.0117
+0.0054
+0.0147
+0.0058
+0.0142
+0/105
+Known-ID hyperalignment
+0.0136
+0.0063
+0.0163
+0.0068
+0.0159
+0/105
+Graph coordination
+0.0065
+0.0134
+0.0170
+0.0243
+0.0141
+0/105
+Table S8. Per-target FOSCTTM, mean and sample SD over five seeds. Bold: best zero-pair mean per row, including rounded ties; +10 is a
+separate reference. Main-table SD is over seed-level grid means.
+Target pair
+WP
+Restarts-4
+mini
+UCCA [7]
+Ours
+Ours+10
+DINOv2-B / MPNet
+0.043±0.048
+0.013±0.007
+0.109±0.047
+0.164±0.006
+0.009±0.004
+0.004±0.000
+DINOv2-B / Qwen3-Emb
+0.035±0.030
+0.019±0.007
+0.118±0.015
+0.277±0.107
+0.007±0.003
+0.004±0.000
+DINOv2-B / Qwen3-Gen
+0.014±0.006
+0.015±0.006
+0.079±0.048
+0.227±0.007
+0.008±0.003
+0.005±0.000
+DINOv2-G / MPNet
+0.078±0.058
+0.077±0.049
+0.129±0.051
+0.266±0.030
+0.008±0.004
+0.004±0.000
+DINOv2-G / Qwen3-Emb
+0.079±0.070
+0.039±0.006
+0.182±0.046
+0.402±0.097
+0.007±0.004
+0.003±0.000
+DINOv2-G / Qwen3-Gen
+0.022±0.004
+0.024±0.003
+0.130±0.112
+0.224±0.014
+0.008±0.003
+0.004±0.000
+DINOv3-7B / MPNet
+0.126±0.041
+0.165±0.049
+0.240±0.061
+0.408±0.011
+0.010±0.004
+0.005±0.000
+DINOv3-7B / Qwen3-Emb
+0.148±0.061
+0.098±0.048
+0.257±0.057
+0.327±0.064
+0.008±0.004
+0.004±0.000
+DINOv3-7B / Qwen3-Gen
+0.218±0.079
+0.156±0.059
+0.180±0.059
+0.292±0.011
+0.010±0.004
+0.006±0.000
+Franca-G (CLS) / MPNet
+0.059±0.025
+0.045±0.006
+0.278±0.052
+0.497±0.002
+0.009±0.006
+0.004±0.000
+Franca-G (CLS) / Qwen3-Emb
+0.065±0.060
+0.048±0.007
+0.250±0.029
+0.429±0.120
+0.007±0.004
+0.003±0.000
+Franca-G (CLS) / Qwen3-Gen
+0.172±0.135
+0.132±0.064
+0.280±0.097
+0.577±0.009
+0.008±0.004
+0.004±0.000
+Franca-G (mean) / MPNet
+0.113±0.056
+0.137±0.050
+0.285±0.053
+0.320±0.050
+0.009±0.004
+0.005±0.000
+Franca-G (mean) / Qwen3-Emb
+0.079±0.054
+0.043±0.012
+0.290±0.092
+0.371±0.104
+0.008±0.003
+0.004±0.000
+Franca-G (mean) / Qwen3-Gen
+0.043±0.028
+0.047±0.009
+0.103±0.064
+0.249±0.008
+0.009±0.003
+0.005±0.000
+iBOT-Swin / MPNet
+0.219±0.038
+0.177±0.014
+0.243±0.059
+0.207±0.014
+0.011±0.005
+0.006±0.000
+iBOT-Swin / Qwen3-Emb
+0.172±0.038
+0.110±0.056
+0.229±0.103
+0.348±0.076
+0.009±0.004
+0.005±0.000
+iBOT-Swin / Qwen3-Gen
+0.096±0.083
+0.078±0.003
+0.208±0.014
+0.254±0.009
+0.009±0.003
+0.006±0.000
+iBOT-B / MPNet
+0.447±0.021
+0.430±0.014
+0.395±0.026
+0.359±0.008
+0.020±0.005
+0.015±0.000
+iBOT-B / Qwen3-Emb
+0.400±0.041
+0.390±0.050
+0.400±0.012
+0.378±0.021
+0.017±0.005
+0.013±0.000
+iBOT-B / Qwen3-Gen
+0.428±0.008
+0.432±0.011
+0.451±0.051
+0.362±0.008
+0.019±0.004
+0.014±0.001
+19
+
+
+Table S9. Additional adapted baselines on all 21 targets, with the number of complete seeds.
+Adaptation
+Seeds
+FOSCTTM
+Failures
+Worst
+VecMap
+5
+0.3352
+105/105
+0.522
+MUSE
+5
+0.4310
+105/105
+0.691
+GW + WP
+5
+0.4667
+103/105
+0.697
+Entropic GW, eps=0.001
+1
+0.4439
+21/21
+0.662
+Unaligned SCA
+5
+0.4929
+105/105
+0.563
+Table S10. Additional ablations at their complete-seed coverage, all three PCA widths at five seeds. Best-of-four fits use four full pooled
+fitting problems. The matched comparison between pooled-space retrieval and distributed native maps is in Tab. S42.
+Configuration
+Known pairs
+Seeds
+FOSCTTM
+Failures
+PCA 768
+0
+5
+0.0099±0.0040
+0/105
+PCA 256
+0
+5
+0.0079±0.0025
+0/105
+PCA 1536
+0
+5
+0.0099±0.0036
+0/105
+Pooled bridge best-of-4
+0
+5
+0.0072±0.0032
+0/105
+ConsensusAlign + 1 pairs
+1
+5
+0.0083±0.0035
+0/105
+ConsensusAlign + 10 pairs
+10
+5
+0.0058±0.0002
+0/105
+ConsensusAlign + 100 pairs
+100
+5
+0.0056±0.0001
+0/105
+ConsensusAlign + 1000 pairs
+1000
+5
+0.0045±0.0000
+0/105
+Table S11. Retrieval on the Karpathy COCO test split (5,000 images, 25,000 captions) with the same maps as Table 1 of the main paper, so
+that the numbers compare with the literature. Means over seven vision encoders and the five seeds, restricted to the 68 vision-text-seed cells
+for which both methods have a stored map. Bold: ConsensusAlign.
+I→T R@k
+T→I R@k
+Text encoder
+Method
+1
+5
+10
+1
+5
+10
+MPNet
+GeoWarP
+3.0
+8.5
+12.6
+2.4
+7.7
+11.9
+MPNet
+ConsensusAlign
+12.7
+30.5
+41.3
+9.6
+25.8
+36.5
+Qwen3-Emb
+GeoWarP
+3.2
+8.8
+12.9
+2.6
+8.1
+12.3
+Qwen3-Emb
+ConsensusAlign
+14.9
+33.6
+44.8
+11.3
+28.6
+39.7
+D.1. Downstream Recognition and Retrieval
+We separate improvement on already usable interfaces from recovery of failed searches in Tab. S12. The 60 downstream
+pair-seed cells use six vision configurations and two text encoders over five seeds. A cell belongs to the successful group when
+its pairwise WP COCO FOSCTTM is at most 0.05, and to the failed group otherwise. Both methods are evaluated on the same
+cells in each group. We average over the group’s cells within each seed, then report the mean and sample SD of the five seed
+means. The successful group contains 3, 6, 5, 4 and 3 cells in seeds 0 to 4; the failed group contains 9, 6, 7, 8 and 9. Group
+membership is used only for this analysis.
+Table S12. Downstream results conditioned on pairwise WP alignment success. All scores are percentages, mean±SD over five seed means.
+Counts are pair-seed cells. Bold: the higher mean within each group.
+WP status
+Cells
+Method
+AVG10
+IN-1k
+I→T R@1
+T→I R@1
+WP succeeds
+21
+WP [54]
+15.4±0.5
+8.2±0.8
+12.2±1.6
+10.5±1.0
+ConsensusAlign
+21.4±1.3
+14.1±1.9
+26.3±3.2
+22.7±1.9
+WP fails
+39
+WP [54]
+8.4±0.2
+2.2±0.2
+2.8±0.4
+2.5±0.3
+ConsensusAlign
+18.7±1.0
+10.8±0.9
+19.6±1.5
+16.8±1.3
+On the WP-successful cells, ConsensusAlign improves AVG10 in 20 of 21 cells and improves ImageNet-1k accuracy and
+20
+
+
+both retrieval directions in all 21. The mean improves in each of the five seeds for every metric. On the WP-failed cells, all
+four metrics improve in all 39 cells. The collection therefore improves usable interfaces as well as recovering failed searches.
+Table S13 gives the ten classification datasets separately. Uniform chance is 100/C percent for C classes in the stored
+evaluation labels. The paired orthogonal reference uses all 41,391 true image-caption pairs from the image fitting half, fits each
+native map by orthogonal Procrustes [55], and uses the same downstream evaluation features and prompts. All five seeds cover
+the same twelve encoder pairs. Its classification and retrieval results provide empirical references for these features and maps.
+Table S13. Per-dataset top-1 accuracy in percent, mean±SD over five seed means, each averaging the same twelve encoder pairs. Bold:
+ConsensusAlign compared with unpaired WP. The final column uses true pairs for fitting.
+Dataset
+Classes
+Chance
+WP [54]
+ConsensusAlign
+Paired orthogonal
+ImageNet-1k
+1000
+0.10
+4.3±0.7
+12.1±0.6
+19.3±0.1
+Food-101
+101
+0.99
+3.9±0.5
+10.3±0.5
+14.2±0.2
+Flowers102
+102
+0.98
+2.3±0.4
+4.6±0.3
+6.6±0.2
+DTD
+47
+2.13
+5.6±0.7
+11.5±0.5
+17.8±0.2
+EuroSAT
+10
+10.00
+18.8±1.4
+23.6±1.0
+27.3±0.3
+Oxford-IIIT Pets
+37
+2.70
+3.9±0.3
+6.1±0.5
+10.7±0.2
+Caltech101
+101
+0.99
+18.4±2.7
+37.9±6.7
+56.0±0.4
+FGVC Aircraft
+100
+1.00
+1.7±0.1
+2.2±0.1
+2.4±0.1
+STL-10
+10
+10.00
+48.0±3.8
+85.0±0.7
+88.2±0.9
+GTSRB
+43
+2.33
+2.1±0.4
+3.2±1.0
+5.1±0.1
+AVG10
+10.9±0.9
+19.6±0.9
+24.7±0.1
+D.2. Qualitative Retrieval
+The image queries are the four method-independent medoid queries of iBOT-B/MPNet at seed 0: k-means medoids of the raw
+iBOT-B embeddings, clusters in order of size, near-duplicates skipped. Figure 1(b) of the main paper shows the second query
+(COCO image ID 568439, a landscape photo that fits the panel), Figure 4(b) of the main paper shows the third image query
+(70192) and the second caption query (43486), and Figure S1 of this supplement shows all four with the top-3 captions of both
+methods. Images and ranked captions come from the actual COCO validation gallery and saved retrieval indices. The pooled
+captions are semantic retrieval examples, not necessarily the exact caption identity used by FOSCTTM.
+21
+
+
+Top-3 retrieval for all six method-independent medoid queries (four images, two captions)
+iBOT ViT-B / MPNet · seed 0 · no paired anchors · gallery of 40,504 COCO val2014 items
+Query 1 · COCO 570632 · supplement only
+Own caption: A couple of men riding on the backs of horses.
+GeoWarP
+1. A group of boats sitting next to
+    each other on a beach.
+2. A crowd of people standing on top
+    of a beach.
+3. Top down view of a group of people
+    and their gliders.
+ConsensusAlign
+1. A mama horse walking in front of a
+    baby horse.
+2. Some animals that are out in the
+    grass.
+3. a mamma horse and her baby standing
+    in a field of grass
+Query 2 · COCO 568439 · Figure 1(b) of the main paper
+Own caption: A couple of double high buses that are in the street.
+GeoWarP
+1. A herd of zebras is grazing in a
+    grassy field.
+2. A herd of zebra and buffalo
+    standing on a dry grass field.
+3. Several zebras from behind standing
+    on grass plain with distant trees.
+ConsensusAlign
+1. A bus pulls up to a group of people
+    and a sidewalk.
+2. a white bus is on a city street
+3. a double deckered bus on a city
+    street
+Query 3 · COCO 70192 · Figure 4(b) of the main paper
+Own caption: This studio apartment has a twin size bed by the wall.
+GeoWarP
+1. A bunch of types of food that are
+    sitting on a plate.
+2. A plate that has different kinds of
+    food on it.
+3. A plate of food sits on a white
+    table.
+ConsensusAlign
+1. A living room next to a kitchen and
+    a dinning room.
+2. a sink a laptop a tv a couch and
+    large windows
+3. A photograph of a living room and
+    small powder room.
+Query 4 · COCO 256601 · supplement only
+Own caption: People pulling their luggage as they walk
+GeoWarP
+1. Upward closeup of crossed street
+    signs in a winter setting.
+2. A close up of the back of a stop
+    sign and two street names.
+3. Two street signs are seen on a
+    small street.
+ConsensusAlign
+1. Group of protesters with red and
+    white signs on concrete steps.
+2. A group of people gathered in the
+    lobby of  a building.
+3. A group of people standing next to
+    each other.
+Figure S1. Image-to-text top-3 retrieval with iBOT-B/MPNet for the four method-independent image medoids (seed 0, no pairs). Each
+result gives the verbatim first COCO caption of the retrieved image. No retrieved item is the query's own, so these examples show semantic
+relevance. The two caption queries are in Figure S2.
+22
+
+
+Caption query 1 · COCO 431503 · supplement only
+“a sink a laptop a tv a couch and large windows”
+GeoWarP
+ConsensusAlign
+Caption query 2 · COCO 43486 · Figure 4(b) of the main paper
+“a traffic light on the same pole as a street light”
+GeoWarP
+ConsensusAlign
+Figure S2. Text-to-image top-3 retrieval with iBOT-B/MPNet for the two caption queries from the same six-query cohort as Figure S1 (seed
+0, no pairs, COCO validation gallery). No retrieved image is the caption's own; the panels show semantic relevance.
+E. Few-Pair Results
+All eight adapted methods and our extension use DINOv2-B/Qwen3-generative. Pooled features + Orthogonal is a same-
+resource control. It uses the pooled features and native factors of ConsensusAlign and the same k pairs, and it fits the bridge
+by orthogonal Procrustes on these pairs alone, with no unpaired fit. It stays above ConsensusAlign + k at every shared budget,
+and it falls below native Orthogonal only from k = 200. The common three seeds are 0, 1 and 2. Figure 4(a) of the main paper
+and Figure S3 use the same seeds.
+The zero-pair pooled reference is 0.0079±0.0030. Table S14 reports all methods at k = 1, 10, 100 and 1,000. Table S15
+reports them at six additional budgets.
+Table S14. Few-pair alignment at shared budgets on DINOv2-B/Qwen3-generative. FOSCTTM mean±sample SD over seeds 0 to 2. Every
+arm uses the same k true pairs. Bold: lowest reported mean per budget.
+Method
+k = 1
+k = 10
+k = 100
+k = 1, 000
+Linear
+0.3990±0.0183
+0.1325±0.0096
+0.0237±0.0035
+0.0284±0.0013
+Orthogonal
+0.4288±0.0518
+0.1326±0.0090
+0.0160±0.0018
+0.0045±0.0001
+ASIF [42]
+0.4619±0.0070
+0.2034±0.0314
+0.0420±0.0047
+0.0151±0.0001
+LocalCKA [37]
+0.4994±0.0014
+0.2066±0.0132
+0.0181±0.0025
+0.0105±0.0006
+SUE [69]
+0.4562±0.0298
+0.3835±0.0483
+0.0634±0.0088
+0.0407±0.0013
+STRUCTURE [21]
+0.4924±0.0110
+0.2945±0.0294
+0.0191±0.0028
+0.0049±0.0002
+SOTAlign [51]
+0.4554±0.0261
+0.1411±0.0132
+0.0215±0.0038
+0.0094±0.0003
+GeoWarP+k [54]
+0.0151±0.0072
+0.0065±0.0017
+0.0049±0.0001
+0.0040±0.0000
+Pooled features + Orthogonal
+0.4696±0.1470
+0.2285±0.0789
+0.0161±0.0025
+0.0041±0.0001
+ConsensusAlign + k
+0.0060±0.0025 0.0046±0.0002
+0.0043±0.0000
+0.0037±0.0000
+23
+
+
+Table S15. Few-pair alignment at six additional budgets, on the same target and three seeds as Tab. S14. FOSCTTM mean±sample SD.
+Bold: lowest mean per budget.
+Method
+k = 2
+k = 5
+k = 20
+Linear
+0.3318±0.0398
+0.2193±0.0130
+0.0858±0.0069
+Orthogonal
+0.3636±0.0315
+0.2570±0.0250
+0.0765±0.0069
+ASIF [42]
+0.4111±0.0177
+0.3139±0.0408
+0.1215±0.0126
+LocalCKA [37]
+0.3997±0.0316
+0.3146±0.0636
+0.1025±0.0068
+SUE [69]
+0.4610±0.0170
+0.3853±0.0619
+0.4191±0.0773
+STRUCTURE [21]
+0.4766±0.0073
+0.4325±0.0106
+0.1581±0.0188
+SOTAlign [51]
+0.4550±0.0211
+0.2617±0.0279
+0.0797±0.0149
+GeoWarP+k [54]
+0.0171±0.0105
+0.0137±0.0115
+0.0056±0.0005
+Pooled features + Orthogonal
+0.4792±0.1062
+0.3655±0.1229
+0.1252±0.0173
+ConsensusAlign + k
+0.0063±0.0029 0.0060±0.0026
+0.0046±0.0002
+Method
+k = 50
+k = 200
+k = 500
+Linear
+0.0403±0.0049
+0.0186±0.0018
+0.0263±0.0007
+Orthogonal
+0.0312±0.0029
+0.0098±0.0004
+0.0059±0.0002
+ASIF [42]
+0.0644±0.0039
+0.0316±0.0007
+0.0210±0.0005
+LocalCKA [37]
+0.0357±0.0040
+0.0131±0.0017
+0.0112±0.0009
+SUE [69]
+0.1898±0.0479
+0.0490±0.0056
+0.0428±0.0027
+STRUCTURE [21]
+0.0451±0.0046
+0.0119±0.0011
+0.0068±0.0003
+SOTAlign [51]
+0.0284±0.0051
+0.0232±0.0028
+0.0172±0.0017
+GeoWarP+k [54]
+0.0054±0.0006
+0.0047±0.0001
+0.0043±0.0001
+Pooled features + Orthogonal
+0.0375±0.0029
+0.0089±0.0002
+0.0053±0.0002
+ConsensusAlign + k
+0.0045±0.0002 0.0043±0.0001
+0.0039±0.0001
+1
+10
+100
+1,000
+Paired anchors (k)
+0.005
+0.01
+0.05
+0.2
+0.5
+FOSCTTM ↓ (log)
+All few-anchor baselines on the same target pair
+Linear
+Orthogonal
+ASIF
+LocalCKA
+GeoWarP + k
+STRUCTURE
+SOTAlign
+SUE
+ConsensusAlign + k
+ConsensusAlign (0 pairs)
+DINOv2-B / Qwen3-Gen; 3 common seeds; mean ± sample SD
+Figure S3. All eight adapted few-pair baselines and the pooled anchor extension on the fixed DINOv2-B/Qwen3-generative target. This
+supplementary plot fixes the common complete seeds across all displayed methods, matching the three-seed cohort of the main comparison
+table and selected curves. The zero-pair pooled reference uses that same intersection.
+24
+
+
+E.1. The Hardest Native Pairs
+The few-pair comparison in the main text uses DINOv2-B/Qwen3-generative, a pair on which pairwise WP already succeeds.
+Here we repeat it on the two pairs where pairwise WP is weakest: iBOT-B/MPNet, at chance without pairs, and DINOv3-
+7B/MPNet. We compare GeoWarP with k anchors, SOTAlign, STRUCTURE, orthogonal Procrustes and ConsensusAlign
+with the same k anchors, on the seeds all of them share (Figure S4 and Tab. S16). On iBOT-B/MPNet, pairwise WP with 1,000
+pairs reaches 0.0227, still above the zero-pair pooled fit (0.0198); orthogonal fitting needs 1,000 pairs to match it (0.0193).
+With 1,000 pairs, STRUCTURE and SOTAlign reach 0.0218and 0.0433. With ten pairs, the pooled fit reaches 0.0147. On
+DINOv3-7B/MPNet, pairwise WP overtakes the zero-pair pooled fit at about 100 pairs (0.0074 against 0.0097), and with ten
+pairs the pooled fit (0.0051) matches what pairwise WP and orthogonal fitting reach with 1,000 (0.0048 and 0.0052). With
+1,000 pairs, STRUCTURE and SOTAlign reach 0.0050and 0.0089. The collection is worth the most where the pair alone is
+hardest, and paired anchors remain complementary to it. All methods in this section ran on the same local GPU. SOTAlign on
+iBOT-B/MPNet was also run on a CPU server: the two devices agree within 0.0001 FOSCTTM on the 9 cells with k ≥10 and
+differ by up to 0.069 at k = 1, where both are at chance.
+1
+10
+100
+1,000
+Paired anchors (k)
+0.005
+0.01
+0.05
+0.2
+0.5
+FOSCTTM ↓ (log)
+(a) iBOT-B / MPNet
+1
+10
+100
+1,000
+Paired anchors (k)
+0.005
+0.01
+0.05
+0.2
+0.5
+(b) DINOv3-7B / MPNet
+Orthogonal
+GeoWarP + k
+STRUCTURE
+SOTAlign
+ConsensusAlign + k
+ConsensusAlign (0 pairs)
+GeoWarP (0 pairs)
+Figure S4. Few-pair curves on the two hardest native pairs of the grid. Each method is summarised on the seeds that all displayed methods
+share; bands are ± one sample SD. The dashed teal line is ConsensusAlign with no image-text pairs; the brown dot at k=0 is pairwise
+GeoWarP.
+Table S16. COCO FOSCTTM on the hard pairs as a function of the number k of paired anchors. Seed means; same seeds within each pair.
+Zero-pair references are given in the group headings.
+Method
+1
+10
+100
+1000
+iBOT-B / MPNet (3 seeds; zero-pair WP: 0.454; pooled: 0.0198)
+Orthogonal
+0.474
+0.288 0.0661
+0.0193
+GeoWarP + k
+0.404
+0.179 0.0446
+0.0227
+STRUCTURE
+0.504
+0.358 0.0714
+0.0218
+SOTAlign
+0.512
+0.285
+0.130
+0.0433
+ConsensusAlign + k 0.0175 0.0147 0.0140
+0.0116
+DINOv3-7B / MPNet (3 seeds; zero-pair WP: 0.138; pooled: 0.0097)
+Orthogonal
+0.432
+0.201 0.0270
+0.0052
+GeoWarP + k
+0.192 0.0265 0.0074
+0.0048
+STRUCTURE
+0.484
+0.358 0.0321
+0.0050
+SOTAlign
+0.458
+0.212 0.0299
+0.0089
+ConsensusAlign + k 0.0072 0.0051 0.0047
+0.0037
+25
+
+
+F. Why Pooling Works
+F.1. Shared Geometry and the Native Objective
+Two checks use only the fitted maps and the stored embeddings. Shared geometry. Linear CKA on the 40,504 COCO
+validation pairs, between the pooled vision and text spaces (ZV , ZL, bases fitted on each seed’s fitting halves) and between
+every native pair: the pooled spaces reach 0.733 in all five seeds, while the 21 native pairs range from 0.480 to 0.681 (Tab. S18).
+Projecting a native space through its factor Qv or Rℓleaves its CKA unchanged. Native objective. For each of the 103
+pair-seed cells with a stored pairwise WP map (seed 1 lacks two), we evaluate the native WP objective, the mean matched inner
+product on centered and row-normalized features under a Hungarian assignment on two fixed unpaired batches of 10,000. The
+comparison uses WWP and polar(Wvℓ), where Wvℓ= QvCR⊤
+ℓ. The rank-d composition is not generally semi-orthogonal
+in the native dimensions; its polar projection is feasible and changes FOSCTTM by at most 5e −06. We then run five WP
+alternation steps (Hungarian on fresh 10,000-row batches, then a Procrustes update) from the pairwise map and from the
+polar-projected pooled map. Table S17 groups cells by the pairwise outcome.
+Table S17. Native WP objective of the pairwise map and of the distributed pooled map on the same unpaired batches, by pairwise outcome.
+Obj.: native mean matched inner product (higher is preferred by the solver). The pooled objective uses polar(Wvℓ), while its FOSCTTM
+column scores the distributed map. “>”: cells where the pooled-side objective exceeds the pairwise objective. “+5 steps”: after five WP
+alternation steps from that map. FOSCTTM on COCO validation (lower is better).
+Objective of the map
+Objective, +5 steps
+FOSCTTM
+Pairwise outcome
+Cells
+WP Pooled
+> from WP from pooled > WP
+WP Pooled Pooled+5
+pairwise succeeds (≤0.05)
+38 0.5662
+0.5636 13/38
+0.5663
+0.5772
+35/38 0.028
+0.0076
+0.0086
+pairwise fails (0.05 to 0.3)
+48 0.5381
+0.5467 44/48
+0.5381
+0.5626
+48/48 0.135
+0.0090
+0.0112
+pairwise at chance (> 0.3)
+17 0.5197
+0.4856
+2/17
+0.5198
+0.5215
+5/17 0.405
+0.0174
+0.0350
+Table S18. Per vision encoder: mean native cross-modal CKA over its three text pairs and seeds, and the objective comparison of Tab. S17.
+∆Obj.: pooled minus pairwise objective.
+Vision encoder
+Native CKA
+Cells
+WP FOS
+Pooled FOS
+∆Obj.
+Pooled > WP
++5 steps > WP
+DINOv2-B
+0.673
+14
+0.032
+0.0078
+-0.0022
+6/14
+11/14
+DINOv2-G
+0.648
+14
+0.045
+0.0077
+-0.0012
+6/14
+14/14
+DINOv3-7B
+0.602
+15
+0.160
+0.0093
++0.0066
+13/15
+15/15
+Franca-G (CLS)
+0.627
+15
+0.083
+0.0079
++0.0074
+11/15
+15/15
+Franca-G (mean)
+0.637
+15
+0.080
+0.0083
++0.0072
+10/15
+15/15
+iBOT-Swin
+0.623
+15
+0.149
+0.0093
++0.0066
+13/15
+15/15
+iBOT-B
+0.489
+15
+0.416
+0.0187
+-0.0421
+0/15
+3/15
+F.2. Shared Geometry Against Collection Size
+The pooled-kernel identity of the main paper averages the member Gram matrices. We tested an interpretation under which
+every member carries the same shared latent and the private parts are nearly orthogonal. Under that reading the shared term is
+independent of M and the private term shrinks as 1/M, so the cross-modal CKA of the pooled space should (i) rise with M
+for every seed, (ii) rise concavely, (iii) exceed the best member at M=11 and (iv) predict the grid FOSCTTM across subsets.
+We measure linear CKA between the pooled vision space of each subset of the collection-size study and the pooled text space
+of the same seed on the COCO validation pairs, which are used for measurement only.
+The outcome is FAIL. Table S19 gives the size averages. Prediction (i) holds for 0 of 3 seeds, (iii) holds for 0 of 3 seeds,
+and (iv) holds with Spearman 0.88 over all 39 subsets (0.88 to 0.95 within a fixed M). The pooled CKA tracks the mean of its
+members rather than their best: over the 30 subsets with more than one member it exceeds the member mean in 20 cases, by
++0.020 on average, and lies -0.132 below the best member. The eleven-member pool with unit weights reaches 0.600 against
+0.718 for its best member (DINOv2-B) and 0.087 for its worst (MAE-L (mean)). Pooled CKA varies non-monotonically
+with collection size. Members such as MAE have low cross-modal CKA, and uniform pooling gives their Gram matrices full
+weight. The observed gain over the member mean is consistent with combining member geometries, while the pooled CKA is
+associated with the alignment quality of the tested subsets.
+26
+
+
+Follow-Up with Agreement Weights.
+The same measurement with the agreement weights of the main text (Tab. S20, a
+follow-up analysis) gives an eleven-member pooled CKA of 0.723 against 0.716 for the best member, a grid FOSCTTM of
+0.0107 against 0.2030 with unit weights, and Spearman 0.91 with the grid FOSCTTM. The weighted pooled CKA exceeds
+the best member on 3 of 3 seeds and rises modestly beyond four members (0.699 at M=4, 0.720 at M=7, 0.723 at M=11,
+against 0.575, 0.569 and 0.600 with unit weights). Growth is still not monotone for any seed, since the draw decides which
+members enter at M ≤2. In this expansion, agreement weights attenuate low-agreement members and improve both pooled
+CKA and alignment.
+One-Sided Pooling for the Base Collection.
+The main text compares the pooled spaces with the 21 native pairs, which pools
+both sides at once. Pooling one side alone on 5 seeds gives 0.733 for the two pooled spaces, 0.718 for the best vision member
+(DINOv2-B) against the pooled text space, 0.698 for the pooled vision space against the best text member (Qwen3-Emb), and
+0.681 for the best native pair. The two pooled spaces are above the best one-sided value on 5 of 5 seeds for vision and 5 for
+text.
+Table S19. Cross-modal linear CKA between the pooled vision space of a subset and the pooled text space, COCO validation, averaged over
+the subsets of the collection-size study (39 subsets, 3 seeds, unit weights). Member columns measure each member against the same pooled
+text space. The last column is the grid-mean FOSCTTM of the same subset.
+M
+subsets
+pooled
+mean
+best
+FOSCTTM
+1
+9
+0.535
+0.535
+0.535
+0.2564
+2
+9
+0.502
+0.490
+0.640
+0.1484
+4
+9
+0.575
+0.559
+0.701
+0.2070
+7
+9
+0.569
+0.547
+0.706
+0.3509
+11
+3
+0.600
+0.548
+0.718
+0.2030
+Table S20. As Tab. S19, with agreement-weighted pooling (labelled follow-up).
+M
+subsets
+pooled
+mean
+best
+FOSCTTM
+1
+9
+0.533
+0.533
+0.533
+0.2734
+2
+9
+0.501
+0.490
+0.640
+0.1758
+4
+9
+0.699
+0.558
+0.699
+0.0210
+7
+9
+0.720
+0.546
+0.704
+0.0261
+11
+3
+0.723
+0.547
+0.716
+0.0107
+F.3. Scoring and WP Inputs
+This test asks whether the pooled advantage depends on the scoring convention, and whether the CKA ordering holds on the
+inputs that WP actually matches. We rescore the cached maps of the main grid on COCO validation in three ways. S0 is
+the released score: inputs are centered and row-normalized, and each image ranks all captions. S1 ranks all images for each
+caption. S2 ranks captions for each image, with inputs centered but not row-normalized. Cosine and raw bilinear scores give
+the same image-query FOSCTTM, because scaling a query row does not change its ranking. The pooled maps are those of
+Table 1 of the main paper. The pairwise maps are the stored pairwise WP maps of Appendix F, which gives 103 pair-seed cells
+over seed 0 to 4. We also measure linear CKA on the COCO validation pairs after the centering and row normalization that
+WP applies. The pooled latents use the WP fitting means, and each native pair uses its own means.
+We predicted three outcomes. First, the pooled grid mean is below the pairwise grid mean under S0, S1 and S2 in every
+seed. Second, S1 and S2 change each pooled grid mean by at most 0.01 from S0, and S0 reproduces the stored pooled values
+within 10−4. Third, the pooled CKA on WP inputs exceeds the largest native CKA on WP inputs in every seed. The protocol,
+the predictions and the reporting rule are recorded with the paper.
+All three predictions hold (Tab. S21). S0 reproduces every stored pooled value exactly. Under every score the pooled maps
+have no cell above 0.05, while about two thirds of the pairwise cells fail. S1 raises the pooled grid mean by 0.0011 to 0.0013
+across seeds, and S2 by 0.0007 to 0.0008. The largest change in a single pooled cell is 0.0038. On WP inputs the pooled CKA
+is 0.731 in all five seeds, against 0.733 on the raw latents. The native pairs range from 0.480 to 0.681 (median 0.632), as on
+raw features. Row normalization therefore leaves the CKA ordering of Appendix F unchanged.
+27
+
+
+Table S21. COCO-validation FOSCTTM of the same cached maps under three scoring conventions, 103 pair-seed cells over seed 0 to 4.
+Range: lowest and highest seed mean. Fail: cells above 0.05. Lower is better.
+Pooled
+Pairwise WP
+Score
+Mean
+Range
+Fail
+Mean
+Range
+Fail
+S0 released
+0.0100
+0.006 to 0.015
+0/103
+0.1398
+0.127 to 0.147
+65/103
+S1 text query
+0.0111
+0.007 to 0.016
+0/103
+0.1396
+0.127 to 0.147
+66/103
+S2 no row norm
+0.0107
+0.006 to 0.016
+0/103
+0.1405
+0.128 to 0.147
+66/103
+F.4. Other Bridge Solvers
+The construction controls of the main paper retain Wasserstein Procrustes (WP) while changing how the collection is combined.
+Here we instead hold the concatenation-PCA spaces fixed and change the bridge solver. The hypothesis was that the native
+pair is the problem and not the solver, so that solvers which fail on every native pair recover a usable bridge once they receive
+the two pooled spaces. Each of the six other zero-pair solvers of Table 1 of the main paper, and the GW map that initialises
+GW + WP, fits one bridge between the pooled spaces of the same seed, with its paper-default settings and the adaptations
+of Table 1 unchanged. The bridge is distributed to the 21 native pairs with the closed-form native factors of the main paper
+and scored exactly as Table 1, with failure above 0.05. We predicted that GW + WP and mini-vec2vec reach a five-seed grid
+mean below 0.05, that VecMap and MUSE reach below 0.10, and that no solver is worse on the pooled spaces than on its
+native pairs. The decision rule was STRONG for at least four solvers below 0.05, PARTIAL for one to three or for a two-fold
+improvement of every solver, and FAIL otherwise. The protocol and the rule are recorded with the paper.
+The outcome is FAIL. Table S22 gives the numbers. No of the seven solvers reaches a grid mean below 0.05. Grid means
+range from 0.107 to 0.475, and 724 of 735 distributed cells fail. A two-fold improvement is reached by one of the six solvers
+with a native reference. The best of them is mini-vec2vec, which goes from 0.230 on its native pairs to 0.107 and still fails
+94 of 105 cells. Against our prediction, VecMap and MUSE are worse on the pooled spaces than on the native pairs. The
+pooled-space column scores each bridge inside the pooled spaces and shows the same picture, so the failure lies in the bridge
+and not in the distribution step.
+These results distinguish the pooling construction from the bridge solver. Alternative within-modality constructions retain
+the gain with WP, whereas replacing WP on the fixed concatenation-PCA spaces does not recover a usable grid. WP is the
+one solver among those tested that converts the pooled spaces into a usable bridge, with a grid mean of 0.0099 and no failure
+against 0.146 and 68 of 105 failures on the native pairs. The claim of the main paper is restricted accordingly: the gain belongs
+to the collection together with a solver that can exploit it, and we do not claim that the collection rescues solvers of other
+families.
+Table S22. Bridge-solver swap on the pooled spaces. Native: the solver on the 21 native pairs, as in Table 1 of the main paper (mean grid
+FOSCTTM and failures over five seeds). Pooled bridge: the same solver fitted once between the two pooled spaces and distributed to the 21
+native pairs, mean ± SD over 5 seed-level grid means, with failures over all cells. Space: FOSCTTM of the bridge inside the pooled spaces,
+without distribution. Ratio: native mean over the pooled grid mean. The GW initialization is reported separately below.
+native
+pooled bridge
+solver
+mean
+fail
+mean
+fail
+space
+ratio
+VecMap
+0.335 105/105 0.342 ± 0.102 105/105
+0.333
+1.0
+MUSE
+0.431 105/105 0.475 ± 0.249 105/105
+0.478
+0.9
+GW + WP
+0.467 103/105 0.381 ± 0.137 105/105
+0.373
+1.2
+mini-vec2vec 0.230 102/105 0.107 ± 0.035
+94/105
+0.094
+2.1
+vec2vec
+0.478 105/105 0.436 ± 0.073 105/105
+0.429
+1.1
+UCCA
+0.330 105/105 0.201 ± 0.008 105/105
+0.193
+1.6
+WP (ours)
+0.146
+68/105
+0.010 ± 0.004
+0/105
+0.0060 14.7
+The GW initialization alone gives pooled-grid FOSCTTM 0.392 ± 0.118, with 105/105 failed cells, and internal pooled-
+space FOSCTTM 0.385.
+F.5. One Propagated Bridge
+Pooling uses the within-modality correspondences to combine the encoders before the bridge is fitted. A simpler use of the
+same resource keeps one pairwise WP map and propagates it. For a hub pair (hv, hℓ) with stored pairwise WP map Wh, every
+28
+
+
+grid pair receives Wvℓ= polar(X⊤
+v Xhv) Wh polar(Y ⊤
+ℓYhℓ)⊤, where X and Y are the centred and normalised fitting rows
+of each encoder. Each of the 21 grid pairs serves as the hub at each of the five seeds, and the propagated grid is scored exactly
+as Table 1 of the main paper. Two seed-1 hubs have no stored pairwise map, which leaves 103 hub-seed draws. We predicted
+that a hub chosen at random gives a grid mean above 0.05 in at least half of the draws, and that the best hub, chosen with the
+evaluation labels, comes within 0.005 of the pooled fit in at least three of five seeds. The protocol and both predictions are
+recorded with the paper.
+Both predictions hold (Tab. S23). A random hub gives a grid mean above 0.05 in 64 of 103 draws, and only 25 draws give a
+grid with no failed cell. The propagated grid fails exactly when the hub’s own pairwise fit fails, in 102 of 103 draws. The best
+hub comes within 0.005 of the pooled fit in three seeds. It is better at seed 1 and worse at seeds 0 and 3. Successful hubs
+average 0.0219, twice the pooled mean of 0.0099.
+Propagation therefore carries the outcome of one pairwise search to the whole grid. It matches pooling only when a
+successful hub is known in advance, which requires labels or a diagnostic. Pooling needs no such selection and fails no cell.
+Table S23. One pairwise WP bridge propagated through the collection. Each grid pair serves once as the hub. Grid > 0.05: hubs whose
+21-pair grid mean exceeds 0.05. Clean: hubs whose grid has no failed cell. Best hub: lowest grid mean, selected with the evaluation labels.
+Pooled: the pooled fit of the same seed.
+seed
+hubs
+grid > 0.05
+clean
+best hub
+median hub
+pooled
+0
+21
+13
+5
+0.0172
+0.0859
+0.0055
+1
+19
+11
+3
+0.0067
+0.0702
+0.0116
+2
+21
+12
+7
+0.0125
+0.0922
+0.0119
+3
+21
+13
+6
+0.0142
+0.0724
+0.0060
+4
+21
+15
+4
+0.0190
+0.1160
+0.0147
+F.6. Common Width Without Pooling
+Pooling also reduces every encoder to the same width d = 768 before WP. This test asks whether the reduction alone explains
+the gain. For each grid pair at seed 0 with at least one native dimension above 768, each encoder is reduced to 768 dimensions
+by PCA on its own fitting half, without whitening. Pairwise WP then runs with the paper-default settings, and the map is
+returned to native coordinates. The three pairs whose two encoders are both 768-dimensional are not refitted, because PCA to
+768 dimensions is a rotation for them. We predicted that the reduced fits fail on at least half as many of these pairs as pairwise
+WP. The protocol and the prediction are recorded with the paper.
+The prediction holds (Tab. S24). The reduced fits fail on 11 of the 18 pairs, the same count as pairwise WP. Individual pairs
+move in both directions, and the mean rises from 0.113 to 0.133. With the three unrefitted pairs, the seed-0 grid has 13 of
+21 failed cells and a mean of 0.144, against 13 of 21 and 0.127 for pairwise WP and none and 0.0055 for the pooled fit. A
+common width therefore does not remove the native failures. The gain comes from combining the encoders before the bridge
+is fitted.
+29
+
+
+Table S24. Per-encoder PCA to 768 dimensions before pairwise WP, seed 0, COCO-validation FOSCTTM. Dims: native widths. PCA +
+WP: each encoder reduced to 768 dimensions first. Bold: above 0.05.
+pair
+dims
+WP PCA + WP
+DINOv2-B / Qwen3-Emb
+768/4096 0.022
+0.016
+DINOv2-B / Qwen3-Gen
+768/4096 0.019
+0.014
+DINOv2-G / MPNet
+1536/768 0.016
+0.011
+DINOv2-G / Qwen3-Emb
+1536/4096 0.039
+0.050
+DINOv2-G / Qwen3-Gen
+1536/4096 0.028
+0.020
+DINOv3-7B / MPNet
+4096/768 0.141
+0.199
+DINOv3-7B / Qwen3-Emb
+4096/4096 0.106
+0.129
+DINOv3-7B / Qwen3-Gen
+4096/4096 0.205
+0.240
+Franca-G (CLS) / MPNet
+1536/768 0.048
+0.061
+Franca-G (CLS) / Qwen3-Emb 1536/4096 0.046
+0.033
+Franca-G (CLS) / Qwen3-Gen
+1536/4096 0.060
+0.111
+Franca-G (mean) / MPNet
+1536/768 0.096
+0.167
+Franca-G (mean) / Qwen3-Emb 1536/4096 0.101
+0.022
+Franca-G (mean) / Qwen3-Gen 1536/4096 0.142
+0.098
+iBOT-Swin / Qwen3-Emb
+768/4096 0.149
+0.177
+iBOT-Swin / Qwen3-Gen
+768/4096 0.084
+0.213
+iBOT-B / Qwen3-Emb
+768/4096 0.317
+0.405
+iBOT-B / Qwen3-Gen
+768/4096 0.422
+0.436
+18 pairs, failed
+11/18
+11/18
+F.7. Search Budget of WP
+The WP solver initialises from S matched k-means clusterings of the two spaces and refines with R Hungarian steps on
+batches of 10,000 rows, with S=30 and R=100 by default. Appendix F.4 shows that the other bridge solvers do not profit
+from the pooled spaces. This experiment, specified before it was run, asks whether the collection makes WP’s own search
+easier. We refit WP with a reduced budget on the pooled spaces of the five seeds and distribute the bridge as in Table 1 of the
+main paper, and we refit WP with one restart on each of the 21 native pairs for 3 seeds. Everything else stays at the paper
+default. We predicted a five-seed grid mean below 0.02 with few failed cells for S=1, R=100 on the pooled spaces, below
+0.05 for S=1, R=25, and at least 65% failed cells for one restart on the native pairs.
+Table S25 gives the result. On the pooled spaces, four restarts reach 0.0110 with no failed cell, against 0.0099 for the
+default thirty. A single restart still yields a usable bridge on 102 of 105 cells, with a grid mean of 0.0217, so the first prediction
+does not hold on the mean (the mean is just above 0.02, the failures are few). Shortening the refinement to 25 steps costs more
+than removing the restarts: 0.0311 with 24 failures, and the second prediction holds. On the native pairs, one restart fails on
+92% of the cells (58 of 63), against 65% for the default budget and 62% for the best of four restarts, and the third prediction
+holds. The collection therefore removes most of the initialisation search that WP needs on a native pair. On the pooled spaces
+the first basin that WP finds is usually the right one and the refinement does the rest, whereas on a native pair thirty restarts do
+not suffice on two thirds of the cells. Wall time is dominated by the refinement, so fewer restarts do not make the fit faster.
+This is the sense in which the collection changes the problem and WP exploits it.
+Fit times are measured for seed 0 on one 20-core CPU with no other job running. They cover only the WP fit. Native times
+are the mean over three pairs: DINOv2-B/MPNet, DINOv2-B/Qwen3-generative and DINOv3-7B/Qwen3-Emb-8B.
+30
+
+
+Table S25. WP search budget. S: clustered initializations. R: refinement steps. Grid FOSCTTM is mean±SD over five seed means, three
+for reduced native WP. Failures exceed 0.05. Space: FOSCTTM inside the pooled spaces. Fit: minutes per bridge or per pair. Native default
+is GeoWarP. Restarts-4 keeps the best of four fits by objective, each with S=30, R=30 and batches of 5,000 rows.
+Pooled bridge, distributed to 21 native pairs
+Budget
+S
+R
+Grid
+Failed
+Space Fit
+default
+30 100 0.0099 ± 0.0040
+0/105
+0.0060 28
+reduced
+4 100 0.0110 ± 0.0030
+0/105
+0.0069 27
+reduced
+1 100 0.0217 ± 0.0129
+3/105
+0.0156 26
+reduced
+1
+25 0.0311 ± 0.0272 24/105 0.0240
+8
+Native pairs, one WP fit per pair
+Budget
+S
+R
+Grid
+Failed Fit
+default
+30 100 0.1457 ± 0.0151 68/105 46
+Restarts-4 4×30
+30 0.1274 ± 0.0060 65/105 46
+reduced
+1 100 0.2727 ± 0.0417
+58/63
+38
+G. Larger Collections, New Encoders and VLM Members
+Table S26. The full 11-visual/13-text unimodal-only pool is evaluated on the original 21 targets. A failed seed run has grid-mean FOSCTTM
+above 0.05, distinct from a failed target cell. Bold: best within each column.
+Pooling
+FOSCTTM
+Failed runs
+Failed target cells
+Unweighted
+0.2020±0.1182
+4/5
+84/105
+Weighted
+0.0126±0.0043
+0/5
+0/105
+Collection-Size Sweeps.
+Every visual size uses matched subset, draw and seed keys for weighted and uniform runs, with 9,
+9, 9, 9 and 3 runs at sizes 1, 2, 4, 7 and 11. Members of a modality with fewer than three encoders retain uniform weights;
+the other modality may still be weighted. The full-pool five-seed experiment is distinct from these subset draws. Quality is
+nonmonotonic with collection size. The 55 member-agreement points repeat eleven encoder configurations across five seeds;
+correlations are descriptive.
+Attachment.
+The ten added text encoders contribute no feature blocks to the original bridge. Each fits a same-input native
+factor to the frozen text latent. Visual attachment similarly fixes the bridge; all four unimodal-only visual configurations,
+including MAE mean pooling, are retained in the main table. Each visual timing is one cross-product/polar interval per
+seed, repeated in three text-target rows; the table reports the median of the five. The ten attached text encoders reach
+COCO-validation FOSCTTM 0.0095 to 0.0113 (per-encoder mean over five seeds and seven vision targets). The whole
+pipeline for seed 0 on one 20-core CPU takes concatenation-PCA 4.6 min, pooled WP 31.4 min, distribution of ten factors 2.5
+s, against 35.9 min for one pairwise WP fit on the same machine and settings.
+31
+
+
+G.1. One Encoder per Family
+Table S27. One encoder per family. All collections include DINOv3-7B and MPNet, plus the four choices shown. Gen and Emb denote the
+two Qwen3 8B models. FOSCTTM is the mean ± sample SD of the 21-pair grid mean over five seeds. Failed cells have FOSCTTM > 0.05,
+out of 105 pair-seed cells per row. The last column counts seeds whose grid mean was lower than pairwise WP.
+DINOv2
+Franca
+iBOT
+Qwen3
+FOSCTTM ↓
+Failed cells
+Beats WP
+B
+CLS
+Swin
+Gen
+0.0056±0.0002
+0/105
+5/5
+B
+CLS
+B
+Gen
+0.0141±0.0050
+0/105
+5/5
+B
+mean
+Swin
+Gen
+0.0061±0.0001
+0/105
+5/5
+B
+mean
+B
+Gen
+0.0239±0.0098
+3/105
+5/5
+G
+CLS
+Swin
+Gen
+0.0056±0.0002
+0/105
+5/5
+G
+CLS
+B
+Gen
+0.0152±0.0053
+0/105
+5/5
+G
+mean
+Swin
+Gen
+0.0123±0.0039
+0/105
+5/5
+G
+mean
+B
+Gen
+0.0302±0.0328
+21/105
+5/5
+B
+CLS
+Swin
+Emb
+0.0188±0.0187
+9/105
+5/5
+B
+CLS
+B
+Emb
+0.0216±0.0068
+1/105
+5/5
+B
+mean
+Swin
+Emb
+0.0433±0.0326
+44/105
+5/5
+B
+mean
+B
+Emb
+0.1400±0.0168
+105/105
+4/5
+G
+CLS
+Swin
+Emb
+0.0196±0.0268
+21/105
+5/5
+G
+CLS
+B
+Emb
+0.0383±0.0410
+21/105
+5/5
+G
+mean
+Swin
+Emb
+0.0750±0.0345
+84/105
+5/5
+G
+mean
+B
+Emb
+0.2134±0.1365
+105/105
+1/5
+To assess how repeated members of an encoder family affect pooling, we formed collections with one member per family.
+The visual families were DINOv2-B/G, DINOv3-7B, Franca-G with CLS/mean readouts, and iBOT-Swin/B; the text families
+were MPNet and Qwen3, with the embedding and generative 8B models in the latter. DINOv2 and DINOv3 were treated as
+separate families. Each collection therefore contained four visual and two text encoders. Enumerating the choices within the
+DINOv2, Franca, iBOT and Qwen3 families gave 16 collections. For each collection and each of the five seeds of Table 1, we
+fitted one WP bridge between 768-dimensional concat-PCA spaces with unit weights. The fitting halves and WP settings
+matched the full collection. Encoders omitted from a collection were attached by same-modality Procrustes, so every fit was
+evaluated on the original 21 encoder pairs on COCO validation. The comparison used the main table’s pairwise WP grid mean
+of the same seed.
+The pooled grid mean was lower than pairwise WP in 75 of 80 fits (Tab. S27). Across the 16 collections, the median of the
+five-seed means was 0.0206, with a range of 0.0056–0.2134. The overall mean was 0.0427, compared with 0.0099 for the full
+collection. All 21 cells were below the failure threshold in 57 of 80 fits, and 414 of 1,680 cells exceeded 0.05. The worst fit
+had a grid mean of 0.4545.
+The Qwen3 choice separated the results: collections with the generative member averaged 0.0141 with 24/840 failing
+cells, while those with the embedding member averaged 0.0712 with 390/840 failing cells. Failures also occurred among
+the members used to build the pool: their mean was 0.0444 (160/640 failures), compared with 0.0416 (254/1040) for pairs
+involving an attached encoder. Most reduced collections retained an advantage over pairwise fitting, with reliability varying
+across member selections. Relative to the full pool, this ablation changes both collection size and membership.
+G.2. VLM Members
+CLIP's two towers can join the collection as ordinary members. Table S28 compares such collections with Text-to-Concept
+for six SSL vision configurations, and Tab. S29 gives per-dataset accuracy on DINOv2-B, including GPUA and CLIP's own
+zero-shot accuracy.
+32
+
+
+Table S28. VLM-assisted measurements, each encoder averaged over five matched seeds. Both methods use the same CLIP text tower. Bold:
+best per configuration and metric; rounded ties share bold.
+Visual configuration
+Method
+AVG10
+IN-1k
+I→T
+T→I
+dinov2 vit-b14@224 mean
+Collection + CLIP
+26.8
+19.1
+31.4
+27.3
+dinov2 vit-b14@224 mean
+Text-to-Concept [38]
+23.9
+11.6
+16.9
+34.7
+dinov2 vit-g14@224 mean
+Collection + CLIP
+25.8
+17.7
+31.5
+27.1
+dinov2 vit-g14@224 mean
+Text-to-Concept [38]
+24.6
+12.3
+27.5
+36.0
+franca vit-g14@224 laion
+Collection + CLIP
+27.7
+30.4
+36.5
+31.2
+franca vit-g14@224 laion
+Text-to-Concept [38]
+23.9
+10.4
+12.8
+40.6
+franca vit-g14@224 laion mean
+Collection + CLIP
+25.6
+22.0
+30.1
+25.5
+franca vit-g14@224 laion mean
+Text-to-Concept [38]
+24.6
+17.4
+22.6
+36.7
+ibot swint 14@224 mean
+Collection + CLIP
+24.9
+18.9
+24.1
+20.5
+ibot swint 14@224 mean
+Text-to-Concept [38]
+20.1
+6.5
+6.2
+23.3
+ibot vit-b16@224 mean
+Collection + CLIP
+18.6
+9.7
+12.5
+11.7
+ibot vit-b16@224 mean
+Text-to-Concept [38]
+14.1
+4.0
+3.8
+13.4
+Table S29. Per-dataset top-1 accuracy for the fixed DINOv2-B SSL target. Text-to-Concept and collection+CLIP average five matched seeds
+and use only the SSL image tower at inference. GPUA and its native-CLIP reference come from the same one-seed classification run with
+CLIP visual features; GPUA’s fitting pool is transductive. Bold: best per dataset within each inference block.
+SSL image tower only
+CLIP image tower used
+Dataset
+T2C [38]
+Collection + CLIP
+CLIP native [47]
+GPUA [76]
+ImageNet-1k
+11.6
+19.1
+75.1
+79.1
+Food101
+20.3
+18.3
+93.4
+94.2
+Flowers102
+4.9
+8.0
+75.3
+81.1
+DTD
+13.4
+19.8
+53.6
+61.4
+EuroSAT
+19.8
+28.4
+55.4
+86.8
+OxfordIIITPet
+24.3
+15.2
+93.6
+95.4
+Caltech101
+51.6
+60.2
+91.8
+68.0
+FGVCAircraft
+2.4
+2.7
+31.2
+35.6
+STL10
+87.3
+91.4
+99.4
+99.7
+GTSRB
+3.4
+5.2
+44.7
+54.5
+On Flickr30k, collection+CLIP reaches image-to-text R@1 of 27.7% against 15.0% for Text-to-Concept, while text-to-
+image R@1 is 23.9% against 30.8%. Both averages use the same six SSL vision configurations and five seeds. This is a
+directional retrieval trade-off. The current comparison changes the alignment construction and does not isolate rank constraints
+or gallery hubness as its cause.
+H. New Corpora and Modalities
+The matched transfer comparison fixes COCO validation and 105 target-seed keys for every arm. Own fitting and pairwise
+fitting use only the named corpus; reuse additionally retains the COCO fitting resources in its frozen source PCA and bridge.
+The held-out target column of Table 3(b) of the main paper scores reuse on target pairs that enter no fit (Appendix H.2). A
+separate cross-corpus fit uses COCO images and SPC texts; its COCO-validation FOSCTTM is 0.0065 versus 0.2348 for WP
+(21 pairs, three seeds).
+H.1. Frozen COCO Maps on CC3M
+All COCO results of the main paper select settings and report scores on the same 40,504 validation pairs. This test scores the
+frozen COCO maps on a corpus that played no part in any choice. The pooled and pairwise WP maps of the main grid are
+applied without refitting to 85,782 CC3M image-caption pairs [56], one caption per image. Each encoder is centred with its
+COCO fitting mean, as at deployment. The cells are the seven vision configurations with MPNet and Qwen3-Emb, since the
+generative Qwen3 features have no CC3M extraction, over five seeds. Two seed-1 cells have no stored pairwise map, which
+leaves 68 matched cells. We predicted that the pooled mean is lower than the pairwise mean in every seed, and that the pooled
+33
+
+
+failure fraction is at most half of the pairwise fraction. The protocol, both predictions and the reporting rule are recorded with
+the paper.
+The first prediction holds and the second does not (Tab. S30). Pooled maps are better than pairwise maps in all 68 cells and
+in every seed, with means of 0.067 against 0.222. Pooled maps exceed 0.05 in 57 of 68 cells, against 68 of 68 for pairwise WP.
+To separate the map from the corpus shift, we add a reference after the test: the orthogonal map fitted on the true partners
+of the COCO fitting half, frozen and scored on the same CC3M pairs. It reaches 0.049 and itself exceeds 0.05 in 19 of 68
+cells. CC3M alt-text captions are short and noisy, so the 0.05 threshold calibrated on COCO is strict here. Pooled maps stay
+0.018 above this paired reference on average and remove 90% of the gap between pairwise WP and the reference. The ranking
+of encoder pairs is also preserved: iBOT-B is the hardest vision encoder for all three maps, and Qwen3-Emb is easier than
+MPNet in every row.
+Table S30. Frozen COCO maps scored on 85,782 CC3M pairs. FOSCTTM is the mean over the n matched seeds. Paired ref.: the orthogonal
+map fitted on the true partners of the COCO fitting half, added after the test. Fail: cells above 0.05.
+CC3M FOSCTTM
+fail
+pair
+n
+paired ref.
+pairwise
+pooled
+pairwise
+pooled
+DINOv2-B / MPNet
+5
+0.045
+0.114
+0.062
+5/5
+5/5
+DINOv2-B / Qwen3-Emb
+4
+0.033
+0.098
+0.049
+4/4
+2/4
+DINOv2-G / MPNet
+4
+0.046
+0.147
+0.064
+4/4
+4/4
+DINOv2-G / Qwen3-Emb
+5
+0.033
+0.124
+0.051
+5/5
+3/5
+DINOv3-7B / MPNet
+5
+0.047
+0.234
+0.069
+5/5
+5/5
+DINOv3-7B / Qwen3-Emb
+5
+0.033
+0.204
+0.055
+5/5
+5/5
+Franca-G (CLS) / MPNet
+5
+0.043
+0.139
+0.059
+5/5
+5/5
+Franca-G (CLS) / Qwen3-Emb
+5
+0.029
+0.129
+0.045
+5/5
+0/5
+Franca-G (mean) / MPNet
+5
+0.050
+0.228
+0.068
+5/5
+5/5
+Franca-G (mean) / Qwen3-Emb
+5
+0.036
+0.170
+0.054
+5/5
+3/5
+iBOT-Swin / MPNet
+5
+0.063
+0.314
+0.080
+5/5
+5/5
+iBOT-Swin / Qwen3-Emb
+5
+0.046
+0.249
+0.064
+5/5
+5/5
+iBOT-B / MPNet
+5
+0.099
+0.491
+0.114
+5/5
+5/5
+iBOT-B / Qwen3-Emb
+5
+0.076
+0.421
+0.097
+5/5
+5/5
+all
+68
+0.049
+0.222
+0.067
+68/68
+57/68
+H.2. Held-Out Target Pairs
+This test scores corpus reuse on target pairs that enter no fit. For each of SPC, DCI and DOCCI and each of seed 0 to 4, 20%
+of the target items are drawn as held-out test pairs. The remaining 80% are split into disjoint image and text halves, which are
+used without pairs. We compare five maps on all 21 grid pairs. COCO maps are the pooled maps of the main grid with their
+COCO fitting means. + target means keeps these maps and centres each encoder with its target-half mean. Reuse keeps the
+COCO bridge C and its PCA bases and refits the native factors on the target halves. Target fit runs the full pooled pipeline on
+the target halves. Paired ref. is the orthogonal map fitted on the true captions of the target image half, so it uses pairs. We also
+score reuse on the image half with its true captions, which is the protocol of the target column before this test.
+We predicted three outcomes. First, reuse has a lower held-out mean than target fit on at least two of the three corpora.
+Second, the held-out mean of reuse is within 0.01 of its mean on the fitting half on every corpus. Third, reuse is lower than +
+target means on every corpus. The protocol, the predictions and the reporting rule are recorded with the paper.
+All three predictions hold (Tab. S31). Reuse is lower than target fit on DCI and DOCCI, where target fit exceeds 0.05 in all
+105 cells. On SPC, target fit is lower by 0.0015. Scores on held-out pairs exceed scores on the fitting half by at most 0.0022.
+Refitting the native factors improves on the frozen COCO maps on every corpus, and it improves on recentring alone. Reuse
+stays above the paired reference, which uses true target captions.
+34
+
+
+Table S31. Target-corpus FOSCTTM over five seeds and 21 grid pairs. Each cell gives the mean, with the number of failed cells (> 0.05)
+out of 105 below it. The final column scores reuse on the image fitting half with its true captions; all other maps are scored on held-out pairs.
+Corpus
+Held-out
+pairs
+COCO
+maps
++ target
+means
+Reuse
+Target
+fit
+Paired
+reference
+Reuse,
+fit half
+SPC
+3,912
+0.0172
+(0/105)
+0.0165
+(0/105)
+0.0164
+(0/105)
+0.0149
+(0/105)
+0.0070
+(0/105)
+0.0158
+(0/105)
+DCI
+1,561
+0.0525
+(57/105)
+0.0436
+(37/105)
+0.0413
+(34/105)
+0.2805
+(105/105)
+0.0132
+(0/105)
+0.0393
+(30/105)
+DOCCI
+2,969
+0.0442
+(37/105)
+0.0387
+(31/105)
+0.0335
+(23/105)
+0.4180
+(105/105)
+0.0076
+(0/105)
+0.0313
+(20/105)
+H.3. Union of the Three Small Corpora
+Table 3b of the main paper reports that a fresh bridge succeeds on SPC but fails on DCI and DOCCI, while the COCO bridge
+with refitted native factors succeeds on all three in the matched COCO-validation evaluation. Pooling these corpora tests
+whether their combined sample size supports a fresh cross-modal search. The three corpora are pooled into one corpus of
+42,213 images with their captions, embedded with the seven vision and three text encoders of the main grid, and each seed
+splits the union into an image half and a caption half of 21,106 disjoint items, as the COCO protocol does. The method is that
+of the main paper, concat-PCA pooling with d = 768 and unit weights, one WP bridge with the paper default and closed-form
+distribution. The references are pairwise WP on every pair at seed 0 and the orthogonal ceiling on the hidden partners of the
+image half. Evaluation uses the COCO validation pairs under the paper protocol and, transductively, the image half against its
+hidden captions. The pooled bridge runs on the three initial seeds and on the two seeds added afterwards to match the five of
+the COCO grid. Nothing is tuned. SPC images are Visual Genome images, some of which are also COCO train images, but
+the captions differ and no COCO fit enters this test. One pooled fit takes 53 minutes and one pairwise fit 66 minutes on the
+shared CPU.
+Predictions and Outcome.
+(1) At seed 0 the pooled bridge has a COCO grid mean below 0.05 with at most 3 of the 21 cells
+above 0.05: the mean is 0.028 with 0 cells above. (2) The same holds in at least two of the three initial seeds: it holds in all
+three, and in the two seeds added afterwards to match the five of the COCO grid, with grid means from 0.007 to 0.038 across
+the five, at most 2 cells above 0.05 in any seed and the largest cell at 0.054. (3) Pairwise WP at seed 0 fails on more cells
+than the pooled bridge: it fails on 19 of 21 with a grid mean of 0.314, and the pooled bridge is below it on 21 of 21. All three
+predictions hold, the PASS outcome, so the sentence on small corpora in Sec. 4.4 of the main paper reports the union. The
+ceiling has a grid mean of 0.005, so the pooled bridge trails paired fitting by the same margin as on COCO. On the union itself
+the pooled bridge reaches 0.020 at seed 0 and 0.010 to 0.023 across seeds, pairwise WP 0.302 and the ceiling 0.003 (Tab. S32).
+35
+
+
+Table S32. Bridges fitted on the union of SPC, DCI and DOCCI, halves of 21,106 items. FOSCTTM on COCO validation, where 0.5 is
+chance, for the ceiling and pairwise WP at seed 0 and the pooled bridge at five seeds, and the transductive FOSCTTM of the image half
+against its hidden captions at seed 0. Bold: lowest value in the row within each block.
+COCO validation
+Union, transductive
+Vision
+Text
+Ceiling Pairwise
+S0
+S1
+S2
+S3
+S4 Ceiling Pairwise Pooled
+DINOv2-B
+MPNet
+0.003
+0.042 0.027 0.018 0.026 0.005 0.038
+0.002
+0.017
+0.012
+DINOv2-B
+Qwen3-Emb-8B
+0.003
+0.180 0.022 0.015 0.021 0.004 0.033
+0.001
+0.114
+0.008
+DINOv2-B
+Qwen3-8B gen.
+0.004
+0.367 0.023 0.016 0.021 0.006 0.031
+0.004
+0.389
+0.025
+DINOv2-G
+MPNet
+0.003
+0.100 0.026 0.017 0.024 0.005 0.035
+0.002
+0.111
+0.012
+DINOv2-G
+Qwen3-Emb-8B
+0.002
+0.306 0.022 0.014 0.019 0.004 0.031
+0.000
+0.289
+0.009
+DINOv2-G
+Qwen3-8B gen.
+0.003
+0.483 0.022 0.016 0.020 0.005 0.030
+0.003
+0.494
+0.029
+DINOv3-7B
+MPNet
+0.004
+0.311 0.028 0.019 0.025 0.006 0.037
+0.002
+0.334
+0.013
+DINOv3-7B
+Qwen3-Emb-8B
+0.002
+0.318 0.023 0.016 0.020 0.005 0.032
+0.000
+0.338
+0.009
+DINOv3-7B
+Qwen3-8B gen.
+0.004
+0.499 0.027 0.019 0.023 0.008 0.035
+0.004
+0.522
+0.040
+Franca-G CLS
+MPNet
+0.003
+0.382 0.033 0.023 0.031 0.004 0.045
+0.002
+0.317
+0.015
+Franca-G CLS
+Qwen3-Emb-8B
+0.002
+0.084 0.029 0.020 0.025 0.004 0.042
+0.001
+0.104
+0.011
+Franca-G CLS
+Qwen3-8B gen.
+0.003
+0.559 0.031 0.020 0.026 0.005 0.041
+0.003
+0.485
+0.023
+Franca-G mean MPNet
+0.004
+0.141 0.026 0.018 0.024 0.005 0.036
+0.002
+0.127
+0.013
+Franca-G mean Qwen3-Emb-8B
+0.003
+0.319 0.021 0.015 0.020 0.004 0.032
+0.001
+0.292
+0.009
+Franca-G mean Qwen3-8B gen.
+0.004
+0.481 0.023 0.017 0.021 0.006 0.031
+0.004
+0.496
+0.030
+iBOT-Swin
+MPNet
+0.005
+0.049 0.031 0.022 0.030 0.007 0.041
+0.002
+0.030
+0.015
+iBOT-Swin
+Qwen3-Emb-8B
+0.004
+0.051 0.026 0.019 0.024 0.006 0.037
+0.001
+0.022
+0.011
+iBOT-Swin
+Qwen3-8B gen.
+0.005
+0.461 0.026 0.018 0.024 0.007 0.035
+0.004
+0.441
+0.028
+iBOT-B
+MPNet
+0.014
+0.563 0.044 0.033 0.041 0.016 0.054
+0.007
+0.558
+0.027
+iBOT-B
+Qwen3-Emb-8B
+0.010
+0.345 0.036 0.027 0.033 0.013 0.047
+0.003
+0.339
+0.019
+iBOT-B
+Qwen3-8B gen.
+0.014
+0.559 0.041 0.032 0.036 0.020 0.050
+0.012
+0.532
+0.059
+H.4. ROCOv2 Radiology
+Table S33. ROCOv2 radiology images and report sentences: 18 encoder pairs, 3 seeds. FOSCTTM on held-out true pairs (0.5 is chance);
+WP objective is mean matched cosine on unpaired batches (higher is preferred by the solver); agreement is the encoder-disjoint assignment
+agreement of the main paper on 5,000-row batches, where independent random assignment gives 1/5000 = 0.0002. The objective prefers
+the worst map; the agreement score places all three at chance.
+Map
+FOSCTTM
+WP objective
+Agreement
+Pooled bridge (ours)
+0.513
+0.406
+0.0004
+Pairwise WP
+0.466
+0.456
+0.0003
+Orthogonal map, all true pairs
+0.146
+0.361
+0.0004
+H.5. Molecule-Text
+ROCOv2 in Sec. 4.4 of the main paper is a vision-language pair. This test asks whether the collection repairs the unpaired
+search on a pair that is not, with a corpus of the size of the COCO halves, and whether the agreement score flags the outcome.
+The molecule encoders are five SMILES transformers trained without text, ChemBERTa-10M-MTR, ChemBERTa-77M-MTR,
+ChemBERTa-77M-MLM, ChemBERTa-zinc-base and MoLFormer-XL. The text encoders are MPNet, Qwen3-Embedding-
+0.6B, BGE-large and E5-large-v2, so the grid has 20 pairs. The unpaired pool holds 100,000 PubChem entries outside
+ChEBI-20 validation and test. Each seed splits it into a molecule half of 50,000 SMILES strings and a text half of 50,000
+descriptions, so no fitting molecule has its description in the text half. The method is that of the main paper: concat-PCA
+pooling with d = 768, one WP bridge with the paper default and closed-form distribution. The references are pairwise WP on
+every pair at seed 0, the orthogonal ceiling fitted on the 26,407 ChEBI-20 training pairs, and the agreement score of Sec. 3.5 of
+the main paper on a 5,000-item batch with the twelve pairs that share no encoder. Evaluation uses the 3,300 ChEBI-20 test
+pairs, with FOSCTTM molecule-to-text and R@1 in both directions. The pooled bridge and the ceiling run on the three initial
+seeds and on the two seeds added afterwards to match the five of the COCO grid. Nothing is tuned on the test pairs. One
+pooled fit takes 104 minutes and one pairwise fit 97 minutes on the shared CPU.
+36
+
+
+Predictions and Outcome.
+(1) Geometry exists: the ceiling reaches FOSCTTM below 0.10 on at least 10 of the 20 pairs. It
+does on all 20, between 0.034 and 0.096, and below 0.05 on 9. (2) The pooled bridge has a lower FOSCTTM than pairwise
+WP on at least 15 of the 20 pairs at seed 0: 15 of 20. (3) The pooled bridge reaches FOSCTTM below 0.05 on at least 10 of
+the 20 pairs in at least two of the three initial seeds: at most 0 of 20 in every seed, including the two seeds added afterwards to
+match the five of the COCO grid. (4) On every pair the agreement score orders the three candidates as their test FOSCTTM
+does, or all three sit at the random level of 3/5000: 2 pairs are ordered, 6 sit at the random level and 12 do neither. Under the
+stated criterion, predictions 1 and 2 hold and 3 fails, which is the PARTIAL outcome. The margin to the ceiling is the whole
+range (Tabs. S35 and S36): the pooled bridge has a grid mean of 0.484 at seed 0 and 0.484 to 0.573 across seeds, pairwise WP
+0.510, the ceiling 0.056. Both pair-free maps are at chance, with cells from 0.440 to 0.605, so the 15 of 20 of prediction 2
+compares two chance-level maps and we do not read it as a gain. Molecule-to-text R@1 is 6.2% for the ceiling and 0.02% for
+the pooled bridge.
+Agreement Score on the Molecule Grid.
+The agreement of all 40 pair-free candidates lies between 0 and 0.0016, where
+random assignment gives 0.0002, at most 8 rows of 5,000. The ceiling sits at the same level, at most 0.0008, because the
+reference assignment is the consensus of twelve pairwise fits that all failed. The score therefore states that no map in the grid
+is supported, which is correct for the pair-free maps and uninformative for the ceiling. The 12 ordering violations of prediction
+4 are differences of a few rows between candidates that all sit at the random level. The WP objective prefers the chance-level
+maps, 0.521 for pairwise WP and 0.455 for the pooled bridge against 0.272 for the ceiling, as on ROCOv2.
+Objective at Paired-Reference Maps.
+Prediction 1 tested the existence of an orthogonal map. A follow-up diagnostic,
+specified with its predictions before it was run, asks whether the WP objective prefers that map (Tab. S34). On the 20 native
+pairs at seed 0, five WP steps from the ceiling raise the objective on 20 of 20 pairs, from 0.271 to 0.471 on average and towards
+the 0.521 of the chance-level pairwise map, while the test FOSCTTM moves from 0.056 to 0.188 and worsens on every pair.
+The pooled space does not change this. The ceiling fitted in the pooled spaces reaches 0.020, better than any native ceiling, but
+its objective is 0.254 against 0.505 for the fitted bridge, and five steps from it end at 0.107. The agreement weights of the main
+paper lie between 0.80 and 1.00 and leave the drift unchanged (0.107). On COCO the same test gives the opposite picture: the
+pooled ceiling has FOSCTTM 0.001 and objective 0.606, the fitted bridge 0.003 and 0.605, and five steps from the ceiling stay
+at 0.003. The COCO controls support an initialization benefit; the molecule-text controls expose an objective mismatch that
+persists in the tested pooled spaces. The diagnostic predicted a drift beyond 0.30 within five steps. The drift reached 0.188
+natively and 0.107 pooled, in the predicted direction on every pair but short of that number.
+Table S34. WP updates from paired-reference maps. Seed 0. The ceiling is the orthogonal map fitted with true pairs, the fitted map is
+pairwise WP (native row) or the pooled bridge (pooled rows), and the last columns give the ceiling after five WP steps on unpaired batches
+of 5,000. Objective: matched cosine, higher is preferred by the solver. On molecule-text the steps raise the objective and degrade the map in
+every space, on COCO the FOSCTTM change remains small.
+Ceiling
+Fitted map
+Ceiling after 5 steps
+Space
+FOSCTTM
+Objective
+FOSCTTM
+Objective
+FOSCTTM
+Objective
+Molecule-text, native (mean of 20)
+0.056
+0.271
+0.510
+0.522
+0.188
+0.471
+Molecule-text, pooled
+0.020
+0.254
+0.492
+0.505
+0.107
+0.414
+COCO, pooled
+0.001
+0.606
+0.003
+0.605
+0.003
+0.596
+For agreement-weighted pooled features, five WP updates from the paired reference change FOSCTTM from 0.020 to
+0.107, while the objective rises from 0.256 to 0.411 .
+37
+
+
+Table S35. Seed-level grid means over the 20 molecule-text pairs: FOSCTTM of the ceiling and the pooled bridge, the range of the pooled
+cells, and molecule-to-text R@1 in percent.
+Seed Ceiling Pooled
+Range R@1 ceiling R@1 pooled
+S0
+0.056
+0.484 0.445 to 0.534
+6.2
+0.02
+S1
+0.056
+0.573 0.526 to 0.605
+6.2
+0.00
+S2
+0.056
+0.533 0.488 to 0.570
+6.2
+0.01
+S3
+0.056
+0.535 0.492 to 0.571
+6.2
+0.02
+S4
+0.056
+0.496 0.447 to 0.534
+6.2
+0.05
+Table S36. The 20 molecule-text pairs. FOSCTTM on the 3,300 ChEBI-20 test pairs, where 0.5 is chance, for the ceiling and pairwise WP at
+seed 0 and the pooled bridge at five seeds, and the agreement score of the three candidates at seed 0 on a 5,000-item batch, where random
+assignment gives 0.0002. Bold: lowest FOSCTTM in the row.
+Pooled bridge
+Agreement
+Molecule
+Text
+Ceiling Pairwise
+S0
+S1
+S2
+S3
+S4 Pooled Pairwise Ceiling
+ChemBERTa-10M-MTR
+MPNet
+0.054
+0.504 0.481 0.580 0.541 0.535 0.501
+0.0014
+0.0000
+0.0000
+ChemBERTa-10M-MTR
+Qwen3-Emb-0.6B
+0.044
+0.534 0.489 0.587 0.531 0.539 0.500
+0.0010
+0.0000
+0.0002
+ChemBERTa-10M-MTR
+BGE-large
+0.037
+0.521 0.445 0.546 0.488 0.492 0.453
+0.0000
+0.0000
+0.0000
+ChemBERTa-10M-MTR
+E5-large-v2
+0.040
+0.560 0.472 0.564 0.509 0.508 0.488
+0.0004
+0.0002
+0.0002
+ChemBERTa-77M-MTR
+MPNet
+0.068
+0.510 0.485 0.559 0.549 0.533 0.492
+0.0010
+0.0002
+0.0000
+ChemBERTa-77M-MTR
+Qwen3-Emb-0.6B
+0.054
+0.449 0.495 0.564 0.552 0.546 0.500
+0.0010
+0.0002
+0.0000
+ChemBERTa-77M-MTR
+BGE-large
+0.046
+0.568 0.446 0.526 0.508 0.494 0.447
+0.0006
+0.0010
+0.0000
+ChemBERTa-77M-MTR
+E5-large-v2
+0.049
+0.537 0.483 0.546 0.525 0.510 0.480
+0.0006
+0.0002
+0.0002
+ChemBERTa-77M-MLM MPNet
+0.055
+0.495 0.493 0.582 0.547 0.545 0.523
+0.0010
+0.0004
+0.0000
+ChemBERTa-77M-MLM Qwen3-Emb-0.6B
+0.041
+0.526 0.497 0.602 0.542 0.559 0.516
+0.0006
+0.0002
+0.0000
+ChemBERTa-77M-MLM BGE-large
+0.034
+0.476 0.455 0.571 0.504 0.518 0.479
+0.0004
+0.0006
+0.0000
+ChemBERTa-77M-MLM E5-large-v2
+0.041
+0.440 0.479 0.583 0.513 0.532 0.508
+0.0000
+0.0000
+0.0000
+ChemBERTa-zinc
+MPNet
+0.076
+0.476 0.509 0.585 0.545 0.553 0.526
+0.0002
+0.0000
+0.0004
+ChemBERTa-zinc
+Qwen3-Emb-0.6B
+0.058
+0.563 0.534 0.605 0.555 0.571 0.534
+0.0006
+0.0004
+0.0002
+ChemBERTa-zinc
+BGE-large
+0.050
+0.490 0.481 0.570 0.511 0.522 0.482
+0.0000
+0.0000
+0.0006
+ChemBERTa-zinc
+E5-large-v2
+0.056
+0.568 0.508 0.584 0.528 0.541 0.518
+0.0002
+0.0002
+0.0000
+MoLFormer-XL
+MPNet
+0.096
+0.515 0.494 0.583 0.570 0.558 0.506
+0.0006
+0.0000
+0.0008
+MoLFormer-XL
+Qwen3-Emb-0.6B
+0.076
+0.481 0.495 0.578 0.557 0.559 0.502
+0.0002
+0.0000
+0.0006
+MoLFormer-XL
+BGE-large
+0.070
+0.468 0.470 0.570 0.538 0.532 0.470
+0.0016
+0.0002
+0.0002
+MoLFormer-XL
+E5-large-v2
+0.079
+0.508 0.477 0.575 0.553 0.546 0.491
+0.0000
+0.0000
+0.0002
+H.6. English-Chinese Sentences
+The molecule-text test above found a pair whose geometry the pair-free objective does not prefer. This test asks whether the
+collection repairs the unpaired search on a pair that is not vision-language and that the objective does prefer: monolingual
+English and monolingual Chinese sentence encoders, the sentence-level form of unsupervised word translation [13]. A screen
+on 20,000 pairs (MPNet against BGE-base-zh) placed the pair in the COCO regime: the ceiling on 3,000 held-out pairs is
+0.0014, five WP steps from it reach 0.0019 while the objective rises from 0.326 to 0.421, and a random map has objective
+0.124 and FOSCTTM 0.481. The data are the English-Chinese sentence pairs of the TED talks corpus [50], English of 20 to
+400 characters and Chinese of 5 to 300 characters with unique English sentences, shuffled once with seed 0: 3,000 evaluation
+pairs, 7,000 training pairs for the ceiling and an unpaired pool of 60,000 pairs that each run seed splits into an English half and
+a Chinese half of 30,000 sentences, so no fitting sentence has its translation in the other half. The English encoders are MPNet,
+BGE-large-en [67], E5-large-v2 [64], GTE-large [32] and MiniLM-L12 [65]. The Chinese encoders are BGE-base-zh and
+BGE-large-zh [67], text2vec-base-chinese [68], M3E-base [66] and GTE-base-zh [32]. None is multilingual, so no pair shares
+a space before fitting, and the grid has 25 pairs. The method is that of the main paper: concat-PCA pooling with d = 768 and
+unit weights, one WP bridge with the paper default and closed-form distribution. The references are pairwise WP on every
+pair at seed 0, the orthogonal ceiling fitted on the 7,000 training pairs with the means of the fitting halves, and the agreement
+score of Sec. 3.5 of the main paper on a 5,000-item batch with the 16 pairs that share no encoder. Evaluation uses the 3,000
+38
+
+
+held-out pairs, with FOSCTTM English-to-Chinese and R@1 in both directions. The pooled bridge and the ceiling run on the
+three initial seeds and on the two seeds added afterwards to match the five of the COCO grid. Nothing is tuned on the held-out
+pairs. One pooled fit takes 51 minutes and one pairwise fit 45 minutes on the shared CPU.
+Predictions and Outcome.
+(1) Geometry exists: the ceiling reaches FOSCTTM below 0.05 on at least 20 of the 25 pairs. It
+does on all 25, between 0.0009 and 0.0024. (2) The pooled bridge has a lower FOSCTTM than pairwise WP on at least 19 of
+the 25 pairs at seed 0: 24 of 25. (3) The pooled bridge reaches FOSCTTM below 0.05 on at least 20 of the 25 pairs in at least
+two of the three initial seeds: at least 25 of 25 in every seed, including the two seeds added afterwards to match the five of the
+COCO grid. (4) On every pair the agreement score orders the three candidates as their test FOSCTTM does, or all three sit
+at the random level of 3/5000: 17 pairs are ordered and 8 are not. Predictions 1 to 3 hold, the PASS outcome, so the pair
+joins Sec. 4.4 of the main paper as a second positive modality pair. Pairwise WP fails on 15 of 25 pairs, with FOSCTTM
+from 0.229 to 0.555, and succeeds on 10, at most 0.0027 (Tab. S38). The pooled bridge has a grid mean of 0.0018 at seed 0
+and 0.0017 to 0.0019 across seeds, with the largest cell at 0.0030, against a ceiling of 0.0015 (Tab. S37). English-to-Chinese
+R@1 over the 3,000 held-out sentences is 89.5% for the pooled bridge, 92.9% for the ceiling and 35.7% for pairwise WP, and
+Chinese-to-English R@1 is 89.9% and 93.2%.
+Agreement Score on the Cross-Lingual Grid.
+The score separates the pairwise failures from every success: the 15 failed
+pairwise maps have agreement at most 0.0028, that is 14 rows of 5,000, and the 10 successful ones at least 0.077. The pooled
+bridge lies between 0.093 and 0.184 and the ceiling between 0.086 and 0.183. The 8 ordering violations of prediction 4 are
+all of one kind: the pooled bridge scores above the ceiling by at most 0.012 while its test FOSCTTM is within 0.001 of the
+ceiling’s, so the score swaps two successful maps that the test barely separates and never ranks a failure above a success. The
+WP objective is 0.324 at the ceiling, 0.313 at the pooled bridge and 0.304 at the pairwise maps, so here the objective prefers
+the paired-reference map, as on COCO and unlike molecule-text.
+Table S37. Seed-level grid means over the 25 English-Chinese pairs: FOSCTTM of the ceiling and the pooled bridge, the range of the
+pooled cells, and English-to-Chinese R@1 in percent.
+Seed Ceiling Pooled
+Range R@1 ceil. R@1 pooled
+S0
+0.0015 0.0018 0.0013 to 0.0028
+92.9
+89.5
+S1
+0.0014 0.0018 0.0013 to 0.0030
+92.9
+89.5
+S2
+0.0014 0.0019 0.0013 to 0.0030
+92.9
+89.2
+S3
+0.0014 0.0018 0.0014 to 0.0029
+92.9
+89.1
+S4
+0.0014 0.0017 0.0012 to 0.0030
+92.9
+89.2
+39
+
+
+Table S38. The 25 English-Chinese pairs. FOSCTTM on the 3,000 held-out TED pairs, where 0.5 is chance, for the ceiling and pairwise WP
+at seed 0 and the pooled bridge at five seeds, and the agreement score of the three candidates at seed 0 on a 5,000-item batch, where random
+assignment gives 0.0006. Bold: lowest FOSCTTM in the row.
+Pooled bridge
+Agreement
+English
+Chinese
+Ceiling Pairwise
+S0
+S1
+S2
+S3
+S4 Pooled Pairwise Ceiling
+MPNet
+BGE-base-zh
+0.0019
+0.4988 0.0024 0.0023 0.0023 0.0025 0.0021
+0.1832
+0.0000
+0.1820
+MPNet
+BGE-large-zh
+0.0017
+0.5066 0.0021 0.0021 0.0021 0.0022 0.0021
+0.1678
+0.0002
+0.1596
+MPNet
+text2vec-zh
+0.0024
+0.5156 0.0028 0.0030 0.0030 0.0029 0.0030
+0.1430
+0.0002
+0.1432
+MPNet
+M3E-base
+0.0017
+0.0027 0.0023 0.0024 0.0022 0.0025 0.0023
+0.1432
+0.1152
+0.1304
+MPNet
+GTE-base-zh
+0.0019
+0.5049 0.0024 0.0024 0.0024 0.0024 0.0022
+0.1616
+0.0000
+0.1534
+BGE-large-en BGE-base-zh
+0.0012
+0.0016 0.0014 0.0014 0.0013 0.0015 0.0013
+0.1844
+0.1664
+0.1826
+BGE-large-en BGE-large-zh
+0.0012
+0.0015 0.0014 0.0014 0.0014 0.0015 0.0013
+0.1692
+0.1470
+0.1522
+BGE-large-en text2vec-zh
+0.0016
+0.4951 0.0018 0.0018 0.0018 0.0018 0.0017
+0.1588
+0.0012
+0.1490
+BGE-large-en M3E-base
+0.0011
+0.2832 0.0013 0.0013 0.0014 0.0014 0.0012
+0.1088
+0.0024
+0.0962
+BGE-large-en GTE-base-zh
+0.0012
+0.0018 0.0016 0.0015 0.0015 0.0015 0.0014
+0.1474
+0.1264
+0.1376
+E5-large-v2
+BGE-base-zh
+0.0012
+0.4572 0.0014 0.0014 0.0015 0.0014 0.0013
+0.1758
+0.0006
+0.1746
+E5-large-v2
+BGE-large-zh
+0.0012
+0.2292 0.0015 0.0015 0.0014 0.0016 0.0014
+0.1672
+0.0028
+0.1638
+E5-large-v2
+text2vec-zh
+0.0013
+0.5241 0.0017 0.0019 0.0017 0.0017 0.0017
+0.1480
+0.0006
+0.1362
+E5-large-v2
+M3E-base
+0.0009
+0.5473 0.0013 0.0013 0.0014 0.0014 0.0012
+0.1328
+0.0002
+0.1306
+E5-large-v2
+GTE-base-zh
+0.0013
+0.0022 0.0017 0.0017 0.0017 0.0016 0.0015
+0.1704
+0.1358
+0.1640
+GTE-large
+BGE-base-zh
+0.0011
+0.0017 0.0014 0.0013 0.0015 0.0015 0.0013
+0.1586
+0.1292
+0.1600
+GTE-large
+BGE-large-zh
+0.0012
+0.0016 0.0014 0.0014 0.0014 0.0015 0.0013
+0.1566
+0.1420
+0.1516
+GTE-large
+text2vec-zh
+0.0015
+0.4138 0.0018 0.0018 0.0020 0.0019 0.0017
+0.1422
+0.0004
+0.1402
+GTE-large
+M3E-base
+0.0010
+0.0018 0.0013 0.0013 0.0015 0.0014 0.0013
+0.0932
+0.0772
+0.0862
+GTE-large
+GTE-base-zh
+0.0012
+0.0015 0.0015 0.0015 0.0017 0.0016 0.0015
+0.1264
+0.1094
+0.1172
+MiniLM-L12
+BGE-base-zh
+0.0014
+0.4821 0.0018 0.0016 0.0019 0.0018 0.0018
+0.1714
+0.0000
+0.1644
+MiniLM-L12
+BGE-large-zh
+0.0016
+0.5552 0.0018 0.0017 0.0019 0.0018 0.0018
+0.1604
+0.0000
+0.1500
+MiniLM-L12
+text2vec-zh
+0.0022
+0.3485 0.0027 0.0025 0.0029 0.0026 0.0025
+0.1342
+0.0014
+0.1258
+MiniLM-L12
+M3E-base
+0.0017
+0.0026 0.0021 0.0020 0.0023 0.0021 0.0021
+0.1386
+0.1076
+0.1300
+MiniLM-L12
+GTE-base-zh
+0.0015
+0.5350 0.0020 0.0018 0.0021 0.0019 0.0019
+0.1416
+0.0004
+0.1326
+I. Pair-Free Diagnosis
+Each COCO target is scored against the 12 pairwise WP reference maps that share neither of its encoders (Appendix A). The
+candidates are one cheap pairwise fit per pair and seed (105 maps), the full pairwise WP fit and three restarts of each of 14
+pairs at seed 0 (56 maps), 161 maps in total, of which 124 fail. Table S39 reports how well agreement and the native WP
+objective detect these failures, and Tab. S40 applies one threshold fixed on COCO to the other corpora.
+Candidate cohort
+Maps
+Seeds
+Fail/success
+Agreement AUROC
+Objective AUROC
+Spearman ρ
+Independent candidates
+161
+5
+124/37
+0.9742
+0.8729
+-0.9361
+Table S39. Agreement as a pair-free failure detector on COCO. Failure means FOSCTTM > 0.05; AUROC detects failure with negative
+agreement or negative native WP objective. Each reference fuses 12 pairwise fits sharing neither encoder ID with the tested edge. Among the
+six independent-candidate (seed, v, ℓ) groups containing both outcomes, mean within-group AUROC is 0.9444 for agreement and 1.0000
+for objective.
+One Threshold Across Corpora.
+The main paper ranks maps by agreement within a corpus. Here we fix one absolute
+threshold and apply it elsewhere. On the 161 independent COCO candidates, the threshold that maximizes Youden’s J for
+detecting FOSCTTM > 0.05 is an agreement of 0.0207, with precision 0.991 and recall 0.871 (Tab. S40). The same threshold
+makes no error on the English-Chinese sentence pairs and flags every near-chance map on ROCOv2 and the molecules. On the
+SPC+DCI+DOCCI union it flags 13 of 20 successful pooled maps and 12 of 21 paired references: the agreement of a correct
+map on that smaller corpus falls below the COCO level, so the absolute score is corpus dependent while its ranking within a
+corpus is not (Tab. S32).
+40
+
+
+Table S40. A single agreement threshold (0.0207, fixed on COCO) applied to every corpus. A map counts as failed at FOSCTTM > 0.05
+and as flagged when its agreement falls below the threshold. Missed: failed and not flagged. False alarm: flagged and not failed.
+Corpus
+Maps
+n
+Failed
+Flagged
+Missed
+False alarm
+COCO (calibration)
+independent candidates
+161
+124
+109
+16
+1
+SPC+DCI+DOCCI union
+ConsensusAlign
+21
+1
+13
+1
+13
+SPC+DCI+DOCCI union
+pairwise WP
+21
+18
+21
+0
+3
+SPC+DCI+DOCCI union
+paired reference
+21
+0
+12
+0
+12
+English-Chinese TED
+ConsensusAlign
+25
+0
+0
+0
+0
+English-Chinese TED
+pairwise WP
+25
+15
+15
+0
+0
+English-Chinese TED
+paired reference
+25
+0
+0
+0
+0
+ROCOv2
+ConsensusAlign
+54
+54
+54
+0
+0
+ROCOv2
+pairwise WP
+54
+54
+54
+0
+0
+ROCOv2
+paired reference
+54
+54
+54
+0
+0
+ChEBI-20 molecules
+ConsensusAlign
+20
+20
+20
+0
+0
+ChEBI-20 molecules
+pairwise WP
+20
+20
+20
+0
+0
+ChEBI-20 molecules
+paired reference
+20
+11
+20
+0
+9
+I.1. Family-Excluded References
+References that exclude the target encoder configurations can still contain models from the same families. We assessed whether
+the diagnostic retained its accuracy after excluding those families. The test kept the same 161 COCO candidates, including
+124 failures and 37 successes, the cached pairwise WP maps and the 5,000-item evaluation batches. The visual families were
+DINOv2-B/G, DINOv3-7B, the two Franca-G read-outs, and iBOT-Swin/B. The text families were MPNet and Qwen3, with
+both 8B variants in the latter. A family-excluded reference shared neither the target’s visual family nor its text family.
+Family exclusion left 5, 6, 10 or 12 reference pairs per target. To control for this change in count, we drew ten random
+subsets of the original 12 configuration-disjoint references, matching the family-excluded count for each target. The draws
+used a generator seeded with s + 11. The reference maps were unchanged. We predicted that the family-excluded AUROC
+would be at least 0.90 and would be within 0.03 of the mean AUROC of the matched-count controls.
+Neither prediction held (Tab. S41). The original configuration-disjoint score was reproduced, while family exclusion
+reduced AUROC below every matched-count draw and below the native WP objective. Fewer references alone did not account
+for the reduction. On this cohort, diagnostic performance depended on reference-family composition as well as reference
+count. The AUROC of 0.9742 is specific to the configuration-disjoint reference ensemble.
+Table S41. Family exclusion in the diagnostic. Failure detection on the same 161 COCO candidates. AUROC uses negative agreement or
+negative WP objective. The random-control row is the mean over ten matched-count draws, ranging from 0.8294 to 0.9544. The native WP
+objective uses no external reference maps.
+Reference set or score
+Reference pairs
+AUROC
+Configuration-disjoint
+12
+0.9742
+Family-excluded
+5, 6, 10 or 12
+0.7981
+Matched-count random
+Matched per target
+0.9030
+Native WP objective
+None
+0.8729
+41
+
+
+J. Nonlinear Native Maps
+J.1. Nonlinear Distribution Factors
+Table S42. Distribution-factor comparison. Same five seeds, same 21 pairs and the same cached bridge C per seed as Table 1 of the main
+paper. Only the factor that maps a native encoder to its pool changes. Fit time is for all ten factors of one seed on one GPU. Retrieval in the
+pooled spaces themselves, with every encoder at inference and the same bridges, reaches 0.0060±0.0031. Bold: best per column, rounded
+ties included.
+Failed
+IN-1k
+Flickr30k R@1 ↑
+Fit
+Factor
+FOSCTTM ↓
+cells ↓
+AVG10 ↑
+↑
+I→T
+T→I
+s
+Orthogonal factor, Qv = polar(X⊤
+v ZV ) (paper)
+0.0098±0.0039
+0/105
+19.8
+12.3
+22.2
+18.9
+18
+Least-squares factor (ridge, λ on a held-out tenth)
+0.0079±0.0034
+0/105
+20.0
+12.2
+23.1
+20.7
+26
+Skip-connected MLP factor (one hidden layer of 2048)
+0.0079±0.0034
+0/105
+19.9
+12.2
+23.1
+20.6
+35
+The main text reports a gap between retrieval in the pooled spaces and retrieval through the distributed native maps. Because
+the native-to-pool correspondence is known, the factor Qv can be any regressor from Xv to ZV fitted on the fitting half, with
+no image-text pairs. We tested the hypothesis that the rank-d orthogonal restriction causes the gap and the prediction that
+a skip-connected MLP factor reaches a grid mean of at most 0.0065 with no failed cell and AVG10 of at least 20.5. The
+least-squares factor and the MLP use the same held-out tenth of the fitting half for λ and for early stopping, and inference
+stays at two encoders, cos(fv(x) C, gℓ(y)).
+Table S42 shows the outcome. The orthogonal arm uses the bridges and polar factors of Table 1, evaluated here with
+factored cosine. Least squares lowers the grid mean from 0.0098 to 0.0079, improves 96 of 105 cells, keeps every cell below
+the failure threshold and raises Flickr R@1 in both directions. The MLP matches least squares in every cell to within 0.0002
+FOSCTTM. Early stopping ends after about nine epochs, and the tested nonlinearity provides no further improvement. The
+prediction for the MLP was therefore not met, and the result is partial under the stated criterion (mean at most 0.0080 and no
+new failed cell). Replacing the orthogonal factors with least squares recovers 49% of the pooled-native gap while retaining a
+closed-form fit. A residual gap remains under both tested regressors.
+J.2. Distilled Nonlinear Heads
+The distributed map of Table 1 of the main paper is linear. This test asks whether the collection supports a better pair-free
+map. The bridge fixes the cross-modal correspondence once: the fitting halves are the same items for every encoder, so one
+entropic plan between the pooled image coordinates mapped by C and the pooled text coordinates is a property of the items,
+not of an encoder pair. We compute this plan once per seed in the pooled spaces of the main paper (cost 1 −cos, ε = 0.02
+times the median cost, log-domain Sinkhorn to a marginal error of 10−4, 366 to 558 iterations) and distill it into one head per
+native encoder, fv = Linear(dv, 1024) ◦LayerNorm and gℓlikewise, with the bidirectional soft-target contrastive loss of
+AnchorDOT (chunks of 2,000, 200 epochs, AdamW, learning rate 10−3, weight decay 10−2, 200 warm-up steps, learned scale
+from 1/0.07 clamped at 100). No pair, no label and no selection on validation enter, all constants are those of a four-pair pilot
+and are fixed in the record, and the similarity is cos(fv(x), gℓ(y)). One head takes 144 s on one GPU. The baseline of every
+cell is the linear map of the same seed and bridge.
+Predictions and Outcome.
+(1) The head has a lower FOSCTTM than the linear map in at least 95 of the 105 cells and its
+grid mean is at most 0.7 times the linear map’s: 96 of 105 and a ratio of 0.68 (0.0068 against 0.0099). (2) Flickr30k I→T
+R@1, averaged over seeds, is higher on at least 9 of the 12 downstream pairs: 12 of 12, by 8.7 points on average. (3) AVG10
+stays within 2.0 points: +0.1 points over the twelve pairs, with 2 pairs outside this band in opposite directions (Tab. S45). (4)
+No head cell fails: 0/105, worst 0.0130. All four hold, so the decision rule of the record places the head in Table 1 of the main
+paper. T→I R@1 rises on 11 of 12 pairs, by 2.3 points on average, and ImageNet-1k rises to 13.2%. The head is a retrieval
+refinement of the collection, not a replacement for pairs: its zero-shot accuracy stays at the linear map’s level.
+Seed Effect of the Head.
+Table S43 lists the seed-level grid means. On the two seeds where the bridge is best the head
+reduces FOSCTTM to 0.37–0.41 of the linear map’s, on the other three to 0.75–0.79. The 96 cells are the complement of nine
+cells on the weaker seeds, all with a Qwen3 text target, where the head is above the linear map by at most 0.0012. The plan is
+42
+
+
+computed from the bridge, so a worse bridge gives a worse plan, which the head then reproduces. Pairs, not the head, remove
+this seed dependence (Table 1 of the main paper).
+Pilot Check.
+The pilot used one plan per pair instead of one per seed. The record asks us to report if the per-seed plan is
+worse than the per-pair plan by more than 0.001 on any of the four pilot pairs: it is worse on 0 of them, and better on all four
+(Tab. S44).
+Table S43. Seed-level grid means over the 21 pairs for the linear map and the distilled head, the ratio, the cells where the head is lower, and
+the Sinkhorn iterations of the seed’s plan.
+Seed
+Linear map
+Head
+Ratio
+Head lower
+Sinkhorn it.
+S0
+0.0055
+0.0020
+0.37
+21/21
+558
+S1
+0.0116
+0.0091
+0.79
+17/21
+399
+S2
+0.0119
+0.0093
+0.78
+18/21
+442
+S3
+0.0060
+0.0025
+0.41
+21/21
+366
+S4
+0.0147
+0.0110
+0.75
+19/21
+410
+Table S44. The four pilot pairs at seed 0: the linear map, the pilot head distilled from a per-pair plan, and the confirmatory head distilled
+from the per-seed plan. FOSCTTM on COCO validation.
+Pair
+Linear Pair plan Seed plan
+DINOv2-B / MPNet
+0.0042
+0.0023
+0.0018
+iBOT-B / MPNet
+0.0138
+0.0094
+0.0034
+DINOv3-7B / MPNet
+0.0048
+0.0026
+0.0016
+DINOv2-B / Qwen3-Gen 0.0045
+0.0025
+0.0019
+Table S45. Linear map (L) and distilled head (H) on the twelve downstream pairs, each entry the mean over five seeds. FOSCTTM on
+COCO validation, Flickr30k R@1 and zero-shot accuracies in percent. Bold: the better of the two, rounded ties included.
+FOSCTTM ↓
+I→T ↑
+T→I ↑
+AVG10 ↑
+IN-1k ↑
+Pair
+L
+H
+L
+H
+L
+H
+L
+H
+L
+H
+DINOv2-B / MPNet
+0.0086 0.0064 22.8 31.9 20.0 21.7 20.0 19.4 10.8 11.9
+DINOv2-B / Qwen3-Emb
+0.0072 0.0063 26.3 34.7 22.4 24.6 22.4 21.7 13.5 15.2
+DINOv2-G / MPNet
+0.0084 0.0062 23.4 31.9 20.1 23.2 19.5 19.7 10.0 11.9
+DINOv2-G / Qwen3-Emb
+0.0071 0.0061 27.4 37.4 22.7 25.9 22.1 21.8 12.7 15.6
+Franca-G (CLS) / MPNet
+0.0094 0.0065 27.6 33.6 23.0 23.8 19.8 19.3 15.5 13.2
+Franca-G (CLS) / Qwen3-Emb
+0.0073 0.0065 30.6 36.9 26.9 26.4 22.5 20.4 19.9 16.1
+Franca-G (mean) / MPNet
+0.0090 0.0063 22.9 31.9 19.3 22.6 19.9 20.2 11.9 13.4
+Franca-G (mean) / Qwen3-Emb 0.0076 0.0065 25.8 36.5 22.5 25.6 21.9 21.9 15.1 17.6
+iBOT-Swin / MPNet
+0.0105 0.0070 16.8 23.8 14.4 15.6 17.5 17.9
+9.6 10.2
+iBOT-Swin / Qwen3-Emb
+0.0086 0.0070 19.7 26.8 16.8 17.7 19.0 19.4 12.4 13.6
+iBOT-B / MPNet
+0.0199 0.0078
+9.3 19.8
+8.6 12.7 14.9 16.6
+5.9
+8.5
+iBOT-B / Qwen3-Emb
+0.0172 0.0077 11.1 22.2 10.1 14.5 16.3 18.9
+7.4 11.3
+K. Limitations
+We examine the effects of collection composition, corpus size, semantic coverage and objective mismatch.
+Collection Size and Composition.
+The pooled kernel combines the members’ geometries, as Eq. 4 of the main paper
+states. Reliability depends on the choice and number of members (Appendix G.1 and Tab. S46). Collections with fewer
+than three members use unit weights. In the subset study, pooled CKA tracks the member mean rather than the best member
+(Appendix F.2). In the eleven-encoder collection, the two MAE configurations lower the uniform pool until it fails on 4 of five
+43
+
+
+seed runs. Agreement weights restore every run, but the weighted pool reaches 0.0126 against 0.0099 for the seven-encoder
+base. In this expansion, weighting improves tolerance of heterogeneous additions, while the smaller base collection remains
+more accurate. The two-encoder draws below have mixed alignment outcomes.
+How Small the Collection Can Be.
+This experiment pools two vision encoders with one or two text encoders, fits one
+bridge, and attaches the other grid encoders through their same-modality factors (Tab. S46). With two text encoders, the
+in-pool pairs succeed in 4 of 6 configuration-seed cases, including both seeds of the two draws without iBOT-B, and the
+attached encoders reach the same error as the pool members. With one text encoder, only 1 of 6 succeed. In every successful
+case the pooled error is below the pairwise WP mean of the same pairs (5 of 5). Two encoders per modality can therefore
+already replace the pairwise search, while the draw that pairs iBOT-B with Franca-G fails at this size.
+Table S46. Minimal collections on the COCO grid: two vision encoders pooled with one or two text encoders, seeds 0 and 1. In-pool: mean
+FOSCTTM over the pooled pairs. Attached: mean over the remaining grid encoders, linked to the pool by one same-modality fit each. Failed:
+cells above 0.05 among all 21 grid pairs. WP: pairwise WP mean on the in-pool pairs at the same seed. Bold: in-pool mean below 0.05.
+Vision pool
+Text pool
+Seed
+In-pool
+Attached
+Failed
+WP
+DINOv2-B + DINOv3-7B
+MPNet
+0
+0.1565
+0.1520
+21/21
+0.0912
+DINOv2-B + DINOv3-7B
+MPNet
+1
+0.1211
+0.1186
+21/21
+0.0460
+DINOv2-B + DINOv3-7B
+Qwen3-gen + MPNet
+0
+0.0128
+0.0133
+0/21
+0.0846
+DINOv2-B + DINOv3-7B
+Qwen3-gen + MPNet
+1
+0.0162
+0.0172
+0/21
+0.1000
+DINOv2-G + Franca-G (mean)
+Qwen3-Emb
+0
+0.0892
+0.0940
+21/21
+0.1349
+DINOv2-G + Franca-G (mean)
+Qwen3-Emb
+1
+0.0368
+0.0398
+3/21
+0.0616
+DINOv2-G + Franca-G (mean)
+Qwen3-gen + Qwen3-Emb
+0
+0.0093
+0.0118
+0/21
+0.0954
+DINOv2-G + Franca-G (mean)
+Qwen3-gen + Qwen3-Emb
+1
+0.0199
+0.0239
+0/21
+0.0470
+iBOT-B + Franca-G (mean)
+Qwen3-gen
+0
+0.3047
+0.3016
+21/21
+0.2584
+iBOT-B + Franca-G (mean)
+Qwen3-gen
+1
+0.2174
+0.1979
+21/21
+0.2286
+iBOT-B + Franca-G (mean)
+Qwen3-gen + Qwen3-Emb
+0
+0.3062
+0.2934
+21/21
+0.2590
+iBOT-B + Franca-G (mean)
+Qwen3-gen + Qwen3-Emb
+1
+0.2503
+0.2389
+21/21
+0.2191
+Corpus Size and Bridge Reuse.
+Fresh pooled fits on DCI and DOCCI, with halves of 4k and 7k items, remain above the
+failure threshold, whereas SPC with 10k halves and the union with 21,106 halves fall below it (Tables 3b and 4 of the main
+paper). These comparisons vary corpus composition as well as sample size. Reusing a COCO bridge improves alignment on
+the smaller corpora because only the same-modality factors are refitted there. ROCOv2 provides a large-pool case with poor
+cross-modal alignment.
+The Two Halves Must Cover Similar Semantics.
+The pooled bridge assumes that the image half and the text half describe
+the same range of content. We tested this on COCO by removing from the text half every caption of an image that mentions
+a dropped category group, with the image half unchanged, on seeds 0 to 2. Removing the animal group (about 22% of the
+texts) raises the pooled grid mean, which is 0.006 to 0.012 at full coverage, to 0.044 to 0.060, with 3 to 19 of 21 cells above
+the failure threshold. On the three pairs fitted pairwise under the same drop, pairwise WP rises further, to 0.08 to 0.27, so
+moderate mismatch degrades the pooled bridge less than a pairwise fit. Removing animals, vehicles and food (about 48%)
+leaves every cell of both arms above the threshold, and one pooled seed lands in an anti-aligned basin with FOSCTTM above
+0.5. The halves should therefore be drawn from the same distribution of content, as the disjoint split of one corpus provides.
+Search Failure and Objective Mismatch.
+The collection changes the search inputs while retaining the WP objective. On
+ROCOv2 and molecule-text, pooled and pairwise WP fits remain near chance. Paired orthogonal references reach 0.15 and
+0.056, respectively, while unpaired fits remain near chance and have higher average WP objectives (Table 4 of the main paper).
+On molecule-text, five WP updates from the paired references increase the objective and worsen FOSCTTM in both native and
+pooled spaces (Tab. S34). These controls identify a limitation beyond initialization. The agreement score remains low for both
+the failed unpaired maps and the paired references because their reference ensemble is built from unsuccessful pairwise fits.
+The low agreement reflects weak support from this reference ensemble.
+44
+
+
+Seed Variance of the Pooled Fit.
+A pooled fit is one WP search, and its result varies across seeds: the grid mean of the base
+method has a sample SD of 0.0040 on COCO, the union bridge ranges from 0.007 to 0.038 across seeds, and the agreement
+score of the union is lower than that of TED, where the reference fits are more reliable. Ten known pairs reduce the observed
+variability on the tested hard pairs (Appendix E.1); the zero-pair fit retains seed dependence.
+Paired References for Linear Maps.
+The native maps factor through the pooled coordinates. Orthogonal fits with true pairs
+provide empirical references for these frozen features. Over five seeds, the COCO paired reference reaches mean FOSCTTM
+0.0036, zero-shot accuracy 24.7% and Flickr30k R@1 of 36.0% and 29.2%, against 0.0099, 19.6% and 22.0% for the pooled
+bridge. On the union the paired reference is 0.005 against 0.024 for the pooled bridge, and the downstream accuracy of
+self-supervised encoders through the pooled interface, 19.6% AVG10, stays well below CLIP’s own zero-shot accuracy and
+trails paired fitting on fine-grained classes. The nonlinear head of Appendix J.1 narrows this gap without pairs but does not
+close it. COCO validation served during development; the held-out target, TED, ROCOv2 and molecule-text protocols provide
+additional evaluations beyond COCO development.
+45

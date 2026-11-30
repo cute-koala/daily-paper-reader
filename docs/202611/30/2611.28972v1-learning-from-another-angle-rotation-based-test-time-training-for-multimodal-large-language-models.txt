@@ -1,0 +1,1929 @@
+Learning from Another Angle: Rotation-Based Test-Time Training for
+Multimodal Large Language Models
+Changyu Liu1*, Fei Zhao2*, Yiyang Liu1, Xi Xiao2, Tianyang Wang2†, Cheng Han1†
+1University of Missouri–Kansas City, 2University of Alabama at Birmingham
+Abstract
+Multimodal Large Language Models (MLLMs)
+achieve strong performance on vision-language
+tasks but often remain vulnerable to distribu-
+tion shifts due to their fixed parameters during
+inference. While Test-Time Training (TTT)
+offers a pathway for dynamic adaptation, ex-
+isting approaches suffer from prohibitive com-
+putational overhead due to multiple sampling
+and the risk of error reinforcement from biased
+self-generated supervision. In light of this view,
+we propose RoTTT (Rotation-based Test-Time
+Training), a simple and efficient TTT approach
+that enables instance-specific refinement at in-
+ference time. For each test instance, RoTTT
+performs a small number of gradient updates
+by predicting the rotation angle of the input
+image. The known rotation angles naturally
+serve as a reliable self-supervised signal, en-
+abling lightweight and stable adaptation with-
+out requiring additional annotations. Extensive
+experiments across multiple vision-language
+benchmarks demonstrate that RoTTT consis-
+tently improves performance across different
+MLLMs, providing a practical and efficient
+paradigm for on-the-fly MLLM adaptation.
+1
+Introduction
+Multimodal Large Language Models (MLLMs)
+have demonstrated strong performance across a
+wide range of vision-language tasks, including vi-
+sual question answering (VQA), captioning, and
+reasoning. However, a common observation is that
+their performance often degrades under distribution
+shift, where test-time inputs differ from the data
+seen during pretraining or instruction tuning. Such
+shifts may arise from variations in visual domains
+(e.g., lighting, viewpoint, object layout), compo-
+sitional complexity, or task-specific semantics. A
+key reason for this degradation is that pretrained
+*Equal contribution
+†Corresponding authors
+MMStar
+MME
+MMBench-CN
+MMBench-EN
+MMVet
+55.06
+2191
+76.79
+78.42
+61.80
+54.67
+2218
+76.91
+78.59
+N/A
+54.53
+2223
+76.96
+78.64
+62.00
+55.86
+2229
+76.96
+78.75
+62.50
+Baseline
+MM-UPT
+TLM
+Ours
+Figure 1: Comparison of RoTTT with other test-time
+training methods (i.e., MM-UPT (Wei et al., 2025)
+and TLM (Hu et al., 2025)) on Qwen2.5VL-3B (Bai
+et al., 2025b). As seen, RoTTT consistently achieves
+the best results across benchmarks, demonstrating supe-
+rior effectiveness and stability. More visualizations are
+provided in Appendix §S5.
+MLLMs are typically deployed with fixed parame-
+ters, preventing them from adapting to distribution
+shifts during inference. Similar challenges have
+been observed in vision and language domains,
+where recent work (Zuo et al., 2025; Hu et al.,
+2025; Wang et al., 2021; Sun et al., 2020) has ex-
+plored Test-Time Training (TTT) solutions to up-
+date model parameters on-the-fly using test data,
+often without requiring ground-truth labels.
+Despite its great potential, TTT for MLLMs
+remains largely underexplored.
+An early post-
+training attempt (Wei et al., 2025) that directly bor-
+rows from GRPO-style optimization and, despite
+providing performance gains, suffers from two fun-
+damental limitations. First, it relies on multiple
+sampling, requiring the model to generate and eval-
+uate multiple candidate outputs per instance, result-
+ing in substantial computational overhead. Second,
+it updates the model using its own generated predic-
+tions as supervision. Under distribution shift, such
+predictions are generally biased or incorrect, and
+optimizing over them can reinforce and amplify ex-
+arXiv:2611.28972v1  [cs.AI]  21 Nov 2026
+
+
+isting errors rather than correct them. These facts
+highlight the need for a lightweight, reliable alter-
+native for MLLM Test-Time Training.
+Our solution is inspired by an interesting human
+cognitive observation: when humans get stuck on a
+challenging visual problem, they often change their
+viewing perspective (e.g., by rotating an object or
+reorienting their viewpoint) to gain new insights.
+Crucially, such transformations preserve the under-
+lying semantic content while altering the spatial or-
+ganization of the scene, potentially revealing previ-
+ously overlooked structural cues. This suggests that
+controlled viewpoint changes can induce meaning-
+ful representation restructuring without introducing
+additional semantic ambiguity. Moreover, these
+transformations naturally provide supervision, as
+the applied transformation parameters (e.g., rota-
+tion angles) are known by construction, enabling
+sample-specific self-supervision at test time.
+In light of this view, we propose RoTTT
+(Rotation-based Test-Time Training), a simple and
+instance-aware TTT strategy based on rotation pre-
+diction. For each test image, we generate a rotated
+view and use the known rotation angle as an aux-
+iliary supervision signal. We then conduct a small
+number of gradient updates on the current instance
+and use the adapted model to perform the original
+task, as a practical analogy to human cognition via
+controlled viewpoint changes. This approach is
+effective for two reasons. First, predicting rotation
+angles promotes spatial structure awareness, as it
+requires the model to attend to cues such as object
+orientation, layout, boundaries, and relative posi-
+tioning. Second, the adaptation is instance-specific,
+enabling targeted refinement on the current sample.
+In effect, the model is encouraged to “re-examine”
+the image, leading to improved alignment and more
+accurate predictions under distribution shift.
+The primary contributions of this work are three-
+fold. First, we propose an efficient TTT paradigm
+for MLLMs that enables on-the-fly model refine-
+ment via rotation-based optimization, without re-
+quiring costly sampling or external supervision.
+Second, we show that rotation prediction provides
+a free, sample-specific, and spatially-aware self-
+supervised signal. Third, through extensive exper-
+iments, we demonstrate that RoTTT consistently
+improves performance (e.g., up to 2.00 on MMVet),
+highlighting its robustness and generalizability.
+2
+Related Work
+2.1
+Test-time Training
+Test-time training (TTT) (Sun et al., 2020; Hu et al.,
+2025; Yoon et al., 2024; Xiao et al., 2025; Zhu et al.,
+2024; Zuo et al., 2025; Liu et al., 2026) has recently
+emerged as a powerful paradigm for improving
+model robustness against distribution shifts. In con-
+trast to conventional training paradigms that rely
+solely on fixed pretrained models, TTT enables
+instance-specific adaptation, allowing models to dy-
+namically adjust to unseen inputs without access to
+source data. While the efficacy of TTT has been rig-
+orously validated in computer vision (Wang et al.,
+2021; Sun et al., 2020; Wang et al., 2022; Xiao
+et al., 2025; Wu et al., 2024; Iwasawa and Matsuo,
+2021; Zhang et al., 2022; Lim et al., 2023; Bartler
+et al., 2022; Gandelsman et al., 2022; Sinha et al.,
+2023) and large language models (LLMs) (Hu et al.,
+2025; Yoon et al., 2024; Zuo et al., 2025; Li et al.,
+2025; Hardt and Sun, 2024; Hübotter et al., 2025;
+Behrouz et al., 2025; Wang et al., 2024b; Sun et al.,
+2024) domains, its application to MLLMs remains
+a largely underexplored frontier.
+Initial attempts adopt reinforcement learning
+frameworks (i.e., GRPO) (Wei et al., 2025), which
+update the model using relative preference signals
+over multiple sampled responses. However, these
+efforts suffer from two key limitations: ①signifi-
+cant computational overhead introduced by itera-
+tive sampling (see §4.4), and ②a reliance on self-
+generated supervision that is inherently prone to
+error reinforcement (Guo et al., 2025; Bai et al.,
+2025a; Zhang et al., 2025). To circumvent these
+limitations, we propose a simple and efficient test-
+time training method for MLLMs that avoids costly
+multi-sample optimization.
+2.2
+Self-supervised Auxiliary Tasks
+Self-supervised auxiliary tasks provide label-free
+supervision by deriving training signals directly
+from the input data, and they have played a central
+role in representation learning. Early work in vi-
+sion explores pretext objectives, such as predicting
+contextual relative positions (Doersch et al., 2015;
+Wang et al., 2023; Nezhad et al., 2025), solving jig-
+saw puzzles (Noroozi and Favaro, 2016), rotation
+prediction (Gidaris et al., 2018), and reconstruct-
+ing masked image patches (He et al., 2022; Han
+et al., 2024), all of which encourage the learning
+of spatial and semantic representations. In parallel,
+language models rely on token-level auxiliary ob-
+
+
+jectives, such as masked token prediction (Devlin
+et al., 2019) and next-token prediction (Radford
+et al., 2019), to capture contextual and syntactic
+structure during pretraining. These self-supervised
+objectives are appealing because they require no
+additional annotations and provide stable supervi-
+sion directly from the data. However, most prior
+auxiliary tasks are designed for pretraining or fine-
+tuning, and their potential as test-time optimiza-
+tion signals for MLLMs remains largely under-
+explored. To bridge this gap, we leverage deter-
+ministic, rotation-based self-supervision to drive
+instance-specific test-time training for MLLMs.
+3
+Method
+3.1
+Problem Formulation
+Consider a Multimodal Large Language Model
+(MLLM) fθ, parameterized by θ, which maps an
+input image x ∈X and a textual query q ∈Q to a
+response y ∈Y. The response, generally generated
+in an autoregressive way, can be denoted as:
+P(y | x, q; θ) =
+T
+Y
+t=1
+P(yt | x, q, y<t; θ),
+(1)
+where yt is the t-th token in the output sequence of
+length T.
+For a fixed MLLM during inference, samples
+(x, q) ∼Dtest may come from a distribution dif-
+ferent from the original training distribution Dtrain,
+leading to performance degradation under distribu-
+tion shift (Zhang et al., 2024c; Verma et al., 2024).
+TTT aims to adapt the model to Dtest by updating
+its parameters for each test instance without access
+to source data or ground-truth labels. Given a test
+sample (x, q), the model parameters are updated
+from θ to θ′ and the updated model fθ′ is then ap-
+plied for the sample-specific prediction.
+The overall training objective is to minimize the
+expected task loss Ltask over the test distribution:
+E(x,q)∼Dtest
+
+Ltask
+ fθ′(x, q), y∗
+,
+(2)
+where y∗denotes the ground-truth output. Since y∗
+is unavailable at test time, the task loss Ltask cannot
+be directly optimized. Instead, TTT introduces a
+self-supervised auxiliary objective Laux as:
+θ′ = arg min
+θ
+Laux(x; θ).
+(3)
+The optimization is typically performed via a
+limited number of gradient descent iterations. As
+shown in Eq. 3, the effectiveness of TTT fundamen-
+tally depends on the design of the self-supervised
+auxiliary objective (see §4.4).
+3.2
+Rotation-based Test-Time Training
+(RoTTT)
+The efficacy of TTT hinges on the reliability of
+the supervision signal at inference. Existing ap-
+proaches (Wei et al., 2025) for MLLMs that use
+GRPO-style optimization typically depend on self-
+generated outputs to obtain these signals. However,
+this paradigm faces a dual challenge: ①Substantial
+computational overhead due to repeated sampling,
+and ②Unreliable supervision, as updates are driven
+by the model’s own predictions, which can be bi-
+ased or incorrect under distribution shift, thereby
+amplifying errors. These challenges suggest that
+an effective test-time signal should be label-free,
+reliable, and computationally efficient. Motivated
+by the cognitive observation that humans change
+their viewing perspective to gain new insights into
+challenging visual problems, we turn to leverage
+transformation-based self-supervision. Specifically,
+we apply controlled transformations (i.e., rotation)
+to each input image and use the known transfor-
+mation parameters as supervision, formulating test-
+time training as an auxiliary transformation pre-
+diction problem that provides a lightweight and
+reliable objective for instance-specific refinement.
+Rotation-based Auxiliary Task. Given a test im-
+age x, we construct an auxiliary self-supervised
+task by applying a controlled rotation transforma-
+tion. Specifically, we sample a rotation angle r
+from a predefined angle space A, and obtain the
+transformed image:
+˜x = Rr(x),
+r ∈A,
+(4)
+where Rr(·) denotes a rotation operation parame-
+terized by angle r. In our implementation, the sign
+of r indicates the rotation direction: positive val-
+ues correspond to clockwise rotations and negative
+values to counter-clockwise rotations. This pro-
+cess yields an auxiliary image pair (x, ˜x). Because
+the transformation is generated during construction,
+the rotation angle parameter r provides a determin-
+istic supervision signal, serving as a “ground-truth
+by construction” that requires no external annota-
+tions or model-based heuristics.
+Textual Rotation Objective. Instead of formu-
+lating rotation prediction as a standalone classi-
+fication problem with an additional task-specific
+
+
+Original Image 𝒙
+Rotated Image "𝒙
+Tuned
+Test time Training (TTT)
+r
+Inference
+TTT
+Inference
+𝒚𝐫𝐨𝐭{“direction” : 𝒅, “angle_range” : 𝝆, “angle” : 𝒓}
+Frozen
+Multimodal
+Large 
+Language
+Model
+LoRA
+Adapter
+Auxiliary Transformation
+Test-Time Optimization
+Primary Task Inference
+Output
+Mother and son
+Query 𝒒: What can be the relationship 
+between the two persons in this image?
+𝐫𝐨𝐭
+ℒ𝒓𝒐𝒕 
+𝒚𝐫𝐨𝐭
+(GT)
+Auxiliary Loss
+(𝒚 
+Update LoRA parameters
+Figure 2: Overview of Rotation-based Test-Time Training (RoTTT). Given a test instance (x, q), RoTTT first
+generates an auxiliary transformed view ˜x by applying a controlled rotation to the input image x. The image pair
+(x, ˜x) is then processed by the pretrained MLLM with trainable LoRA parameters to perform a structured textual
+rotation prediction task, where the supervision signal yrot is directly derived from the rotation parameter r. The
+resulting auxiliary loss Lrot is used to update the LoRA parameters during test-time training. After adaptation, the
+updated MLLM performs inference on the original image x and query q to generate the final prediction.
+head, we treat it as a structured textual reasoning
+task. This approach ensures that the auxiliary task
+remains compatible with the MLLM’s native gener-
+ative interface. Specifically, the model is presented
+with the image pair (x, ˜x) and a rotation prediction
+prompt prot directing it to predict the applied rota-
+tion. To facilitate stable and precise optimization,
+we define a structured output format yrot consisting
+of three hierarchical fields: (i) the rotation direc-
+tion, (ii) a coarse angle range, and (iii) the exact
+rotation angle. Formally, we define the rotation
+target yrot as a structured sequence of semantic
+attributes, encoded in a JSON format:
+{“direction” : d, “angle_range” : ρ, “angle” : r}
+where d ∈{“clockwise”, “counter-clockwise”},
+ρ ∈{“small”, “medium”, “large”}, and r ∈Z rep-
+resents the discrete rotation degree.
+This hierarchical formulation decomposes the
+geometric reasoning task into coarse-to-fine levels
+of granularity, providing richer supervision than
+a monolithic label (see §4.4). Crucially, by oper-
+ating the auxiliary task within the textual token
+space, we ensure that the optimization objective is
+intrinsically aligned with the model’s native autore-
+gressive language modeling objective (Liu et al.,
+2023). This avoids the need for heterogeneous loss
+functions and allows the model to “re-align” its
+internal spatial representations using its existing
+language modeling capabilities.
+Test-Time Optimization. Given the auxiliary im-
+age pair (x, ˜x), the rotation prediction prompt prot,
+and the structured ground-truth target sequence
+yrot = (y1, . . . , yT ), we optimize the MLLM using
+a standard autoregressive cross-entropy objective.
+The auxiliary loss Lrot is defined as:
+Lrot(x, ˜x, yrot) = −
+T
+X
+t=1
+log P
+ yrot
+t
+| x, ˜x, prot, yrot
+<t
+
+, (5)
+where yrot
+<t denotes the prefix of the target rotation
+sequence. At test time, we perform a small number
+of gradient-based adaptation steps on the current
+test instance:
+θk+1 = θk −η∇θkLrot(x, ˜x, yrot),
+(6)
+where η denotes the learning rate. We initialize θ(0)
+with the pretrained parameters θ, and denote the
+final adapted parameters as θ′. The adapted model
+is then used to answer the original multimodal task
+on the untransformed input:
+ˆy = fθ′(x, q).
+(7)
+Overall Pipeline. Fig. 2 illustrates an overview
+of RoTTT. For each test instance (x, q), we con-
+struct a rotated view ˜x = Rr(x) and derive the
+corresponding structured target yrot based on the
+deterministic rotation parameter r. The MLLM is
+then refined via instance-specific adaptation, where
+the parameters are updated by minimizing the aux-
+iliary objective Lrot on the triplet (x, ˜x, prot) for a
+limited number of gradient descent steps. This pro-
+cess yields the instance-specific parameters θ′. Fi-
+nally, the adapted model is deployed to address the
+original query q within the unmodified input space,
+yielding the output ˆy = fθ′(x, q). The pseudo code
+is shown in Algorithm 1.
+Our proposed rotation-based test-time training
+framework enjoys several appealing properties:
+
+
+• Efficiency and Simplicity: The auxiliary task
+is constructed via a simple rotation transfor-
+mation, requiring no additional data. In ad-
+dition, the optimization follows a standard
+autoregressive objective and introduces no ar-
+chitectural modifications or task-specific mod-
+ules, enabling seamless integration with exist-
+ing MLLMs. Moreover, unlike GRPO-style
+approaches, our method avoids multiple candi-
+date sampling, thereby significantly reducing
+computational overhead (see §4.4).
+• Reliable Supervision:
+Our method bene-
+fits from a reliable supervision signal de-
+rived from transformation parameters that are
+known by construction. The rotation angle
+provides a deterministic and noise-free target,
+ensuring that gradient updates are consistently
+aligned with the underlying transformation.
+This leads to stable and well-behaved opti-
+mization dynamics during test-time training.
+To further validate this property, in §4.3, we
+further analyze the loss landscape induced by
+our auxiliary objective.
+• Spatial Awareness: The rotation prediction
+task inherently requires understanding spa-
+tial configuration, including object orienta-
+tion, layout, and boundaries. This enforces
+attention to geometric cues and promotes the
+extraction of spatially-aware features. As a
+result, the optimization process induces an im-
+plicit restructuring of internal representations,
+improving their alignment with the underlying
+visual structure. This behavior is consistent
+with our empirical observations in §4.3.
+4
+Experiment
+We conduct extensive experiments to evaluate
+the effectiveness of our method across multiple
+MLLMs and diverse multimodal understanding
+benchmarks. We first introduce the experimental
+setup, including datasets, baselines, and implemen-
+tation details (§4.1). We then present the main
+results (§4.2), empirical observations (§4.3), and
+ablation studies (§4.4) to provide a comprehensive
+analysis of our approach. More experimental de-
+tails are provided in Appendix §S2-S8.
+4.1
+Experimental Setup
+Datasets.
+We evaluate our method on five
+prominent multimodal understanding benchmarks:
+Algorithm 1 RoTTT Pipeline
+1: Input: Pretrained MLLM fθ, a test instance
+(x, q), rotation angle space A, auxiliary prompt
+prot, learning rate η, update steps K.
+2: Output: Predicted response ˆy.
+3: Step 1: Auxiliary Transformation
+4: Sample a rotation angle r ∈A
+5: Generate transformed image ˜x = Rr(x)
+6: Construct structured ground-truth sequence
+yrot based on r
+7: Step 2: Test-Time Optimization
+8: Initialize adapted parameters θ0 ←θ
+9: for k = 0 to K −1 do
+10:
+Compute auxiliary loss Lrot(x, ˜x, yrot) using
+Eq. (5)
+11:
+Update parameters: θk+1 ←θk −η∇θkLrot
+12: end for
+13: Set θ′ ←θK
+14: Step 3: Primary Task Inference
+15: Generate final output ˆy = fθ′(x, q) on original
+input
+16: return ˆy
+MMVet (Yu et al., 2023), MME (Fu et al., 2025),
+MMStar (Chen et al., 2024), and MMBench-
+CN/EN (Liu et al., 2024b), covering a diverse
+range of perception and reasoning tasks. MMVet
+targets compositional and multi-step reasoning
+through open-ended questions. MME assesses both
+perceptual and cognitive abilities via structured
+tasks. MMStar emphasizes fine-grained percep-
+tion and complex reasoning. MMBench-CN and
+MMBench-EN are standardized multiple-choice
+benchmarks in Chinese and English, respectively,
+designed for systematic evaluation of perception
+and reasoning capabilities. We report the official
+metrics provided by each benchmark. Additional
+details are provided in Appendix §S2.
+Baselines.
+We evaluate our method on four
+state-of-the-art MLLMs, including Qwen2.5VL-
+3B, Qwen2.5VL-7B (Bai et al., 2025b), LLaVA-
+NeXT-7B, and LLaVA-NeXT-13B (Liu et al.,
+2024a). We compare our approach with two test-
+time training methods, MM-UPT (Wei et al., 2025)
+and TLM (Hu et al., 2025). Originally designed for
+LLMs, TLM performs test-time training by directly
+minimizing input perplexity without requiring ex-
+ternal supervision. When extended to multimodal
+settings, TLM updates model parameters by op-
+timizing the likelihood of the test-time query q.
+More details are provided in Appendix §S3.
+
+
+Method
+MMVet
+MMStar
+MME
+MMbench-CN
+MMbench-EN
+Qwen2.5VL-3B[arXiv25]
+61.80
+55.06
+2191
+76.79
+78.42
++ MM-UPT [NeurIPS25]
+-
+54.67↓0.39
+2218↑27
+76.91↑0.12
+78.59↑0.17
++ TLM [ICML25]
+62.00↑0.20
+54.53↓0.53
+2223↑32
+76.96↑0.17
+78.64↑0.22
++ Ours
+62.50↑0.70
+55.86↑0.80
+2229↑38
+76.96↑0.17
+78.75↑0.33
+Qwen2.5VL-7B[arXiv25]
+67.30
+63.93
+2327
+81.33
+82.06
++ MM-UPT [NeurIPS25]
+-
+63.93↑0.00
+2321↓6
+81.33↑0.00
+82.17↑0.11
++ TLM [ICML25]
+67.80↑0.50
+63.93↑0.00
+2322↓5
+81.45↑0.12
+82.17↑0.11
++ Ours
+67.90↑0.60
+64.33↑0.40
+2329↑2
+81.50↑0.17
+82.23↑0.17
+LLaVA-NeXT-7B [arXiv24]
+42.60
+37.53
+1788
+60.99
+65.69
++ MM-UPT [NeurIPS25]
+-
+37.00↓0.53
+1766↓22
+61.35↑0.36
+65.69↑0.00
++ TLM [ICML25]
+43.90↑1.30
+37.73↑0.20
+1787↓1
+60.99↑0.00
+65.75↑0.06
++ Ours
+44.60↑2.00
+38.00↑0.47
+1811↑23
+61.27↑0.28
+65.92↑0.23
+LLaVA-NeXT-13B [arXiv24]
+45.20
+39.67
+1664
+60.54
+67.43
++ MM-UPT [NeurIPS25]
+-
+-
+-
+-
+-
++ TLM [ICML25]
+44.60↓0.60
+39.60↓0.07
+1690↑26
+60.48↓0.06
+67.49↑0.06
++ Ours
+45.30↑0.10
+39.87↑0.20
+1693↑29
+60.77↑0.23
+67.54↑0.11
+Table 1: Main results on multimodal understanding benchmarks. We report performance across five benchmarks,
+including MMVet, MMStar, MME, MMBench-CN, and MMBench-EN, evaluated on four representative MLLMs
+(i.e., Qwen2.5VL-3B, and Qwen2.5VL-7B, LLaVA-NeXT-7B, and LLaVA-NeXT-13B,). ↑and ↓denote absolute
+improvements and declines with respect to the corresponding base model, respectively. Best results are highlighted in
+bold. The symbol “-” represents missing results under specific configurations: MM-UPT is inherently incompatible
+with the open-ended generative format of MMVet, and it suffers from out-of-memory (OOM) failures on LLaVA-
+NeXT-13B due to its GRPO-based optimization. As shown, our method consistently improves performance across
+all models and benchmarks, demonstrating strong effectiveness, stability, and generalization.
+Implementation Details. We adopt Low-Rank
+Adaptation (LoRA) (Hu et al., 2022) to update
+the model parameters during test-time training.
+Specifically, we set the LoRA rank to 8, the
+scaling factor to 16, and the dropout rate to 0.1.
+LoRA parameters are applied to all layers of the
+model. We use the AdamW (Loshchilov and Hutter,
+2019) optimizer with a learning rate selected from
+{1 × 10−6, 1 × 10−5, 1 × 10−4}. During test-time
+training, the model is updated for 8 gradient steps
+for each test instance. Additional implementation
+details are provided in Appendix §S4.
+4.2
+Main Results
+As shown in Table 1, our method consistently
+improves the performance of all baseline models
+across all benchmarks, demonstrating its broad ap-
+plicability. For example, when applied to LLaVA-
+NeXT-7B, our method improves MMVet from
+42.60 to 44.60, MMStar from 37.53 to 38.00, and
+MME from 1788 to 1811. Similar trends are ob-
+served on Qwen2.5VL-3B, where our method im-
+proves MMVet from 61.80 to 62.50, MMStar from
+55.06 to 55.86, and MME from 2191 to 2229.
+Crucially, on more powerful scale architectures
+like Qwen2.5VL-7B and LLaVA-NeXT-13B, our
+method robustly maintains consistent performance
+gains across all benchmarks.
+Compared to existing TTT approaches, our
+method achieves stronger and more stable improve-
+ments. In particular, MM-UPT often yields lim-
+ited gains or even causes performance degrada-
+tion on several benchmarks.
+For example, on
+Qwen2.5VL-3B, MM-UPT reduces MMStar from
+55.06 to 54.67, whereas our method improves it to
+55.86. Similarly, TLM exhibits inconsistent behav-
+ior across benchmarks. On Qwen2.5VL-7B, TLM
+achieves no improvement on MMStar and even de-
+grades performance on MME from 2327 to 2322.
+In sharp contrast, our method consistently achieves
+improvements across all benchmarks.
+Overall, the results show that effective and gener-
+alizable performance gains can be achieved through
+a simple yet robust test-time training strategy.
+4.3
+Observations
+Loss Landscape Analysis. To investigate the op-
+timization dynamics of RoTTT, we visualize and
+compare the loss landscapes (Li et al., 2018; Ma
+et al., 2022; Liu et al., 2025) across the baseline
+model without adaptation, an oracle model fine-
+tuned on the ground-truth label, and the model
+
+
+Baseline
+Oracle
+RoTTT
+Loss
+Figure 3: Loss Landscape Visualization of Qwen2.5-
+VL-3B on an MMVet sample. The top row shows the
+loss landscapes, while the bottom row presents the corre-
+sponding 2D heatmaps. From left to right, the columns
+correspond to the baseline model, the oracle model, and
+the RoTTT-adapted model.
+adapted via RoTTT. The oracle model serves as
+a reference for the ideal optimization direction
+guided by true supervision. As illustrated in Fig. 3,
+the loss landscape of RoTTT closely resembles that
+of the oracle model, while both differ significantly
+from the baseline. This observation suggests that,
+despite not using ground-truth labels, RoTTT in-
+duces optimization trajectories that align well with
+those guided by true supervision. Consequently,
+rotation-based self-supervision provides a reliable
+surrogate signal that approximates the oracle opti-
+mization direction, leading to more stable updates
+and improved performance during test-time train-
+ing. More details are provided in Appendix §S7.
+Blur Perturbation Analysis. We further inves-
+tigate whether RoTTT learns spatially-aware rep-
+resentations through a blur perturbation analysis
+using Qwen2.5VL-3B on MMVet. Blur pertur-
+bations primarily suppress high-frequency local
+texture details while largely preserving global spa-
+tial structure and object layout. Therefore, robust-
+ness under blur perturbation can serve as an in-
+dicator of whether a model relies more on local
+textures or on spatial and structural cues. Specifi-
+cally, after performing RoTTT adaptation, we ap-
+ply blur perturbations to the test images during
+inference and compare the performance degrada-
+tion of the baseline and RoTTT-adapted models.
+We consider two types of perturbations, includ-
+ing bilateral blur (Tomasi and Manduchi, 1998)
+and Fourier low-pass filtering (Nussbaumer, 1981;
+Almeida, 2002), each evaluated under three differ-
+ent intensities. As shown in Fig. 4, although blur
+degrades the performance of all models, RoTTT
+consistently exhibits smaller performance drops in
+Performance
+10.0
+55.0
+56.0
+57.0
+100
+54.6
+(a) Bilateral Blur 
+125
+150
+54.8
+55.0
+55.4
+56.6
+56.8
+10.0
+53.0
+57.0
+61.0
+0.1
+(b) Fourier Low-pass Filtering
+0.125
+0.15
+59.7
+59.3
+60.0 60.6
+53.5
+54.9
+Baseline
+Ours
+Figure 4: Blur perturbation analysis. RoTTT exhibits
+consistently smaller performance drops than the base-
+line under various blur perturbations
+five out of six settings. For example, under bilateral
+blur with a strength of 125, the baseline drops to
+55.0, while RoTTT maintains 55.4. Similar trends
+are observed under Fourier low-pass perturbations,
+where RoTTT achieves consistently superior ro-
+bustness under most perturbation levels. These
+results suggest that RoTTT encourages the model
+to rely more on spatial and structural cues rather
+than local textures. We attribute this to the rota-
+tion prediction objective, which inherently requires
+understanding object orientation and spatial con-
+figuration, thereby promoting more spatially-aware
+representations during test-time training.
+4.4
+Ablation Study
+We conduct an ablation study on Qwen2.5VL-3B
+and LLaVA-NeXT-7B using MMvet and MME.
+Impact of Prediction Label. We examine the im-
+pact of label design for the rotation prediction task.
+Specifically, we compare a structured formulation,
+{direction, angle_range, angle}, with a simplified
+variant using only {angle}. Both settings are op-
+timized using the same autoregressive objective,
+ensuring a fair comparison. As shown in Table 2,
+the structured formulation consistently achieves
+superior performance across all benchmarks.
+The performance gap stems from the richer,
+multi-level supervision provided by the structured
+labels, simplifying the learning problem into man-
+ageable sub-tasks. This coarse-to-fine decomposi-
+tion facilitates more efficient optimization during
+the limited update steps of TTT. In contrast, predict-
+ing only the angle lacks sufficient auxiliary signals,
+making the learning process more challenging and
+less stable. These findings highlight the value of
+Qwen2.5VL-3B
+LLaVA-NeXT-7B
+Label
+MMVet
+MME
+MMVet
+MME
+simplified
+62.40
+2214
+44.40
+1788
+structured
+62.50
+2229
+44.60
+1811
+Table 2: Impact of Prediction Label. Structured labels
+consistently outperform simplified labels.
+
+
+LoRA
+Qwen2.5VL-3B
+LLaVA-NeXT-7B
+Rank
+MMVet
+MME
+MMVet
+MME
+4
+62.00
+2217
+43.40
+1788
+8
+62.50
+2229
+44.60
+1811
+16
+62.30
+2216
+44.30
+1802
+Table 3: Impact of LoRA Rank.The results show that
+rank 8 consistently achieves the best performance across
+models and benchmarks, while both lower and higher
+ranks lead to suboptimal results.
+structured prediction targets in TTT.
+Impact of LoRA Rank. To investigate the impact
+of LoRA rank, we evaluate performance across dif-
+ferent rank settings (i.e., 4, 8, and 16). As shown in
+Table 3, we observe a performance peak at rank 8,
+which yields optimal results for both Qwen2.5VL-
+3B and LLaVA-NeXT-7B across the MMVet and
+MME benchmarks. Both smaller and larger ranks
+(e.g., 4 and 16) result in degraded performance,
+suggesting that insufficient or excessive adaptation
+capacity can hinder test-time optimization. A low
+rank limits the model’s ability to capture instance
+adjustments, while a high rank may introduce op-
+timization instability under limited update steps.
+Consequently, we adopt a rank of 8 as the default
+configuration for all other experiments.
+Impact of LoRA Position. We then study the ef-
+fect of applying LoRA to different components of
+the MLLM architecture, including the vision en-
+coder, the LLM backbone, the last layers, and all
+layers. As shown in Table 4, applying LoRA to
+all layers achieves the best performance for both
+Qwen2.5VL-3B and LLaVA-NeXT-7B on MMVet
+and MME. This suggests that effective test-time
+training necessitates coordinated and holistic up-
+dates across both visual and linguistic modules. In
+contrast, restricting LoRA to isolated components
+(i.e., the vision encoder, the LLM backbone, or
+the last layers) provides insufficient adaptation ca-
+pacity, limiting the model’s ability to jointly refine
+visual representations and multimodal reasoning.
+This observation underscores the importance of
+global LoRA updates during TTT. Therefore, we
+apply LoRA to all layers in our experiments.
+Computational Efficiency. We compare the com-
+putational cost of our approach with GRPO-based
+MM-UPT. As shown in Table 5, our method con-
+sistently demonstrates superior computational effi-
+ciency across all benchmarks and models. Specif-
+ically, on Qwen2.5VL-3B, our method reduces
+computational cost by 3.2× to 6×. The margin
+LoRA
+Qwen2.5VL-3B
+LLaVA-NeXT-7B
+Position
+MMVet
+MME
+MMVet
+MME
+Vision
+62.30
+2201
+42.80
+1789
+LLM
+62.20
+2206
+44.00
+1788
+Last Layer
+61.80
+2217
+43.80
+1788
+All
+62.50
+2229
+44.60
+1811
+Table 4: Impact of LoRA Position. We evaluate the
+effect of applying LoRA to different components of the
+MLLM. The results show that applying LoRA to all
+layers consistently achieves the best performance across
+models and benchmarks.
+Qwen2.5VL-3B
+LLaVA-NeXT-7B
+Dataset
+Ours MM-UPT × Cost Ours MM-UPT
+× Cost
+MMStar
+18.1
+61.2 ∼3.4× 24.2
+701.7 ∼29.0×
+MME
+28.9
+174.7 ∼6.0× 40.5
+1214.6 ∼30.0×
+MMbench-CN
+22.8
+72.8 ∼3.2× 29.2
+752.8 ∼25.8×
+MMbench-EN
+21.3
+72.1 ∼3.4× 30.0
+812.0 ∼27.1×
+Table 5: Comparison of Computational Efficiency.
+We report the total test-time training cost in GPU hours
+for each benchmark. The “× Cost” column indicates
+the relative speedup factor. RoTTT consistently reduces
+computational overhead across all benchmarks and mod-
+els, offering a more resource-efficient paradigm for on-
+the-fly MLLM adaptation.
+becomes significantly larger on LLaVA-NeXT-7B,
+achieving up to a 30× speedup, which highlights a
+substantial efficiency advantage.
+This difference is primarily attributed to the un-
+derlying optimization strategy: while GRPO-based
+MM-UPT relies on multiple sampling, our method
+performs only a single forward and backward pass
+per update. In addition, the computational gap
+becomes more pronounced as the sampling size
+increases and as models demand more GPU mem-
+ory. Overall, these results demonstrate that our
+method not only improves performance but also
+offers substantial computational savings, making
+it more scalable and practical for TTT. Additional
+results are provided in Appendix §S8.
+5
+Conclusion
+In this paper, we present RoTTT (Rotation-based
+Test-Time Training), a simple yet effective test-
+time training approach for MLLMs that lever-
+ages rotation-based self-supervision for instance-
+specific adaptation. It has several key merits: i)
+introducing a lightweight and reliable test-time ob-
+jective without requiring additional annotations
+or multi-sample optimization; ii) improving ro-
+bustness under distribution shift through spatially-
+aware representation refinement; and iii) demon-
+strating consistent gains across diverse bench-
+
+
+marks and model architectures with high compu-
+tational efficiency. Overall, our results suggest
+that transformation-based self-supervision offers a
+practical and promising direction for efficient and
+robust test-time training in MLLMs.
+Limitations
+While our approach provides an efficient and label-
+free paradigm for test-time training, it still intro-
+duces an inherent online optimization overhead
+during inference, a characteristic common to all
+TTT frameworks. One possible mitigation strategy
+is to employ selective adaptation, where test-time
+updates are triggered only when the model encoun-
+ters low-confidence inputs or severe domain shifts.
+Such a mechanism could substantially reduce the
+amortized inference overhead while preserving the
+benefits of TTT.
+Ethical Considerations
+We conform to the ACL Code of Ethics and further
+show the consent to our work below. All datasets
+used in this study are publicly available and re-
+leased under permissive licenses, and all the mod-
+els are publicly available (see Appendix §S11 for
+Asset License and Consent). We would like to
+state that the contents in the dataset do NOT rep-
+resent our views or opinions, and our paper does
+not involve crowdsourcing or research with human
+subjects.
+Acknowledgments
+This work was funded by the National Science
+Foundation under Grant No. 2450068. The com-
+puting in this work was partially conducted through
+the NCSA Delta CPU and GPU through allocation
+CIS250460 from the Advanced Cyberinfrastruc-
+ture Coordination Ecosystem: Services & Support
+(ACCESS) program, which is supported by U.S.
+National Science Foundation grants No. 2138259,
+No. 2138286, No. 2138307, No. 2137603, and No.
+2138296.
+References
+Gustavo A Vargas Hakim, David Osowiechi, Mehrdad
+Noori, Milad Cheraghalikhani, Ali Bahri, Moslem
+Yazdanpanah, Ismail Ben Ayed, and Christian
+Desrosiers. 2025. Clipartt: Adaptation of clip to
+new domains at test time. In WACV.
+Jameel Abdul Samadh, Mohammad Hanan Gani,
+Noor Hussein, Muhammad Uzair Khattak, Muham-
+mad Muzammal Naseer, Fahad Shahbaz Khan, and
+Salman H Khan. 2023. Align your prompts: Test-
+time prompting with distribution alignment for zero-
+shot generalization. In NeurIPS.
+Luis B Almeida. 2002. The fractional fourier transform
+and time-frequency representations. IEEE TSP.
+Mido Assran, Adrien Bardes, David Fan, Quentin Gar-
+rido, Russell Howes, Mojtaba, Komeili, Matthew
+Muckley, Ammar Rizvi, Claire Roberts, Koustuv
+Sinha, Artem Zholus, Sergio Arnaud, Abha Gejji,
+Ada Martin, Francois Robert Hogan, Daniel Dugas,
+Piotr Bojanowski, Vasil Khalidov, and 11 others.
+2025. V-JEPA 2: Self-Supervised Video Models En-
+able Understanding, Prediction and Planning. arXiv
+preprint arXiv:2506.09985.
+Bizhe Bai, Hongming Wu, Peng Ye, and Tao Chen.
+2025a.
+M-grpo: Stabilizing self-supervised rein-
+forcement learning for large language models with
+momentum-anchored policy optimization.
+arXiv
+preprint arXiv:2512.13070.
+Shuai Bai, Keqin Chen, Xuejing Liu, Jialin Wang, Wen-
+bin Ge, Sibo Song, Kai Dang, Peng Wang, Shi-
+jie Wang, Jun Tang, Humen Zhong, Yuanzhi Zhu,
+Mingkun Yang, Zhaohai Li, Jianqiang Wan, Pengfei
+Wang, Wei Ding, Zheren Fu, Yiheng Xu, and 8 others.
+2025b. Qwen2.5-vl technical report. arXiv preprint
+arXiv:2502.13923.
+Alexander Bartler, Andre Bühler, Felix Wiewel, Mario
+Döbler, and Bin Yang. 2022. Mt3: Meta test-time
+training for self-supervised test-time adaption. In
+AISTATS.
+Ali Behrouz, Peilin Zhong, and Vahab Mirrokni. 2025.
+Titans: Learning to memorize at test time.
+In
+NeurIPS.
+Lin Chen, Jinsong Li, Xiaoyi Dong, Pan Zhang, Yuhang
+Zang, Zehui Chen, Haodong Duan, Jiaqi Wang,
+Yu Qiao, Dahua Lin, and 1 others. 2024. Are we
+on the right way for evaluating large vision-language
+models? In NeurIPS.
+Wei-Lin Chiang, Zhuohan Li, Zi Lin, Ying Sheng,
+Zhanghao Wu, Hao Zhang, Lianmin Zheng, Siyuan
+Zhuang, Yonghao Zhuang, Joseph E. Gonzalez, Ion
+Stoica, and Eric P. Xing. 2023. Vicuna: An open-
+source chatbot impressing gpt-4 with 90%* chatgpt
+quality.
+Jacob Devlin, Ming-Wei Chang, Kenton Lee, and
+Kristina Toutanova. 2019. Bert: Pre-training of deep
+bidirectional transformers for language understand-
+ing. In NAACL.
+Carl Doersch, Abhinav Gupta, and Alexei A Efros. 2015.
+Unsupervised visual representation learning by con-
+text prediction. In ICCV.
+
+
+Hao Dong, Lijun Sheng, Jian Liang, Ran He, Eleni
+Chatzi, and Olga Fink. 2025.
+Adapting vision-
+language models without labels: A comprehensive
+survey. arXiv preprint arXiv:2508.05547.
+Chun-Mei Feng, Kai Yu, Yong Liu, Salman Khan, and
+Wangmeng Zuo. 2023. Diverse data augmentation
+with diffusions for effective test-time prompt tuning.
+In ICCV.
+Chaoyou Fu, Peixian Chen, Yunhang Shen, Yulei Qin,
+Mengdan Zhang, Xu Lin, Jinrui Yang, Xiawu Zheng,
+Ke Li, Xing Sun, and 1 others. 2025.
+Mme: A
+comprehensive evaluation benchmark for multimodal
+large language models. In NeurIPS.
+Yossi Gandelsman, Yu Sun, Xinlei Chen, and Alexei
+Efros. 2022. Test-time training with masked autoen-
+coders. In NeurIPS.
+Spyros Gidaris, Praveer Singh, and Nikos Komodakis.
+2018. Unsupervised representation learning by pre-
+dicting image rotations. In ICLR.
+Daya Guo, Dejian Yang, Haowei Zhang, Junxiao Song,
+Peiyi Wang, Qihao Zhu, Runxin Xu, Ruoyu Zhang,
+Shirong Ma, Xiao Bi, and 1 others. 2025. Deepseek-
+r1 incentivizes reasoning in llms through reinforce-
+ment learning. Nature.
+Xinyu Guo, Bin Xie, Wei Chai, Xianchi Deng,
+Tiancai Wang, Zhengxing Wu, and Xingyu Chen.
+2026.
+Priorvla: Prior-preserving adaptation for
+vision-language-action models.
+arXiv preprint
+arXiv:2605.10925.
+Cheng Han, Qifan Wang, Yiming Cui, Zhiwen Cao,
+Wenguan Wang, Siyuan Qi, and Dongfang Liu. 2023.
+Eˆ 2vpt: An effective and efficient approach for visual
+prompt tuning. arXiv preprint arXiv:2307.13770.
+Yufei Han, Haoyuan Chen, Linwei Yao, Kuan Li, and
+Jianping Yin. 2024. Mat-vit: a vision transformer
+with mae-based self-supervised auxiliary task for
+medical image classification. In CSCWD.
+Moritz Hardt and Yu Sun. 2024. Test-time training
+on nearest neighbors for large language models. In
+ICLR.
+Kaiming He, Xinlei Chen, Saining Xie, Yanghao Li,
+Piotr Dollár, and Ross Girshick. 2022. Masked au-
+toencoders are scalable vision learners. In CVPR.
+Edward J Hu, Yelong Shen, Phillip Wallis, Zeyuan
+Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang,
+Weizhu Chen, and 1 others. 2022. Lora: Low-rank
+adaptation of large language models. In ICLR.
+Jinwu Hu, Zitian Zhang, Guohao Chen, Xutao Wen,
+Chao Shuai, Wei Luo, Bin Xiao, Yuanqing Li, and
+Mingkui Tan. 2025. Test-time learning for large lan-
+guage models. In ICML.
+Jonas Hübotter, Sascha Bongni, Ido Hakimi, and An-
+dreas Krause. 2025. Efficiently learning at test-time:
+Active fine-tuning of llms. In ICLR.
+Raza Imam, Hanan Gani, Muhammad Huzaifa, and
+Karthik Nandakumar. 2025. Test-time low rank adap-
+tation via confidence maximization for zero-shot gen-
+eralization of vision-language models. In WACV.
+Yusuke Iwasawa and Yutaka Matsuo. 2021. Test-time
+classifier adjustment module for model-agnostic do-
+main generalization. In NeurIPS.
+Albert Q. Jiang, Alexandre Sablayrolles, Arthur Men-
+sch, Chris Bamford, Devendra Singh Chaplot, Diego
+de las Casas, Florian Bressand, Gianna Lengyel, Guil-
+laume Lample, Lucile Saulnier, Lélio Renard Lavaud,
+Marie-Anne Lachaux, Pierre Stock, Teven Le Scao,
+Thibaut Lavril, Thomas Wang, Timothée Lacroix,
+and William El Sayed. 2023.
+Mistral 7b.
+arXiv
+preprint arXiv:2310.06825.
+Sanghun Jung, Jungsoo Lee, Nanhee Kim, Amirreza
+Shaban, Byron Boots, and Jaegul Choo. 2023. Cafa:
+Class-aware feature alignment for test-time adapta-
+tion. In ICCV.
+Marc Lafon, Gustavo Vargas Hakim, Clément Ram-
+bour, Christian Desrosiers, and Nicolas Thome. 2025.
+Cliptta: Robust contrastive vision-language test-time
+adaptation. In NeurIPS.
+Bo Li, Kaichen Zhang, Hao Zhang, Dong Guo, Ren-
+rui Zhang, Feng Li, Yuanhan Zhang, Ziwei Liu, and
+Chunyuan Li. 2024. Llava-next: Stronger llms super-
+charge multimodal capabilities in the wild.
+Hao Li, Zheng Xu, Gavin Taylor, Christoph Studer, and
+Tom Goldstein. 2018. Visualizing the loss landscape
+of neural nets. In NeurIPS.
+Xi Li, Shu Zhao, Xiaohan Zou, Fei Zhao, Fuxiao Liu,
+Yusen Zhang, Cheng Han, Yushun Dong, and Jiaqi
+Wang. 2026. Evolving safety landscape of multi-
+modal large language models: A survey of emerging
+threats and safeguards. In ICLR Workshop.
+Zhuowei Li, Zihao Xu, Ligong Han, Yunhe Gao, Song
+Wen, Di Liu, Hao Wang, and Dimitris Metaxas. 2025.
+Implicit in-context learning. In ICLR.
+Hyesu Lim, Byeonggeun Kim, Jaegul Choo, and Sungha
+Choi. 2023. Ttn: A domain-shift aware batch nor-
+malization in test-time adaptation. In ICLR.
+Wei Lin, Muhammad Jehanzeb Mirza, Mateusz Kozin-
+ski, Horst Possegger, Hilde Kuehne, and Horst
+Bischof. 2023. Video test-time adaptation for action
+recognition. In CVPR.
+Changyu Liu, Yiyang Liu, Taowen Wang, Qiao Zhuang,
+James Chenhao Liang, Wenhao Yang, Renjing Xu,
+Qifan Wang, Dongfang Liu, and Cheng Han. 2026.
+On-the-fly vla adaptation via test-time reinforcement
+learning. arXiv preprint arXiv:2601.06748.
+Haotian Liu, Chunyuan Li, Yuheng Li, Bo Li, Yuanhan
+Zhang, Sheng Shen, and Yong Jae Lee. 2024a. Llava-
+next: Improved reasoning, ocr, and world knowledge.
+
+
+Haotian Liu, Chunyuan Li, Qingyang Wu, and Yong Jae
+Lee. 2023. Visual instruction tuning. In NeurIPS.
+Yiyang Liu, James Chenhao Liang, Ruixiang Tang, Yu-
+gyung Lee, Majid Rabbani, Sohail A. Dianat, Raghu-
+veer Rao, Lifu Huang, Dongfang Liu, Qifan Wang,
+and Cheng Han. 2025. Re-imagining multimodal
+instruction tuning: A representation view. In ICLR.
+Yuan Liu, Haodong Duan, Yuanhan Zhang, Bo Li,
+Songyang Zhang, Wangbo Zhao, Yike Yuan, Jiaqi
+Wang, Conghui He, Ziwei Liu, and 1 others. 2024b.
+Mmbench: Is your multi-modal model an all-around
+player? In ECCV.
+Ilya Loshchilov and Frank Hutter. 2019. Decoupled
+weight decay regularization. In ICLR.
+Guanxing Lu, Wenkai Guo, Chubin Zhang, Yuheng
+Zhou, Haonan Jiang, Zifeng Gao, Yansong Tang, and
+Ziwei Wang. 2025. Vla-rl: Towards masterful and
+general robotic manipulation with scalable reinforce-
+ment learning. arXiv preprint arXiv:2505.18719.
+Xiaosong Ma, Jie Zhang, Song Guo, and Wenchao Xu.
+2023. Swapprompt: Test-time prompt adaptation for
+vision-language models. In NeurIPS.
+Xu Ma, Can Qin, Haoxuan You, Haoxi Ran, and Yun Fu.
+2022. Rethinking network design and local geometry
+in point cloud: A simple residual mlp framework. In
+ICLR.
+Sarthak Maharana, Baoming Zhang, Leonid Karlinsky,
+Rogerio Feris, and Yunhui Guo. 2025. Batclip: Bi-
+modal online test-time adaptation for clip. In ICCV.
+Shima Ayyoubi Nezhad, Golnaz Tajeddin, Toktam Khat-
+ibi, and Masoudreza Sohrabi. 2025. Self-supervised
+learning framework for efficient classification of en-
+doscopic images using pretext tasks. Plos one.
+Mehdi Noroozi and Paolo Favaro. 2016. Unsupervised
+learning of visual representations by solving jigsaw
+puzzles. In ECCV.
+Henri J Nussbaumer. 1981. The fast fourier transform.
+In Fast Fourier transform and convolution algorithms.
+Springer.
+David Osowiechi, Mehrdad Noori, Gustavo A Hakim,
+Moslem Yazdanpanah, Ali Bahri, Milad Cheragha-
+likhani, Sahar Dastani, Farzad Beizaee, Ismail B
+Ayed, and Christian Desrosiers. 2024. Watt: Weight
+average test time adaptation of clip. In NeurIPS.
+Adam Paszke, Sam Gross, Francisco Massa, Adam
+Lerer, James Bradbury, Gregory Chanan, Trevor
+Killeen, Zeming Lin, Natalia Gimelshein, Luca
+Antiga, Alban Desmaison, Andreas Kopf, Edward
+Yang, Zachary DeVito, Martin Raison, Alykhan Te-
+jani, Sasank Chilamkurthy, Benoit Steiner, Lu Fang,
+and 2 others. 2019. Pytorch: An imperative style,
+high-performance deep learning library. In NeurIPS.
+Qwen, :, An Yang, Baosong Yang, Beichen Zhang,
+Binyuan Hui, Bo Zheng, Bowen Yu, Chengyuan
+Li, Dayiheng Liu, Fei Huang, Haoran Wei, Huan
+Lin, Jian Yang, Jianhong Tu, Jianwei Zhang, Jianxin
+Yang, Jiaxi Yang, Jingren Zhou, and 25 others.
+2025.
+Qwen2.5 technical report.
+arXiv preprint
+arXiv:2412.15115.
+Alec Radford, Jeff Wu, Rewon Child, David Luan,
+Dario Amodei, and Ilya Sutskever. 2019. Language
+models are unsupervised multitask learners.
+Ashshak Sharifdeen, Muhammad Akhtar Munir, Sanoo-
+jan Baliah, Salman Khan, and Muhammad Haris
+Khan. 2025. O-tpt: Orthogonality constraints for cal-
+ibrating test-time prompt tuning in vision-language
+models. In CVPR.
+Lijun Sheng, Jian Liang, Zilei Wang, and Ran He. 2025.
+R-tpt: Improving adversarial robustness of vision-
+language models through test-time prompt tuning. In
+CVPR.
+Manli Shu, Weili Nie, De-An Huang, Zhiding Yu, Tom
+Goldstein, Anima Anandkumar, and Chaowei Xiao.
+2022. Test-time prompt tuning for zero-shot general-
+ization in vision-language models. In NeurIPS.
+Samarth Sinha, Peter Gehler, Francesco Locatello, and
+Bernt Schiele. 2023. Test: Test-time self-training
+under distribution shift. In WACV.
+Yu Sun, Xinhao Li, Karan Dalal, Jiarui Xu, Arjun
+Vikram, Genghan Zhang, Yann Dubois, Xinlei Chen,
+Xiaolong Wang, Sanmi Koyejo, and 1 others. 2024.
+Learning to (learn at test time): Rnns with expressive
+hidden states. arXiv preprint arXiv:2407.04620.
+Yu Sun, Xiaolong Wang, Zhuang Liu, John Miller,
+Alexei Efros, and Moritz Hardt. 2020. Test-time
+training with self-supervision for generalization un-
+der distribution shifts. In ICML.
+Carlo Tomasi and Roberto Manduchi. 1998. Bilateral
+filtering for gray and color images. In ICCV.
+Baoshun Tong, Kaiyu Song, and Hanjiang Lai. 2025.
+Test-time alignment-enhanced adapter for vision-
+language models. In ICASSP.
+Aayush Atul Verma, Amir Saeidi, Shamanthak Hegde,
+Ajay Therala, Fenil Denish Bardoliya, Nagaraju
+Machavarapu, Shri Ajay Kumar Ravindhiran, Srija
+Malyala, Agneet Chatterjee, Yezhou Yang, and 1 oth-
+ers. 2024. Evaluating multimodal large language
+models across distribution shifts and augmentations.
+In CVPR.
+Dequan Wang, Evan Shelhamer, Shaoteng Liu, Bruno
+Olshausen, and Trevor Darrell. 2021. Tent: Fully
+test-time adaptation by entropy minimization. In
+ICLR.
+Jinpeng Wang, Pan Zhou, Mike Zheng Shou, and
+Shuicheng Yan. 2023. Position-guided text prompt
+for vision-language pre-training. In CVPR.
+
+
+Qin Wang, Olga Fink, Luc Van Gool, and Dengxin Dai.
+2022. Continual test-time domain adaptation. In
+CVPR.
+Renhao Wang, Yu Sun, Arnuv Tandon, Yossi Gandels-
+man, Xinlei Chen, Alexei A Efros, and Xiaolong
+Wang. 2025a. Test-time training on video streams.
+JMLR.
+Taowen Wang, Yiyang Liu, James Chenhao Liang, Jun-
+han Zhao, Yiming Cui, Yuning Mao, Shaoliang Nie,
+Jiahao Liu, Fuli Feng, Zenglin Xu, and 1 others.
+2024a. M2pt: Multimodal prompt tuning for zero-
+shot instruction learning. In EMNLP.
+Xin Wang, Kai Chen, Jiaming Zhang, Jingjing Chen,
+and Xingjun Ma. 2025b. Tapt: Test-time adversarial
+prompt tuning for robust inference in vision-language
+models. In CVPR.
+Yan Wang, Dongyang Ma, and Deng Cai. 2024b. With
+greater text comes greater necessity: Inference-time
+training helps long text generation. In COLM.
+Yihao Wang, Pengxiang Ding, Lingxiao Li, Can
+Cui, Zirui Ge, Xinyang Tong, Wenxuan Song,
+Han Zhao, Wei Zhao, Pengxu Hou, and 1 others.
+2025c. Vla-adapter: An effective paradigm for tiny-
+scale vision-language-action model. arXiv preprint
+arXiv:2509.09372.
+Lai Wei, Yuting Li, Chen Wang, Yue Wang, Linghe
+Kong, Weiran Huang, and Lichao Sun. 2025. First
+sft, second rl, third upt: Continual improving multi-
+modal llm reasoning via unsupervised post-training.
+In NeurIPS.
+Xiangyu Wu, Dongming Jiang, Feng Yu, Yueying Tian,
+Jiaqi Tang, Qing-Guo Chen, Yang Yang, and Jianfeng
+Lu. 2026. Adaptive debiasing tsallis entropy for test-
+time adaptation. In ICLR.
+Yanan Wu, Zhixiang Chi, Yang Wang, Konstantinos N
+Plataniotis, and Songhe Feng. 2024. Test-time do-
+main adaptation by learning domain-aware batch nor-
+malization. In AAAI.
+Zehao Xiao, Shilin Yan, Jack Hong, Jiayin Cai,
+Xiaolong Jiang, Yao Hu, Jiayi Shen, Qi Wang,
+and Cees GM Snoek. 2025.
+Dynaprompt: Dy-
+namic test-time prompt tuning.
+arXiv preprint
+arXiv:2501.16404.
+Hee Suk Yoon, Eunseop Yoon, Joshua Tian Jin Tee,
+Mark A Hasegawa-Johnson, Yingzhen Li, and
+Chang D Yoo. 2024.
+C-tpt: Calibrated test-time
+prompt tuning for vision-language models via text
+feature dispersion. In ICLR.
+Weihao Yu, Zhengyuan Yang, Linjie Li, Jianfeng Wang,
+Kevin Lin, Zicheng Liu, Xinchao Wang, and Lijuan
+Wang. 2023. Mm-vet: Evaluating large multimodal
+models for integrated capabilities. In ICML.
+Maxime Zanella and Ismail Ben Ayed. 2024. On the
+test-time zero-shot generalization of vision-language
+models: Do we really need prompt learning?
+In
+CVPR.
+Ding-Chu Zhang, Zhi Zhou, and Yu-Feng Li. 2024a.
+Robust test-time adaptation for zero-shot prompt tun-
+ing. In AAAI.
+Jingyi Zhang, Jiaxing Huang, Xiaoqin Zhang, Ling
+Shao, and Shijian Lu. 2024b. Historical test-time
+prompt tuning for vision foundation models.
+In
+NeurIPS.
+Jipeng Zhang, Kehao Miao, Renjie Pi, Zhaowei Wang,
+Runtao Liu, Rui Pan, and Tong Zhang. 2025. Vl-
+genrm: Enhancing vision-language verification via
+vision experts and iterative training. arXiv preprint
+arXiv:2506.13888.
+Marvin Zhang, Sergey Levine, and Chelsea Finn. 2022.
+Memo: Test time robustness via adaptation and aug-
+mentation. In NeurIPS.
+Xingxuan Zhang, Jiansheng Li, Wenjing Chu, Junjia
+Hai, Renzhe Xu, Yuqing Yang, Shikai Guan, Ji-
+azheng Xu, and Peng Cui. 2024c. On the out-of-
+distribution generalization of multimodal large lan-
+guage models. arXiv preprint arXiv:2402.06599.
+Yifei Zhou, Juntao Ren, Fengyu Li, Ramin Zabih, and
+Ser Nam Lim. 2023. Test-time distribution normal-
+ization for contrastively learned visual-language mod-
+els. In NeurIPS.
+Yuhan Zhu, Guozhen Zhang, Chen Xu, Haocheng Shen,
+Xiaoxin Chen, Gangshan Wu, and Limin Wang. 2024.
+Efficient test-time prompt tuning for vision-language
+models. arXiv preprint arXiv:2408.05775.
+Yuxin Zuo, Kaiyan Zhang, Li Sheng, Shang Qu, Ganqu
+Cui, Xuekai Zhu, Haozhan Li, Yuchen Zhang, Xin-
+wei Long, Ermo Hua, and 1 others. 2025.
+Ttrl:
+Test-time reinforcement learning.
+arXiv preprint
+arXiv:2504.16084.
+
+
+SUMMARY OF THE APPENDIX
+This appendix contains additional experimental
+results and discussions of our work, organized as:
+• §S1 provides more related works on TTT.
+• §S2 details the datasets utilized in the study.
+• §S3 details the baseline models utilized in the
+study.
+• §S4 provides additional implementation de-
+tails.
+• §S5 provides additional results visualiza-
+tions.
+• §S6 provides detailed MME results.
+• §S7 provides additional loss landscape anal-
+ysis.
+• §S8 provides additional computational cost
+results.
+• §S9 includes the reproducibility statement
+and pseudo code of our method.
+• §S10 highlights the technical contributions
+of our method.
+• §S11 offers a summary of licenses and con-
+sent, and lists usage terms for all models and
+datasets.
+• §S12 includes additional discussions on ethics
+concerns.
+• §S13 discusses on future directions, high-
+lighting potential areas for further research.
+• §S14 provides an AI disclosure, and notes
+that AI assistance was limited to grammar
+checking.
+S1
+More Related Works
+S1.1
+More Discussions on Test-time Training
+Recent work has explored test-time training for
+vision-language models (VLM) such as CLIP,
+aiming to improve robustness under distribution
+shift (Dong et al., 2025). These approaches can
+be broadly categorized into prompt adaptation,
+entropy minimization, and distribution alignment
+methods. Prompt adaptation methods (Shu et al.,
+2022; Yoon et al., 2024; Zhu et al., 2024; Zhang
+et al., 2024b; Feng et al., 2023; Ma et al., 2023;
+Zanella and Ben Ayed, 2024; Zhang et al., 2024a;
+Wang et al., 2025b; Han et al., 2023; Wang et al.,
+2024a) update textual or visual prompts at infer-
+ence time, providing a lightweight alternative to
+tuning model parameters. Entropy minimization
+approaches (Sheng et al., 2025; Sharifdeen et al.,
+2025; A Vargas Hakim et al., 2025; Imam et al.,
+2025; Wu et al., 2026; Osowiechi et al., 2024)
+adapt models by encouraging confident predictions
+on test samples without requiring ground-truth la-
+bels (Wang et al., 2021). Distribution alignment
+methods (Lafon et al., 2025; Jung et al., 2023; Ab-
+dul Samadh et al., 2023; Tong et al., 2025; Maha-
+rana et al., 2025; Zhou et al., 2023) further reduce
+domain gaps by aligning feature distributions be-
+tween source and target domains.
+However, such approaches are primarily devel-
+oped for CLIP-style models, which rely on fixed
+feature extractors and relatively simple prediction
+heads. In contrast, Multimodal Large Language
+Models (MLLMs) adopt an autoregressive gener-
+ative paradigm, involving complex cross-modal
+reasoning and token-level prediction. This funda-
+mental difference makes it challenging to directly
+apply existing adaptation strategies.
+S2
+Datasets
+In Table S1, we provide statistical information
+(i.e. test sample number) of five multimodal un-
+derstanding benchmarks: MMVet (Yu et al., 2023),
+MME (Fu et al., 2025), MMStar (Chen et al., 2024),
+and MMBench-CN/EN (Liu et al., 2024b).
+Dataset
+Test Number
+MMVet
+218
+MME
+2,373
+MMStar
+1,500
+MMBench-CN
+1,784
+MMBench-EN
+1,784
+Table S1: Benchmarks Statistical Details.
+For MMVet, evaluation is conducted using GPT-
+4, and the scores are reported as percentages with a
+maximum of 100%. For MME, results are reported
+as the sum of perception and cognition scores, cor-
+responding to the total number of correct answers.
+For MMStar, MMBench-CN, and MMBench-CN,
+performance is measured using accuracy, reported
+as a percentage with a maximum score of 100%.
+Notably, MMBench-CN and MMBench-CN adopt
+Circular Evaluation (Liu et al., 2024b) to evaluate
+results. Circular Evaluation improves the robust-
+ness of multiple-choice evaluation by circularly
+shifting answer choices across multiple inference
+passes. A prediction is considered correct only if
+
+
+the model answers all shifted versions correctly,
+reducing random-guessing effects and positional
+bias in evaluation.
+S3
+Baseline Models
+We evaluate our method on four state-of-the-art
+MLLMs, which span diverse architectural designs
+and scales:
+• Qwen2.5-VL-3B (Bai et al., 2025b) is a 3B-scale
+multimodal large language model built upon the
+Qwen2.5 (Qwen et al., 2025) LLM backbone, de-
+signed for efficient vision-language understand-
+ing in resource-constrained settings.
+• Qwen2.5-VL-7B (Bai et al., 2025b) is a larger
+7B-scale variant of Qwen2.5-VL.
+• LLaVA-NeXT-7B (Liu et al., 2024a) is a 7B-
+scale multimodal large language model built
+upon the Mistral-7B (Jiang et al., 2023) back-
+bone.
+• LLaVA-NeXT-13B (Liu et al., 2024a) is a
+larger 13B-scale variant built upon the Vicuna-
+13B (Chiang et al., 2023) backbone.
+We compare our approach with two test-time
+training methods, MM-UPT (Wei et al., 2025) and
+TLM (Hu et al., 2025). Notably, TLM was orig-
+inally developed for LLMs, and we extend it to
+the multimodal setting for fair comparison with
+MLLMs. In the original LLM setting, TLM per-
+forms test-time training by minimizing input per-
+plexity without requiring external supervision. In
+the multimodal setting, we implement TLM by up-
+dating model parameters through minimizing the
+perplexity of the input query (i.e. text part) alone.
+S4
+Additional Implementation Details.
+MM-UPT use GRPO-style to update the model.
+The group size is 8. A larger group size will lead
+to GPU OOM. For Qwen2.5-VL-3B and Qwen2.5-
+VL-7B, we train on one GPU. However, due to
+the higher memory consumption of LLaVA-NeXT-
+7B, four GPUs are required for stable training. For
+LLaVA-NeXT-13B, MM-UPT consistently encoun-
+ters OOM issues even under multi-GPU settings.
+Therefore, we do not report MM-UPT results on
+LLaVA-NeXT-13B.
+We additionally observe that baseline LLaVA-
+NeXT-13B performs worse than baseline LLaVA-
+NeXT-7B on several benchmarks,
+including
+MMVet and MMBench-CN. We attribute this be-
+havior to differences in the underlying LLM back-
+bones rather than model scale alone.
+Specifi-
+cally, LLaVA-NeXT-7B is built upon Mistral-7B,
+whereas LLaVA-NeXT-13B uses Vicuna-13B. A
+similar trend is also reported in (Li et al., 2024),
+where the LLaVA-NeXT-13B model underper-
+forms the LLaVA-NeXT-7B (Mistral-7B) variant
+on the MME cognition tasks, further supporting
+our observation.
+The rotation prediction prompt prot used in our
+method is: “The second image is a rotated version
+of the first image. Answer in three parts: (1) Di-
+rection: choose one from ‘clockwise’ or ‘counter-
+clockwise’; (2) Angle range: choose one from
+‘small’ (1–15◦), ‘medium’ (16–30◦), or ‘large’ (31–
+45◦); (3) Angle: the exact absolute rotation angle in
+degrees (0–45). Output only a JSON object: {"di-
+rection": "<clockwise|counter-clockwise>", “an-
+gle_range":
+"<small|medium|large>", “angle":
+<int>}.”
+S5
+Additional Results Visualizations.
+We provide additional visualizations comparing
+RoTTT with MM-UPT and TLM in Fig. S1 . The
+results consistently show that RoTTT achieves
+stronger and more stable improvements across
+benchmarks.
+S6
+Detailed MME Results.
+MME evaluates both perception and cognition ca-
+pabilities of MLLMs. We report the perception and
+cognition scores separately, along with the overall
+performance in Table S2.
+Method
+Perception
+Cognition
+Overall
+Qwen2.5-VL-3B [arXiv25]
+1588
+603
+2191
++ MM-UPT [NeurIPS25]
+1601
+617
+2218
++ TLM [ICML25]
+1601
+622
+2223
++ Ours
+1608
+621
+2229
+Qwen2.5-VL-7B [arXiv25]
+1715
+612
+2327
++ MM-UPT [NeurIPS25]
+1709
+612
+2321
++ TLM [ICML25]
+1710
+612
+2322
++ Ours
+1717
+612
+2329
+LLaVA-NeXT-7B [arXiv24]
+1492
+296
+1788
++ MM-UPT [NeurIPS25]
+1487
+279
+1766
++ TLM [ICML25]
+1489
+298
+1787
++ Ours
+1508
+303
+1811
+LLaVA-NeXT-13B [arXiv24]
+1392
+272
+1664
++ MM-UPT [NeurIPS25]
+-
+-
+-
++ TLM [ICML25]
+1403
+287
+1690
++ Ours
+1399
+294
+1693
+Table S2: MME Benchmark Performance. We report
+perception, cognition, and overall scores on the MME
+benchmark.
+
+
+MMStar
+MME
+MMBench-CN
+MMBench-EN
+MMVet
+63.93
+2327
+81.33
+82.06
+67.30
+63.93
+2321
+81.33
+82.17
+N/A
+63.93
+2322
+81.45
+82.17
+67.80
+64.33
+2329
+81.50
+82.23
+67.90
+Qwen2.5VL-7B
+MMStar
+MME
+MMBench-CN
+MMBench-EN
+MMVet
+37.53
+1788
+60.99
+65.69
+42.60
+37.00
+1766
+61.35
+65.69
+N/A
+37.73
+1787
+60.99
+65.75
+43.90
+38.00
+1811
+61.27
+65.92
+44.60
+LLaVA-NeXT-7B
+MMStar
+MME
+MMBench-CN
+MMBench-EN
+MMVet
+39.67
+1644
+60.54
+67.43
+45.20
+N/A
+N/A
+N/A
+N/A
+N/A
+39.60
+1690
+60.48
+67.49
+44.69
+39.87
+1693
+60.77
+67.54
+45.30
+LLaVA-NeXT-13B
+Baseline
+MM-UPT
+TLM
+Ours
+Figure S1: Additional results visualizations for Qwen2.5VL-7B, LLaVA-NeXT-7B, and LLaVA-NeXT-13B.
+S7
+Additional Loss Landscape Analysis.
+To analyze the optimization behavior of RoTTT,
+we visualize the loss landscape using a standard
+interpolation-based approach (Li et al., 2018).
+Starting from the model parameters, we evaluate
+the loss over a grid of points generated by per-
+turbing the parameters along two sampled direc-
+tions. The loss is computed for different settings,
+including the baseline model, the oracle model,
+and the RoTTT-adapted model. The resulting loss
+values are then plotted to obtain a loss landscape,
+enabling qualitative comparison of optimization
+behavior across different strategies. We addition-
+ally plot the loss landscape for another MMVet
+test sample on the Qwen2.5-VL-3B model, as
+shown in Fig. S2. Notably, the loss landscape of
+RoTTT aligns closely with that of the oracle model,
+whereas both deviate significantly from the base-
+line.
+Baseline
+Oracle
+RoTTT
+Loss
+Figure S2: Additional Loss Landscape Visualization.
+S8
+Additional Computational Cost
+Results.
+We provide additional computational cost compar-
+isons on Qwen2.5-VL-7B to further evaluate the
+Qwen2.5-VL-7B
+Dataset
+Ours
+MM-UPT
+× Cost
+MMStar
+16.9
+72.0
+∼4.3×
+MME
+29.3
+178.1
+∼6.1×
+MMbench-CN
+21.9
+85.0
+∼3.9×
+MMbench-EN
+22.2
+89.6
+∼4.0×
+Table S3: Comparison of Computational Efficiency
+for Qwen2.5-VL-7B.
+efficiency of our method. As shown in Table S3,
+RoTTT requires significantly less computation than
+MM-UPT, which is consistent with our observation
+in §4.4
+S9
+Reproducibility
+RoTTT is implemented in Pytorch (Paszke et al.,
+2019). Experiments are conducted on NVIDIA
+RTX 6000 Ada GPUs. To guarantee reproducibil-
+ity, our full implementation shall be publicly re-
+leased upon paper acceptance. We provide the
+pseudo code of RoTTT in Algorithm 1.
+S10
+Technical Contributions
+Our study presents three principal technical contri-
+butions:
+• We introduce RoTTT, a simple and efficient
+test-time training framework for MLLMs that
+enables instance-specific adaptation during in-
+ference without requiring external supervision
+or costly multi-sample optimization.
+• We propose a rotation-based self-supervised
+objective that leverages the rotation angle as a
+reliable supervision signal. By formulating ro-
+tation prediction as a structured textual reason-
+ing task, our method promotes spatial-aware
+
+
+representation learning while remaining fully
+compatible with the native autoregressive ob-
+jective of MLLMs.
+• Extensive experiments across multiple multi-
+modal understanding benchmarks and MLLM
+architectures demonstrate that RoTTT con-
+sistently improves performance while signifi-
+cantly reducing computational overhead com-
+pared to existing MLLM TTT approaches.
+S11
+Asset License and Consent
+All models and datasets used in this work are pub-
+licly available. We strictly comply with their origi-
+nal licenses and use them only for non-commercial
+academic research. The contents of datasets do not
+represent our views or opinions.
+Models.
+We utilize four open-source mod-
+els:
+Qwen2.5-VL-3B (Qwen RESEARCH LI-
+CENSE AGREEMENT), Qwen2.5-VL-7B (Qwen
+RESEARCH LICENSE AGREEMENT), LLaVA-
+NeXT-7B (LLAMA 2 Community License),
+LLaVA-NeXT-13B (LLAMA 2 Community Li-
+cense). All licenses permit academic research use;
+detailed terms are available via the original model
+repositories.
+Datasets. MMVet is licensed under Apache Li-
+cense 2.0, MMStar is licensed under Apache Li-
+cense 2.0, and MMBench-CN/EN is licensed under
+Apache License 2.0. Notably, MME does not pro-
+vide a publicly specified license, but it is widely
+used for academic research purposes.
+Consent. Our study does not involve crowdsourc-
+ing or human subjects. All results are derived from
+publicly available models and datasets.
+S12
+Ethics Concerns
+While RoTTT improves robustness and enables on-
+the-fly adaptation for MLLMs, it also introduces
+a potential risk: test-time training updates model
+parameters during inference, which may lead to un-
+intended behavior if the adaptation process overfits
+to noisy or adversarial inputs (Li et al., 2026).
+S13
+Future Direction
+A promising direction for future work is to extend
+RoTTT to broader multimodal settings, such as
+video understanding (Lin et al., 2023; Wang et al.,
+2025a) and embodied agents (Liu et al., 2026; Ass-
+ran et al., 2025; Lu et al., 2025; Wang et al., 2025c;
+Guo et al., 2026). In these domains, inputs are
+inherently dynamic and temporally structured, re-
+quiring models to adapt continuously to evolving
+environments. Extending our rotation-based test-
+time training to these settings could enable robust,
+flexible adaptation, thereby enhancing performance
+in complex, real-world tasks.
+Another important direction is to improve the
+safety and stability of test-time training against ad-
+versarial noise. To mitigate the risk of unintended
+behaviors caused by overfitting to noisy or adver-
+sarial inputs, incorporating robust regularization
+or lightweight safety alignment strategies during
+test-time training would be valuable extensions.
+S14
+AI Disclosure
+We acknowledge the use of GPT-5.5 for grammar
+checking only. The model was employed to cor-
+rect grammatical errors while ensuring the origi-
+nal meaning and intent of the text remained un-
+changed.

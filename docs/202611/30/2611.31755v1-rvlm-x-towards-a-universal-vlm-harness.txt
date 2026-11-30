@@ -1,0 +1,1399 @@
+RVLM-X: Towards a Universal VLM Harness
+Aadi Palnitkar
+University of Maryland
+apalnitk@umd.edu
+Dmytro Kurdydyk
+Davidson College
+dmkurdydyk@davidson.edu
+Xiaomin Lin
+University of South Florida
+xlin2@usf.edu
+Abstract
+Harnesses for vision-language models (VLMs) have grown
+with the models’ capabilities, notably for images far larger
+than those seen in training, where downscaling loses small
+details. Most of them wrap the VLM in a fixed procedure,
+such as a zoom tree, that decides in advance where it looks
+and how the evidence is combined. These procedures make
+up for the weaknesses of older models by keeping them on
+a task-specific path, but with frontier models that reliably
+plan and use tools, they can lower accuracy. We propose
+RVLM-X, a task-generalizable recursive VLM harness that
+runs unchanged across photographs, charts and maps. Fol-
+lowing the recursive inference of Recursive Language Mod-
+els, the VLM programmatically controls its own visual con-
+text in a code REPL that holds the full-resolution image and
+calls itself recursively on regions that it chooses. With a
+cost-efficient frontier model as the base of every method,
+RVLM-X is more accurate than a single call on all 7 public
+benchmarks and has the highest pooled accuracy. Because
+existing benchmarks mostly test whether a model finds one
+small detail, we also introduce MapGenBench, procedu-
+rally generated maps whose questions combine fine-detail
+perception with multi-step reasoning. There, RVLM-X an-
+swers 71.4% of held-out questions against 55.5% for the
+strongest baseline. Overall, our findings suggest that as
+VLMs plan and use tools more reliably, letting the model
+write its own visual search works better than fixing one in
+advance.
+1. Introduction
+Vision-language models (VLMs) are now applied to inputs
+where the decisive evidence is small: a label in a high-
+resolution street scene [49, 55, 67], a legend entry on a to-
+pographic map [6, 37], a value in a dense chart. VLMs also
+read documents [31], infographics [32], charts [30], screens
+[24], remote-sensing [18, 47] and medical images [22]. Be-
+cause such images are far larger than those that VLMs are
+A short, preliminary version of this work was presented at the LEAF
+Workshop at IEEE MILCOM 2026.
+trained on, they are either downscaled, losing details only a
+few pixels high, or sent at full size, where the model does
+worse (Section 5.2). Dynamic-resolution [1, 48] and tiling
+encoders [7, 21] only raise this limit, and many questions
+need several such details from different places in the image.
+Long text exceeds a language model’s context window in a
+similar way, but here the difficulty is mainly visual.
+A large image offers a simple solution, because the
+model can zoom into a region and look at it again at full
+resolution. Several harnesses build on this idea, each with
+a search procedure of its own. V∗adds a trained search
+model [55], DC2 describes a quadtree of patches in text and
+combines the descriptions [49], ZoomEye walks a tree of
+zoomed sub-regions guided by the model’s yes/no confi-
+dences [40], and Zoom-Refine zooms once into a box that
+the model names and then refines its answer [63]. Other
+methods crop from attention maps [65], retrieve crops rel-
+evant to the question [50] or search with a detection model
+[23, 29], and GIANT navigates gigapixel pathology slides
+through crops at several magnifications [3]. Each of these
+harnesses fixes in advance how the model searches and how
+the evidence is combined, and each depends on an assump-
+tion about the task or the model: V∗requires a trained
+search model, ZoomEye relies on the model’s yes/no prob-
+abilities, and DC2 passes full-resolution detail to its answer
+only as text descriptions of patches. We call such harnesses
+task-specific, because a designer writes their search proce-
+dure in advance, and a harness that fixes no search proce-
+dure and lets the model write it task-generalizable.
+Re-
+cent work on LLM agents argues that a task-specific har-
+ness works well on the task it was built for and becomes
+rigid when a task breaks its assumptions [27]. Many of
+these harnesses also need model internals that API models
+hide or expose only in part, such as attention maps or to-
+ken probabilities, or a trained model for search or cropping
+[10, 25, 55], which limits them to particular models.
+We base our harness, RVLM-X, on the hypothesis that
+stronger models, which plan and write code reliably, need
+fewer constraints on where to look but still gain from struc-
+ture that spends more compute on the same problem, such
+as tools, checks and votes (Section 3.2). Several results
+1
+arXiv:2611.31755v1  [cs.CV]  24 Nov 2026
+
+
+Input
+Root VLM sees the question
+and overview
+REPL holds the full image
+Q What is written on the
+white board in front of the
+girl in purple shorts?
+A. ELEVATE
+B. ELEVATE.
+C. ELVTE
+D. CeVaY
+7680 × 4992 (8K)
+v
+RVLM-X
+Root
+VLM
+REPL (persistent)
+turn 1 v = zoom(143, 310, 456, 792)
+turn 2 t = rvlm_query("Read the board.", v)
+print(t)
+ ELEVATE  printed, seen next turn
+turn 3 answer["content"] = "A"
+answer["ready"] = True
+view v
+Sub-RVLM own REPL, depth 1
+Starts on view v
+Zooms on the board
+Returns ELEVATE
+6 gates
+check each
+answer
+vote
+root answer ×1.5
++ 5 single calls ×1
+on the overview
+Final answer
+A. ELEVATE
+Open questions
+use 3 trajectories
+and an adjudicator
+Prior harnesses (task-specific, fixed search procedures)
+DC2 (quadtree + descriptions)
+Loses fine details in text
+descriptions.
+“Kids practise
+golf on a
+range.”
+ZoomEye (yes/no zoom tree)
+Fixed search led by yes/no
+confidence.
+“Text visible?”
+yes
+zoom in
+no
+back up
+V* / others (trained search)
+Needs a trained search model.
+search model
+crop
+answer
+RVLM-Xmin
+code
+zoom
+next
+turn
+rvlm_query
+ELEVATE
+answer
+reject
+pass
+Figure 1. RVLM-X. The full-resolution image stays in a persistent REPL, outside the root VLM’s context. The dashed outline marks
+RVLM-Xmin, which runs with only zoom, crop and show, and Section 3.2 describes what RVLM-X adds. In this schematic HR-Bench
+8K example, the root VLM zooms in on the girl and the board, and a sub-RVLM zooms in on the board and returns “ELEVATE”. The
+lower panel shows the fixed search procedures of earlier harnesses.
+on LLM agents support the first part, although not in ev-
+ery setting [42]. When models were weaker, a fixed proce-
+dure of localization, repair and validation beat open-source
+LLM agents on software engineering tasks [56]. With fron-
+tier models, elaborate harnesses for ML engineering give
+no advantage over a minimal agent, although weaker mod-
+els still benefit from them [2]. Likewise, a prescribed op-
+timization pipeline wins with a medium-sized model while
+open-ended optimization wins with a frontier one [58], and
+chain-of-thought prompting adds little for models that al-
+ready reason [34]. Closest to our setting, JAZ shows that
+a minimal harness, in which the model calls itself recur-
+sively and sees its own inputs and history as program vari-
+ables, outperforms harnesses built specifically for memory
+and self-improvement [27]. Such comparisons have so far
+been made mainly for LLM agents on text, and we make
+one on vision, with the same base model for every method
+and across 6 base models.
+RVLM-X turns the VLM into a recursive VLM (RVLM)
+for any task (X) by applying the method of Recursive Lan-
+guage Models (RLMs) [64]. An RLM keeps its long in-
+put, such as a set of documents, as a variable in a read-
+eval-print loop (REPL) instead of reading it into its con-
+text window, and the model inspects it with code and hands
+parts of it to recursive sub-calls. RVLM-X keeps the full-
+resolution image outside the model in the same way and
+lets the model decide where to look. Because the harness
+fixes no search procedure and its checks look only at the
+submitted answer and the evidence behind it, one config-
+uration runs unchanged on photographs, charts and maps,
+and on every question format from multiple choice to free-
+form text. It needs no training and reads no model internals,
+so any model that can write code can run it. We also pro-
+pose a minimal variant, RVLM-Xmin, in which the model
+only zooms, crops and shows views (Section 3.1). It is far
+cheaper, and it separates the REPL loop itself from what
+RVLM-X adds to it. Figure 2 summarizes our results.
+We contribute the following:
+1. RVLM-X, a training-free recursive harness that runs un-
+changed across benchmarks and question formats, and
+2
+
+
+its minimal variant RVLM-Xmin, a loop that costs a fifth
+as much per map question and does not differ signifi-
+cantly from it when an answer turns on one detail.
+2. An evaluation with the same base model for all meth-
+ods on 7 public benchmarks against 7 baselines, in
+which RVLM-X has the highest pooled accuracy.
+3. MapGenBench (Section 4), a procedurally generated
+map benchmark whose questions combine several small
+details, with a held-out split of 1,000 questions on un-
+seen maps, where RVLM-X leads every other method
+by 15.9 points or more.
+4. A comparison across 6 base models, in which Zoom-
+Eye’s fixed search loses most of its gain as models im-
+prove, while RVLM-X gains once the model runs its
+code reliably (Section 5.3).
+2. Related work
+Model-written procedures. VisProg and ViperGPT gener-
+ate one program over vision modules [12, 45], and MM-
+REACT and Visual ChatGPT let a text-only model call
+vision experts [54, 61]. Visual Sketchpad, PyVision and
+VLM-in-Sandbox let a model write code over several turns
+without training [15, 59, 69]. Models such as OpenAI’s
+o3 crop and zoom in their chain of thought or run a na-
+tive code interpreter [35], and open models are trained to do
+the same [38, 43, 70], mostly with reinforcement learning
+[14, 19, 68] (see also [11, 26, 44]). RVLM-Xmin belongs
+with these training-free loops but keeps only 3 tools and 1
+trajectory and thus shows what the loop achieves alone, as
+removing sub-calls does for the RLM REPL [64]. RVLM-
+X differs from these systems, which either need training or
+lack recursive calls over image regions.
+Recursive language models and agent harnesses. Besides
+RLMs [64], other harnesses interleave reasoning with tool
+calls or code [52, 62], split long tasks by decomposition
+[17, 20], threads [39], memory [36] or chains of agents [66],
+make each recursive unit a full agent [28] or make the re-
+cursive call the single primitive of a minimal harness [27].
+For vision, ReVisionLLM and sCoT are trained to search or
+delegate recursively [13, 60].
+The RVLM of Mayumu et al. Despite the similar name,
+RVLM-X differs from the training-free RVLM of Mayumu
+et al. [33].
+Their model sees the image only in its first
+message and then reasons over text, while RVLM-X’s root
+VLM keeps a downscaled overview and sees every view
+that it requests. Their sub-calls are stateless completions,
+while a sub-RVLM runs its own REPL loop on a view.
+RVLM-X also adds measuring tools, gates and a vote, and
+we evaluate it against matched baselines on 8 test sets and 6
+base models, while their RVLM is evaluated in case studies
+on brain MRI and chest X-ray reports.
+High-resolution and map benchmarks. HR-Bench [49],
+V∗Bench [55], VisualProbe [19], MME-RealWorld [67]
+and O3-Bench [25] test fine detail in large images, and
+FRIEDA [37], OmniMapBench [6], MapQA [4], Map-
+Bench [57], ReasonMap [9] and ReasonMap-Plus [8] test
+map reading. Questions in HR-Bench, V∗Bench, Visual-
+Probe and MME-RealWorld mostly turn on a single de-
+tail. CLEVR, DynaMath and MapReason-OSM generate
+questions with exact answers procedurally [16, 46, 71], and
+MapGenBench (Section 4) also generates the map geogra-
+phy, with deciding details a few pixels high in the overview.
+3. Method
+As an RLM does with a long text, RVLM-X holds the
+full-resolution image as a variable in a persistent Python
+REPL. The root VLM, the VLM that receives the question,
+inspects the image with code and sees it only through an
+overview and the views that it requests (Figure 1), so the
+full-resolution image stays outside its context. RVLM-Xmin
+runs this loop with tools that only view the image, and
+RVLM-X adds the capabilities and checks of Section 3.2.
+3.1. RVLM-Xmin: the model writes the search
+RVLM-Xmin leaves the search to the model, which decides
+what to view, in which order, at which scale and when to
+stop. Each turn, the root VLM returns its reasoning and a
+block of Python code, the code runs, and the next observa-
+tion shows the printed output, any errors and the requested
+views. The root VLM keeps an overview in its context, the
+image downscaled to a long edge of at most 3840 px and
+an area of at most 3840×2160. To look closer, it has 3
+tools: zoom and crop render a region of the source image
+as a new view of at most 2048 px (upscaled at most 3×),
+and show displays a view. Boxes use 0–1000 coordinates
+of their view, which lets the model zoom into a view again.
+RVLM-Xmin runs 1 trajectory, a run of this loop, and its first
+submitted answer is final. Its system prompt documents the
+tools and adds the 4 map rules of RVLM-X (Section 3.2),
+so that the 2 variants differ only in what the harness adds.
+3.2. RVLM-X: capabilities and checks
+RVLM-X adds capabilities and checks to this loop but
+leaves the search to the model, as no part of it chooses which
+regions the model views or in which order. Figure 3 follows
+one of its trajectories turn by turn.
+RVLM-X adds these capabilities and checks for 3 rea-
+sons: accuracy rises with test-time compute, some failures
+are simple to prevent, and tools save calls. First and most
+important, reasoning before answering [53], sampling and
+comparing several answers [41, 51], and taking more turns
+[19] all raise accuracy. RVLM-X therefore makes the model
+spend more compute on looking: the first turn asks it to plan
+and inspect before it answers, the gates send it back to look
+3
+
+
+(a) Worst-case gap to the best method on 7 public benchmarks
+0
+5
+10
+15
+20
+25
+30
+points behind the best method on that benchmark
+RVLM-Xmin (ours)
+4.2
+RVLM-X (ours)
+4.5
+PyVision-FC
+6.8
+Zoom-Refine
+11.4
+Single call, tiled
+12.4
+Single call
+14.6
+ZoomEye
+17.2
+Single call, max-res
+21.2
+DC2
+25.1
+(b) Gain over the same model's single call
+−5
+0
++5
++10
+points
+3 older base models
+3 newer base models
++6.4
++0.9
+−2.1
++6.8
+ZoomEye (fixed search)
+RVLM-X (model-written search)
+Figure 2. (a) Each method’s largest gap, with GPT-6-luna, to the best of all methods on any of the 7 public benchmarks. (b) Gain over the
+same model’s single call on 300 questions, averaged over the 3 older models and over the 3 newer ones, whose code fails in at most 8.3%
+of turns, with ZoomEye’s stated confidences for GPT-5.4-nano and GPT-6-luna. Figure 5 shows each model (Section 5.3).
+again, sub-RVLMs give a subtask its own loop, and the vote
+weighs several attempts. Second, failures such as answering
+from the overview, before seeing the requested views or in
+the wrong format are simple, and a fixed rule or check pre-
+vents them cheaply. Third, tools take over work that would
+otherwise consume a call, such as estimating a distance or
+matching a color by eye, so that each call can spend its rea-
+soning on the question itself.
+Prompt and first turn. The system prompt documents all
+tools and gives 12 working rules, such as to restate what the
+answer must contain, to zoom in before concluding and to
+enumerate every candidate for questions about all, which or
+how many. Four of them say how to read maps (legends,
+north arrows and scale bars; features versus labels; spatial
+relations; color ramps), and we wrote them on 20 FRIEDA
+questions, so FRIEDA is in-distribution for the prompt. The
+first turn’s instruction asks the root VLM to restate the ask,
+note a first impression and inspect the deciding details at
+full resolution before it submits.
+Tools and sub-RVLMs. Besides zoom, crop and show,
+RVLM-X has helpers, measuring tools and sub-RVLM
+calls.
+As helpers, tiles splits a view into a grid, a
+sub-VLM call (vlm query) asks the VLM one question
+about a view, and locate returns boxes and points for
+named objects from one VLM call. The measuring tools
+to pixels, dist, bearing, color at and colors
+measure on the source pixels, and mark numbers points
+on a view. A sub-RVLM call (rvlm query) delegates a
+subtask to a new REPL loop on a given view, for at most
+5 turns and at depths 1 and 2, and returns only its answer,
+which keeps the subtask’s views out of the root’s context.
+All calls of a question share a budget of 60.
+Gates, vote and answer repair. Every submitted answer
+goes through 6 gates, and a failed gate returns its reason on
+the next turn. The first 5 reject (i) an empty answer; (ii) an
+answer given before the root VLM has looked beyond the
+overview; (iii) an answer given in the same turn as views
+that it has not yet seen; (iv) a refusal or a claim that the an-
+swer cannot be determined; and (v) an answer in the wrong
+format. The sixth, a premise check on open questions, asks
+once per trajectory for the evidence behind each condition.
+A trajectory ends when an answer passes or after 8 turns (10
+on multiple choice, where only 1 trajectory runs). On open
+questions, 3 trajectories vote as in self-consistency [51], and
+an adjudicator that sees their last views decides when no 2
+agree [5]. On multiple choice, where single calls on the
+overview already answer most questions, the root’s letter
+(weight 1.5) is combined with those of 5 single calls, plain
+calls of the base model on the overview. Answer repair
+rewrites a final answer that still fails the format, or answers
+the question itself when the final text is not an answer at all.
+4. MapGenBench
+MapGenBench tests whether a method can find several
+small details in a large image and combine them. A proce-
+dural generator draws a 10240×5760 px national-park map
+from a seed, with about 200 features such as zones, roads,
+visitor facilities, checkpoints and campsites, and stores the
+exact geometry of every feature, which makes the questions
+generated from it correct by construction.
+The deciding
+codes are about 9 px tall at full resolution and 3.4 px in the
+3840×2160 overview.
+The questions come in equal numbers from 5 task fam-
+ilies:
+distance and direction, route tracing, conditional
+counts, false premises and multi-region questions. Distance
+and direction asks for the distance or compass direction be-
+tween 2 features in different quadrants, named only by their
+codes (“What is the straight-line distance between campsite
+C-613 and visitor facility F-412, in kilometres?”, 92.0 km).
+Route tracing asks for the Nth checkpoint along a long
+route that crosses others (“Following Komkrev Road from
+4
+
+
+Execution Flow (one trajectory on HR-Bench 8K, multiple choice)
+Think & plan
+thinking + code
+Observe
+zoom, seen next turn
+Ask or recurse
+sub-VLM / sub-RVLM
+Answer
+gates check it
+Aggregate
+vote by type
+Root VLM REPL at depth 0, starts on the overview
+turn 1 thinking Zoom in on the small board.
+v = zoom(143, 310, 456, 792)
+seen
+view v shows the girl and the board
+turn 2 thinking Check the girl, then read the board.
+print(vlm_query("Shorts color?", v))
+t = rvlm_query("Read the board.", v)
+print(t)
+seen purple ELEVATE (from the sub-RVLM)
+turn 3 answer["content"] = "A"
+answer["ready"] = True
+gates
+pass looked first, saw the results, gave a letter
+Sub-RVLM own REPL at depth 1, starts on v
+turn 1 b = zoom(533, 838, 808, 930)
+seen
+view b
+turn 2 answer["content"] = "ELEVATE"
+answer["ready"] = True
+Vote (multiple choice)
+Open questions use 3 trajectories and an adjudicator
+A
+root ×1.5
++
+A
+A
+B
+A
+A
+5 single calls ×1 each
+A
+A 5.5, B 1
+Figure 3. One trajectory of RVLM-X, turn by turn (HR-Bench 8K, multiple choice). Each turn is thinking plus code, whose printed
+output and views the root VLM sees on the next turn. In turn 2, a sub-RVLM starts on view v, zooms in on the board and returns
+“ELEVATE”. The submitted answer passes the gates, and its letter (weight 1.5) is combined with 5 single calls on the overview (schematic).
+its western end, what is the code of the ninth checkpoint you
+pass?”, P7X-76). Conditional counts ask how many facili-
+ties whose ID meets a condition lie inside a dense zone, with
+5–6 of them a few pixels from its outline (“How many visi-
+tor facilities whose ID number is less than 400 are inside the
+Griloum Uplands zone?”, 7). False premises name a look-
+alike of a real code, such as F-483 on a map that has F-283
+(“not on the map”), or name a real code, so “not on the
+map” is not always right. Multi-region questions ask which
+of 3–5 zones holds the most facilities that meet a condition
+(“Which of the Sastir Basin, Bregov Slopes and Drabrail
+Basin zones contains the most visitor facilities whose ID
+ends in an even digit?”, Sastir Basin). Fixed rules score
+the reply: a distance within 10%, the exact compass sector,
+count, code or zone, or “not on the map”.
+The single call is a weak reference here, because it can-
+not read the deciding codes, which its overview shrinks
+to 3.4 px, and it answers 19.7% of the held-out questions.
+A stronger reference is a single call that also gets full-
+resolution tiles and sees every label, but it must still find
+the few deciding features among about 200.
+Held-out split. We use 1,000 questions on 100 maps, fixed
+in advance and never used to build RVLM-X.
+5. Experiments
+5.1. Experimental setup
+Base models and benchmarks. GPT-6-luna is the base
+model of every method and the judge where a scoring
+rule needs one. Section 5.3 adds InternVL2.5-8B [7] and
+Qwen2.5-VL-7B [1], served locally with vLLM, and GPT-
+4.1-nano, GPT-5.4-nano and GPT-5.6-luna. Methods rea-
+son whenever the base model can, and with GPT-5.4-nano
+every method runs at medium effort. Our 8 test sets are 7
+public benchmarks with 7,223 questions and held-out Map-
+GenBench.
+Two public benchmarks are mostly on pho-
+tographs, HR-Bench 4K and 8K (400) [49] and VisualProbe
+(515) [19]. MME-RealWorld-Lite (MME-RW-Lite, 1,919)
+[67] covers text in the wild, remote sensing, diagrams and
+tables, monitoring and driving, and O3-Bench (345) [25]
+covers composite charts and maps. The other 3 are on maps:
+FRIEDA (500, direct setting) [37], OmniMapBench (2,096)
+[6] and the test split of ReasonMap-Plus (1,448 on 11 transit
+maps) [8].
+Resolution. All methods use the API’s default image han-
+dling, as no call sets the API’s detail field. With this
+default, the API does not downsample and rejects images
+above about 31 MP (30,000 patches of 32×32 px).
+The
+single call receives the same overview as the root VLM
+(Section 3.1) and thus starts from the same pixels. This
+overview is a resized image on every HR-Bench and Map-
+5
+
+
+Table 1. Accuracy (%) with GPT-6-luna as the base model of every method, grouped as in Section 5.1. Total avg. is the pooled accuracy
+over all 7,223 questions, and FRIEDA is in-distribution for the prompts of RVLM-X and RVLM-Xmin. The single-call row is the better of
+2 runs on each public benchmark. Bold marks the best in each column.
+Method
+HR-Bench
+FRIEDA
+O3-Bench
+VisualProbe
+MME-RW-Lite
+OmniMapBench
+ReasonMap-Plus
+Total avg.
+Single call
+89.8
+58.2
+81.4
+53.6
+62.6
+74.9
+94.3
+74.0
+Single call, max-res
+78.5
+56.0
+77.7
+47.0
+61.0
+71.8
+93.0
+71.0
+Single call, tiled
+90.8
+56.8
+85.2
+57.3
+62.9
+74.0
+95.0
+74.4
+DC2 [49]
+85.0
+49.0
+72.8
+43.1
+55.5
+69.0
+92.1
+67.9
+ZoomEye [40]
+88.8
+52.0
+79.4
+55.5
+62.0
+74.5
+93.0
+73.0
+Zoom-Refine [63]
+92.0
+57.8
+84.9
+61.7
+63.8
+77.0
+96.5
+76.2
+PyVision-FC [69]
+90.0
+64.0
+83.8
+61.4
+62.3
+78.4
+95.4
+76.2
+RVLM-Xmin
+92.0
+65.0
+81.4
+68.2
+63.2
+76.0
+94.7
+76.2
+RVLM-X
+91.0
+69.2
+84.9
+63.7
+63.9
+77.9
+97.3
+77.5
+GenBench question and on 40 to 486 questions of each
+of FRIEDA, O3-Bench, VisualProbe, MME-RW-Lite and
+OmniMapBench, and on 837 of ReasonMap-Plus.
+Baselines. We compare with external methods in 3 groups:
+one call, designer-written procedures and model-written
+procedures. One call: the single call, a max-resolution sin-
+gle call with up to 29,000 patches, and a tiled single call that
+adds full-resolution tiles of at most 2048 px to the overview,
+each captioned with its box. Designer-written procedures:
+ZoomEye, DC2 and Zoom-Refine. We port ZoomEye and
+DC2 to GPT-6-luna, keeping their prompts, thresholds and
+search and adapting only the parts that need internals the
+API hides, and on InternVL2.5-8B our ZoomEye port is
+within sampling error of the published HR-Bench results.
+Model-written procedures: PyVision with its code tool as
+an API function (PyVision-FC), since its text protocol pro-
+duced no code with GPT-6-luna. Because ReasonMap-Plus,
+like MapGenBench, asks for answers that combine several
+readings of a map, every baseline except ZoomEye and DC2
+also receives RVLM-X’s 4 map rules on both. On the other
+public benchmarks, the baselines run without them, since
+the rules change PyVision-FC and RVLM-Xmin by under 1
+point pooled.
+Statistics and variance. Differences are paired over ques-
+tions and computed before rounding, with 95% intervals
+from a paired bootstrap with 10,000 resamples and p-values
+from an exact two-sided sign test, and on held-out MapGen-
+Bench a second bootstrap resamples whole maps. A GPT-6-
+luna judge scores the free-form answers of FRIEDA and Vi-
+sualProbe under each benchmark’s rules, option letters and
+set rules score HR-Bench, O3-Bench, MME-RW-Lite and
+OmniMapBench, exact match scores ReasonMap-Plus, and
+MapGenBench uses its fixed rules. An API error counts as a
+wrong answer, and no run had one. For paired tests against
+the max-res and tiled single calls, Zoom-Refine, PyVision-
+FC and RVLM-Xmin, RVLM-X also answered 1,415 ques-
+tions outside ReasonMap-Plus: all of FRIEDA and Visual-
+Table 2. Accuracy (%) on held-out MapGenBench with GPT-6-
+luna, overall and per family (200 questions each). $/q is the cost
+and Calls the model calls per question, and bold marks the best
+accuracy in each column.
+MapGenBench, held-out
+Method
+All Count Dist. Multi Prem. Route
+$/q Calls
+Single call
+19.7
+10.5 43.0
+26.0
+8.5
+10.5 0.002
+1
+Single call, tiled 55.5
+33.5 80.0
+50.5
+71.5
+42.0 0.004
+1
+ZoomEye
+20.9
+14.0 41.0
+26.5
+11.0
+12.0 0.014 57.9
+DC2
+19.9
+8.0 16.5
+32.5
+37.0
+5.5 0.006 21.7
+Zoom-Refine
+32.9
+45.5 42.0
+21.0
+36.5
+19.5 0.004
+2
+PyVision-FC
+48.0
+49.5 39.5
+57.5
+49.0
+44.5 0.014 11.3
+RVLM-Xmin
+53.7
+52.0 62.0
+66.0
+52.0
+36.5 0.007
+5.4
+RVLM-X
+71.4
+78.0 90.5
+84.0
+56.0
+48.5 0.034 29.7
+Probe and 100 from each of the other 4. There, it answers
+67.4% and 63.3% of FRIEDA and VisualProbe, against
+69.2% and 63.7% in Table 1.
+5.2. Comparison with existing harnesses
+On every public benchmark, RVLM-X is within 4.5 points
+of the best method.
+Because RVLM-X runs unchanged
+across tasks, it must be accurate on every benchmark, and
+we therefore compare each method’s largest gap to the best
+method on any public benchmark (Table 1, Figure 2a).
+RVLM-X and RVLM-Xmin fall at most 4.5 and 4.2 points
+behind, while every other method falls 6.8 to 25.1 points
+behind, each time on FRIEDA or VisualProbe.
+Without
+FRIEDA, both still keep the smallest gaps.
+Outside ReasonMap-Plus, RVLM-X does not differ sig-
+nificantly from RVLM-Xmin or PyVision-FC. RVLM-X has
+the highest pooled accuracy (77.5%) and stays highest with-
+out FRIEDA (78.1%). On the 1,415 paired questions, the
+sign test gives p=0.38 against RVLM-Xmin and p=0.26
+against PyVision-FC. It is significantly ahead of Zoom-
+Refine there, by 4.1 points [1.9, 6.3], mostly on FRIEDA,
+and of the single call, by 8.6 [6.3, 10.8]. The fixed searches
+6
+
+
+ZoomEye best
+RVLM-X variant best
+0
+25
+50
+75
+100
+share of code turns (%)
+4
+71
+InternVL
+3
+20
+4.1-nano
+88
+8
+5.4-nano
+87
+<1
+5.6-luna
+62
+<1
+6-luna
+printed output
+raised a Python exception
+Figure 4. Share of RVLM-X’s code turns that print output and that
+raise a Python exception, per base model. The 2 shares need not
+sum to 100, since a turn can also run without printing or failing,
+for example one that only requests views. Shading marks the best
+harness per model, as in Figure 5.
+of DC2 and ZoomEye fall below the single call overall, each
+where its assumption fails. DC2 passes the patches to its an-
+swer only as text descriptions, which lose the deciding de-
+tails, and trails the single call on all 7 benchmarks. Zoom-
+Eye relies on yes/no confidences that GPT-6-luna saturates,
+and many of its searches therefore stop at the top of the
+zoom tree.
+Sending more pixels in one call gains at most 1.0 point
+pooled. The simplest alternative to a harness is to send more
+pixels in one call, as the max-resolution and tiled single
+calls do. Paired with a single call run alongside them, the
+max-resolution call loses 2.8 points outside ReasonMap-
+Plus [−3.5, −2.1] and 10.2 on HR-Bench, and the tiled call
+gains only 1.0 [0.4, 1.6]. By comparison, RVLM-X’s paired
+run leads the tiled call by 10.6 and 6.0 points on FRIEDA
+and VisualProbe (both p < 0.01).
+More calls do not explain RVLM-X’s gain. RVLM-X
+makes up to 60 calls per question, so its gain could come
+from the number of calls alone. To test this on the open
+questions of FRIEDA and VisualProbe, we let independent
+single calls on the overview vote, as in self-consistency
+[51], with at least as many calls as RVLM-X’s cost would
+buy (26 and 16 per question). The self-consistency vote
+stops improving after 3 calls, and RVLM-X stays 7.0 [3.2,
+10.8] and 8.9 [4.7, 13.2] points above it, because more
+samples of the same overview cannot show details that the
+overview lacks. On multiple choice, RVLM-X itself votes
+with 5 single calls, and this vote could explain its gain. Over
+the 4,125 questions with a single correct option, however,
+its root trajectory alone answers 75.2%, against 73.1% for
+the single call and 74.7% for a majority of the 5 calls. The
+vote raises it only to 75.6%.
+On MapGenBench, RVLM-X leads every other method
+by 15.9 points or more. The public benchmarks mostly turn
+on a single detail, while every MapGenBench answer com-
+bines several. Here the strongest baseline is the tiled sin-
+gle call, which sees every label. RVLM-X leads it by 15.9
+points [12.0, 19.8] and wins 4 of the 5 families (Table 2).
+Unlike on the public benchmarks, RVLM-Xmin does not
+beat the tiled call here, so RVLM-X’s lead comes from the
+prompt, capabilities and checks that it adds (Section 5.4).
+RVLM-X loses only false premises, likely because the tiled
+call sees every code at once, while a search that finds no
+match cannot be sure the code is absent. ZoomEye and
+DC2 gain at most 1.2 points over the single call and fall
+below it on ReasonMap-Plus, where RVLM-X significantly
+beats every baseline but Zoom-Refine.
+5.3. Older and newer base models
+To test our hypothesis across base models, we ran the sin-
+gle call, ZoomEye, DC2, RVLM-Xmin and RVLM-X on the
+same 300 questions (50 HR-Bench 4K, 50 HR-Bench 8K,
+100 VisualProbe, 100 FRIEDA). The 3 older base models
+are InternVL2.5-8B, Qwen2.5-VL-7B and GPT-4.1-nano
+(released by April 2025), and the 3 newer ones are GPT-5.4-
+nano, GPT-5.6-luna and GPT-6-luna (from March 2026).
+RVLM-Xmin ran with all but GPT-4.1-nano, and Figure 5
+shows each method’s gain over the same model’s single call.
+Model-written search helps the models that execute its
+code reliably. With the 3 older models, ZoomEye gains
+5.0 to 8.3 points over the single call and RVLM-X loses
+1.3 to 2.7. With the 3 newer models the order reverses, as
+RVLM-X gains 4.3 to 10.3 points and ZoomEye at most
+2.3, and DC2 stays below the single call with every model.
+The 2 groups also differ in how reliably the model’s code
+runs, and a turn whose code fails can return no new view.
+With InternVL2.5-8B and GPT-4.1-nano, 71% and 20% of
+RVLM-X’s code turns raise a Python exception, against at
+most 8.3% with the newer models (Figure 4, not measured
+for Qwen2.5-VL-7B). The RLM authors saw the same limit
+on long text, where models without enough coding abil-
+ity, such as Qwen3-8B, struggled as RLMs [64]. RVLM-X
+also loses with GPT-4.1-nano, an API model, so the reversal
+does not follow how the model is served.
+Single-call accuracy alone does not predict whether
+RVLM-X helps.
+A simpler explanation would be that
+RVLM-X only needs a model that is accurate enough.
+GPT-4.1-nano (33.0%) and GPT-5.4-nano (38.3%) start 5.3
+points apart, but RVLM-X gains only with GPT-5.4-nano,
+and Qwen2.5-VL-7B starts higher (40.7%) and still loses.
+The reversal keeps its direction under 3 controls. First,
+GPT-5.4-nano reasons only when asked, and by default
+RVLM-X asks for medium effort while the single call does
+not, and part of RVLM-X’s gain could thus come from rea-
+soning. When every method reasons at medium effort, its
+gain shrinks from 15.0 to 10.3 points but stays significant
+(p < 0.001), and ZoomEye gains 2.0. Second, because
+API log-probabilities saturate (54% are exactly 1), we let
+ZoomEye state its confidences in text. Its gain with GPT-
+6-luna then rises from −0.3 to 2.3 points, not significantly
+7
+
+
+Table 3. From RVLM-Xmin to RVLM-X on the 1,000 held-out
+MapGenBench questions with GPT-6-luna, 1 run per variant. The
+middle row is RVLM-X without its gates, vote, sub-RVLMs and
+measuring tools. Step is the gain over the row above, with the sign
+test, and the lower block gives the accuracy per family.
+Variant
+Acc.
+Step
+p
+Calls
+$/q
+RVLM-Xmin
+53.7
+–
+–
+5.4
+0.007
++ prompt, helpers, first turn
+64.4
++10.7
+3×10−9
+9.5
+0.011
++ 4 components (RVLM-X)
+71.4
++7.0
+9×10−6
+29.7
+0.034
+Count
+Dist.
+Multi
+Prem. Route
+RVLM-Xmin
+52.0
+62.0
+66.0
+52.0
+36.5
++ prompt, helpers, first turn
+61.0
+79.0
+76.5
+56.5
+49.0
++ 4 components (RVLM-X)
+78.0
+90.5
+84.0
+56.0
+48.5
+below RVLM-X’s 4.3 (p=0.49). Third, on the open models
+ZoomEye reads the token probabilities that it was designed
+for, and with Qwen2.5-VL-7B it gains 5.0 points (p=0.017)
+while RVLM-X loses 2.7, which shows that ZoomEye’s
+lead does not depend on API access.
+RVLM-Xmin shows the same reversal, which points to
+the loop itself. RVLM-Xmin gains 3.3 to 10.0 points with the
+newer models and loses 11.3 and 9.0 with the 2 open older
+models.
+With Qwen2.5-VL-7B, RVLM-X leads RVLM-
+Xmin by 6.4 points on 299 paired questions (p=0.03), likely
+because its vote, gates and answer repair recover answers
+that a failing root trajectory loses, but it still loses 2.7 points
+to the single call.
+5.4. What RVLM-X adds to RVLM-Xmin
+On held-out MapGenBench, both steps from RVLM-Xmin
+to RVLM-X raise accuracy, the second where an answer
+needs an exact count or a measurement. To see which
+parts of RVLM-X explain its lead over RVLM-Xmin on
+MapGenBench, we added them in 2 steps (Table 3). The full
+prompt, the helpers and the first turn’s instruction add 10.7
+points [7.3, 14.2], and this middle variant is 8.9 points above
+the tiled single call (p=10−5). The gates, vote, sub-RVLMs
+and measuring tools add 7.0 more [4.0, 10.0] at 3 times the
+cost. This gain lies mostly in conditional counts (+17.0)
+and distance and direction (+11.5), the 2 families that need
+an exact count in one zone or a measurement on the source
+pixels, while false premises and route tracing gain nothing.
+Outside ReasonMap-Plus, RVLM-X does not differ sig-
+nificantly from RVLM-Xmin. On the 1,415 paired ques-
+tions, it is 1.0 point behind (p=0.38).
+On ReasonMap-
+Plus, it leads by 2.6 points (p < 0.001). The same holds
+for RLMs on long text, where the REPL alone sometimes
+scores higher than the full RLM, while recursive sub-calls
+help on information-dense tasks [64].
+RVLM-Xmin thus
+suits questions that turn on one detail, as on most public
+benchmarks, and RVLM-X questions that combine several,
+as on ReasonMap-Plus and MapGenBench.
+ZoomEye best
+RVLM-X variant best
+−15
+−10
+−5
+0
++5
++10
++15
+gain over the same model's single call (points)
+InternVL2.5-8B
+Dec 2024
+single 32.7%
+Qwen2.5-VL-7B
+Jan 2025
+single 40.7%
+GPT-4.1-nano‡
+Apr 2025
+single 33.0%
+GPT-5.4-nano
+Mar 2026
+single 38.3%
+GPT-5.6-luna
+Jun 2026
+single 64.7%
+GPT-6-luna
+Sep 2026, rerun
+single 67.7%
+ZoomEye
+DC2
+RVLM-Xmin
+RVLM-X
+Figure 5. Gain over the same model’s single call on 300 questions
+with 95% intervals, for 6 base models in order of release. Zoom-
+Eye states its confidences in text with GPT-5.4-nano and in the
+GPT-6-luna rerun, and DC2 is not shown for GPT-6-luna. Unlike
+in the other experiments, RVLM-Xmin runs without the map rules,
+and on InternVL2.5-8B and GPT-5.6-luna it is compared with its
+own single call. ‡ 1 run, without RVLM-Xmin.
+6. Conclusions
+We introduce RVLM-X, a task-generalizable harness for
+frontier VLMs that applies recursive inference to visual
+reasoning. It has the highest pooled accuracy on 7 pub-
+lic benchmarks, is within 4.5 points of the best method on
+each, and leads every other method on MapGenBench by
+15.9 points or more.
+As for limitations, RVLM-X brings no gain with the
+older models, where ZoomEye is the better harness, but
+ZoomEye’s fixed search loses most of its gain with the
+newer models, while model-written search gains. RVLM-X
+also costs more, $0.034 per map question against $0.004 for
+the tiled single call, but it gains most where questions com-
+bine many details, and RVLM-Xmin is the cheaper choice
+where an answer turns on one detail.
+Our main results
+use one base model, which also judges the free-form an-
+swers of FRIEDA and VisualProbe, while the other test
+sets, MapGenBench included, are scored without a judge.
+Compositional map reasoning is tested mainly on our syn-
+thetic maps, since the single call already scores 94.3% on
+ReasonMap-Plus, but their answers are correct by construc-
+tion. As VLMs plan and use tools more reliably, we expect
+harnesses that leave the search to the model to gain further,
+and we hope RVLM-X can serve as a basis for them. We
+will release our code, map generator and held-out questions.
+8
+
+
+LLM Usage Statement
+Large language and vision-language models are the subject
+of this work. RVLM-X and the baselines run on the base
+models named in Sections 5.1 and 5.3, and GPT-6-luna
+is also the judge where a benchmark’s scoring rule needs
+one.
+We used Claude Code (Anthropic) as an assistant
+for coding, for computing statistics and for editing the
+text and figures. We defined each task and reviewed and
+revised its output over many iterations. We conceived the
+method, the benchmark and the experiments, made all
+design decisions, and verified all code, results and text.
+References
+[1] S. Bai, K. Chen, X. Liu, J. Wang, W. Ge, S. Song, K. Dang, P.
+Wang, S. Wang, J. Tang, H. Zhong, Y. Zhu, M. Yang, Z. Li, J.
+Wan, P. Wang, W. Ding, Z. Fu, Y. Xu, J. Ye, X. Zhang, T. Xie,
+Z. Cheng, H. Zhang, Z. Yang, H. Xu, and J. Lin. Qwen2.5-
+VL technical report. arXiv preprint arXiv:2502.13923, 2025.
+1, 5
+[2] K. Brilliantov, A. Hern´andez-Cano, and E. Abb´e. How much
+of a harness does a strong agent need for autonomous ML
+engineering? arXiv preprint arXiv:2609.40303, 2026. 2
+[3] T. A. Buckley, K. R. Weihrauch, K. Latham, A. Z. Zhou,
+P. A. Manrai, and A. K. Manrai. Navigating gigapixel pathol-
+ogy images with large multimodal models. arXiv preprint
+arXiv:2511.19652, 2025. 1
+[4] S. Chang, D. Palzer, J. Li, E. Fosler-Lussier, and N. Xiao.
+MapQA: A dataset for question answering on choropleth
+maps. arXiv preprint arXiv:2211.08545, 2022. 3
+[5] X. Chen, R. Aksitov, U. Alon, J. Ren, K. Xiao, P. Yin,
+S. Prakash, C. Sutton, X. Wang, and D. Zhou. Universal
+self-consistency for large language model generation. arXiv
+preprint arXiv:2311.17311, 2023. 4
+[6] Y. Chen, Y. Li, Y. Shen, M. Liu, T. Zheng, B. Fu, Q. Lin,
+Z. Yu, and B. Shi. OmniMapBench: Benchmarking visual-
+centric reasoning on diverse map documents. In Computer
+Vision – ECCV 2026: 19th European Conference, Proceed-
+ings, Part LXXV, pages 342–361. Springer Nature Switzer-
+land, 2026. 1, 3, 5
+[7] Z. Chen, W. Wang, Y. Cao, Y. Liu, Z. Gao, E. Cui, J. Zhu,
+S. Ye, H. Tian, Z. Liu, L. Gu, X. Wang, Q. Li, Y. Ren, Z.
+Chen, J. Luo, J. Wang, T. Jiang, B. Wang, C. He, B. Shi,
+X. Zhang, H. Lv, Y. Wang, W. Shao, P. Chu, Z. Tu, T. He,
+Z. Wu, H. Deng, J. Ge, K. Chen, K. Zhang, L. Wang, M.
+Dou, L. Lu, X. Zhu, T. Lu, D. Lin, Y. Qiao, J. Dai, and W.
+Wang. Expanding performance boundaries of open-source
+multimodal models with model, data, and test-time scaling.
+arXiv preprint arXiv:2412.05271, 2024. 1, 5
+[8] S. Feng, K. Tuo, S. Wang, L. Kong, J. Zhu, and H. Wang.
+RewardMap: Tackling sparse rewards in fine-grained visual
+reasoning via multi-stage reinforcement learning. In Inter-
+national Conference on Learning Representations, 2026. 3,
+5
+[9] S. Feng, S. Wang, S. Ouyang, L. Kong, Z. Song, J. Zhu,
+H. Wang, and X. Wang. ReasonMap: Towards fine-grained
+visual reasoning from transit maps.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 41077–41088, 2026. 3
+[10] D. Gong, Y. Wu, H. Yuan, Z. Hu, T. Zhang, Y. Zhou, S.
+Chen, Q. Niu, K. Wang, J. Li, H. Wang, L. Qi, S. Ji, and
+M.-H. Yang.
+PixelEyes: Decoupling perception and rea-
+soning for pinpoint visual evidence seeking. arXiv preprint
+arXiv:2607.00115, 2026. 1
+[11] Z. Guo, M. Hong, F. Zhang, K. Jia, and T. Jin. Thinking with
+programming vision: Towards a unified view for thinking
+with images. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+33467–33476, 2026. 3
+[12] T. Gupta and A. Kembhavi. Visual programming: Compo-
+sitional visual reasoning without training. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 14953–14962, 2023. 3
+[13] T. Hannan, M. M. Islam, J. Gu, T. Seidl, and G. Berta-
+sius. ReVisionLLM: Recursive vision-language model for
+temporal grounding in hour-long videos. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 19012–19022, 2025. 3
+[14] J. Hong, C. Zhao, C. Zhu, W. Lu, G. Xu, and X. Yu. Deep-
+EyesV2: Toward agentic multimodal model. In International
+Conference on Learning Representations, 2026. 3
+[15] Y. Hu, W. Shi, X. Fu, D. Roth, M. Ostendorf, L. Zettlemoyer,
+N. A. Smith, and R. Krishna. Visual Sketchpad: Sketching as
+a visual chain of thought for multimodal language models. In
+Advances in Neural Information Processing Systems, pages
+139348–139379, 2024. 3
+[16] J. Johnson, B. Hariharan, L. van der Maaten, L. Fei-Fei, C. L.
+Zitnick, and R. Girshick. CLEVR: A diagnostic dataset for
+compositional language and elementary visual reasoning. In
+Proceedings of the IEEE Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 1988–1997, 2017.
+3
+[17] T. Khot, H. Trivedi, M. Finlayson, Y. Fu, K. Richardson, P.
+Clark, and A. Sabharwal. Decomposed prompting: A mod-
+ular approach for solving complex tasks. In International
+Conference on Learning Representations, 2023. 3
+[18] K. Kuckreja, M. S. Danish, M. Naseer, A. Das, S. Khan, and
+F. S. Khan. GeoChat: Grounded large vision-language model
+for remote sensing. In Proceedings of the IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+pages 27831–27840, 2024. 1
+[19] X. Lai, J. Li, W. Li, T. Liu, T. Li, and H. Zhao. Mini-o3:
+Scaling up reasoning patterns and interaction turns for visual
+search. In International Conference on Learning Represen-
+tations, 2026. 3, 5
+[20] S. Lee and G. Kim. Recursion of thought: A divide-and-
+conquer approach to multi-context reasoning with language
+models. In Findings of the Association for Computational
+Linguistics: ACL 2023, pages 623–658, Toronto, Canada,
+2023. Association for Computational Linguistics. 3
+[21] B. Li, Y. Zhang, D. Guo, R. Zhang, F. Li, H. Zhang,
+K. Zhang, P. Zhang, Y. Li, Z. Liu, and C. Li.
+LLaVA-
+OneVision: Easy visual task transfer. Transactions on Ma-
+chine Learning Research, 2025. 1
+9
+
+
+[22] C. Li, C. Wong, S. Zhang, N. Usuyama, H. Liu, J. Yang,
+T. Naumann, H. Poon, and J. Gao. LLaVA-Med: Training
+a large language-and-vision assistant for biomedicine in one
+day. In Advances in Neural Information Processing Systems,
+pages 28541–28564, 2023. 1
+[23] G. Li, J. Xu, Y. Zhao, and Y. Peng.
+DyFo: A training-
+free dynamic focus visual search for enhancing LMMs in
+fine-grained visual understanding.
+In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 9098–9108, 2025. 1
+[24] K. Li, Z. Meng, H. Lin, Z. Luo, Y. Tian, J. Ma, Z. Huang, and
+T.-S. Chua. ScreenSpot-Pro: GUI grounding for professional
+high-resolution computer use. In Proceedings of the 33rd
+ACM International Conference on Multimedia, pages 8778–
+8786. ACM, 2025. 1
+[25] K. Li, L. Yao, J. Wu, T. Yu, J. Chen, H. Bai, L. Hou, L.
+Hong, W. Zhang, and N. L. Zhang. InSight-o3: Empower-
+ing multimodal foundation models with generalized visual
+search. In International Conference on Learning Represen-
+tations, 2026. 1, 3, 5
+[26] Q. Li, L. Xu, Q. Wang, Y. Bai, M. Ou, S. Hu, and N. Xu. S1-
+VL: Scientific multimodal reasoning model with Thinking-
+with-Images. arXiv preprint arXiv:2604.21409, 2026. 3
+[27] Z. Li, J. Liu, M. Vukelic, N. Shen, S. Lall, A. Thakur, A.
+Zhang, O. Khattab, J. Light, and A. Solar-Lezama. Harness
+as a language: A minimalist agent framework with maxi-
+mal expressivity. arXiv preprint arXiv:2609.26891, 2026.
+NeurIPS 2026 Workshop on Towards Test-Time Continual
+Learning Agents. 1, 2, 3
+[28] E. Lumer, S. Sen, V. K. Subbiah, and K. Paul. RAH: Re-
+cursive agent harnesses for long-context reasoning through
+delegation-as-code. In Proceedings of the 35th ACM Inter-
+national Conference on Information and Knowledge Man-
+agement, pages 7544–7549. ACM, 2026. 3
+[29] Z. Ma, S. Yang, Y. Ji, Y. Hu, T. Huang, Y. Wang, J. Cai,
+and X. Chu. Towards high-resolution visual perception via
+hierarchical entity exploration. In Computer Vision – ECCV
+2026: 19th European Conference, Proceedings, Part XXIV,
+pages 533–550. Springer Nature Switzerland, 2026. 1
+[30] A. Masry, D. X. Long, J. Q. Tan, S. Joty, and E. Hoque.
+ChartQA: A benchmark for question answering about charts
+with visual and logical reasoning. In Findings of the Associa-
+tion for Computational Linguistics: ACL 2022, pages 2263–
+2279. Association for Computational Linguistics, 2022. 1
+[31] M. Mathew, D. Karatzas, and C. V. Jawahar. DocVQA: A
+dataset for VQA on document images. In Proceedings of the
+IEEE/CVF Winter Conference on Applications of Computer
+Vision (WACV), pages 2200–2209, 2021. 1
+[32] M. Mathew, V. Bagal, R. Tito, D. Karatzas, E. Valveny, and
+C. V. Jawahar.
+InfographicVQA.
+In Proceedings of the
+IEEE/CVF Winter Conference on Applications of Computer
+Vision (WACV), pages 1697–1706, 2022. 1
+[33] N. Mayumu, Z. Khan, M. Stephens, P. Mukala, and F.
+Oroumchian.
+RVLM: Recursive vision-language models
+with adaptive depth. arXiv preprint arXiv:2603.24224, 2026.
+3
+[34] L. Meincke, E. Mollick, L. Mollick, and D. Shapiro. Prompt-
+ing science report 2:
+The decreasing value of chain of
+thought in prompting.
+arXiv preprint arXiv:2506.07142,
+2025. 2
+[35] OpenAI.
+Thinking with images.
+https://openai.
+com/index/thinking-with-images/, 2025. Blog
+post, April 16. 3
+[36] C. Packer, S. Wooders, K. Lin, V. Fang, S. G. Patil, I. Stoica,
+and J. E. Gonzalez. MemGPT: Towards LLMs as operating
+systems. arXiv preprint arXiv:2310.08560, 2023. 3
+[37] J. Pyo, Y. Jiao, D. Jung, Z. Li, L. Jang, S. Kirsanova, J. Kim,
+Y. Lin, Q. Liu, J. Xie, H. Askari, N. Xu, M. Chen, and Y.-
+Y. Chiang. FRIEDA: Benchmarking multi-step cartographic
+reasoning in vision-language models. In International Con-
+ference on Learning Representations, 2026. 1, 3, 5
+[38] J. Qi, M. Ding, W. Wang, Y. Bai, Q. Lv, W. Hong, B. Xu,
+L. Hou, J. Li, Y. Dong, and J. Tang. CogCoM: A visual lan-
+guage model with chain-of-manipulations reasoning. In In-
+ternational Conference on Learning Representations, 2025.
+3
+[39] P. Schroeder, N. W. Morgan, H. Luo, and J. R. Glass.
+THREAD: Thinking deeper with recursive spawning.
+In
+Proceedings of the 2025 Conference of the Nations of the
+Americas Chapter of the Association for Computational Lin-
+guistics: Human Language Technologies (Volume 1: Long
+Papers), pages 8418–8442. Association for Computational
+Linguistics, 2025. 3
+[40] H. Shen, K. Zhao, T. Zhao, R. Xu, Z. Zhang, M. Zhu, and J.
+Yin. ZoomEye: Enhancing multimodal LLMs with human-
+like zooming capabilities through tree-based image explo-
+ration. In Proceedings of the 2025 Conference on Empirical
+Methods in Natural Language Processing, pages 6602–6618.
+Association for Computational Linguistics, 2025. 1, 6
+[41] C. Snell, J. Lee, K. Xu, and A. Kumar. Scaling LLM test-
+time compute optimally can be more effective than scaling
+parameters for reasoning.
+In International Conference on
+Learning Representations, 2025. 3
+[42] J. Starace. Scaffold effects on GAIA: A controlled compari-
+son. arXiv preprint arXiv:2606.08529, 2026. 2
+[43] A. Su, H. Wang, W. Ren, F. Lin, and W. Chen.
+Pixel
+Reasoner: Incentivizing pixel space reasoning via curiosity-
+driven reinforcement learning. In Advances in Neural Infor-
+mation Processing Systems, pages 9130–9159, 2025. 3
+[44] Z. Su, P. Xia, H. Guo, Z. Liu, Y. Ma, X. Qu, J. Liu, Y.
+Li, K. Zeng, Z. Yang, L. Li, Y. Cheng, H. Ji, J. He, and
+Y. R. Fung. Thinking with images for multimodal reasoning:
+Foundations, methods, and future frontiers. arXiv preprint
+arXiv:2506.23918, 2025. 3
+[45] D. Sur´ıs, S. Menon, and C. Vondrick. ViperGPT: Visual in-
+ference via Python execution for reasoning. In Proceedings
+of the IEEE/CVF International Conference on Computer Vi-
+sion (ICCV), pages 11888–11898, 2023. 3
+[46] S. Venkatanarayanan and C. Pakkam Isaac.
+MapReason-
+OSM: Can vision-language models make graph-verifiable
+mobility decisions from street maps?
+In Proceedings
+of the ACM SIGSPATIAL International Conference on Ad-
+vances in Geographic Information Systems, 2026. To appear.
+arXiv:2606.22597. 3
+10
+
+
+[47] F. Wang, H. Wang, Z. Guo, D. Wang, Y. Wang, M. Chen, Q.
+Ma, L. Lan, W. Yang, J. Zhang, Z. Liu, and M. Sun. XLRS-
+Bench: Could your multimodal LLMs understand extremely
+large ultra-high-resolution remote sensing imagery? In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 14325–14336, 2025.
+1
+[48] P. Wang, S. Bai, S. Tan, S. Wang, Z. Fan, J. Bai, K. Chen,
+X. Liu, J. Wang, W. Ge, Y. Fan, K. Dang, M. Du, X. Ren,
+R. Men, D. Liu, C. Zhou, J. Zhou, and J. Lin. Qwen2-VL:
+Enhancing vision-language model’s perception of the world
+at any resolution. arXiv preprint arXiv:2409.12191, 2024. 1
+[49] W. Wang, L. Ding, M. Zeng, X. Zhou, L. Shen, Y. Luo,
+W. Yu, and D. Tao.
+Divide, conquer and combine: A
+training-free framework for high-resolution image percep-
+tion in multimodal large language models. In Proceedings of
+the AAAI Conference on Artificial Intelligence, pages 7907–
+7915, 2025. 1, 3, 5, 6
+[50] W. Wang, Y. Jing, L. Ding, Y. Wang, L. Shen, Y. Luo, B.
+Du, and D. Tao.
+Retrieval-augmented perception: High-
+resolution image perception meets visual RAG.
+In Pro-
+ceedings of the 42nd International Conference on Machine
+Learning, pages 63290–63307, 2025. 1
+[51] X. Wang, J. Wei, D. Schuurmans, Q. V. Le, E. H. Chi, S.
+Narang, A. Chowdhery, and D. Zhou. Self-consistency im-
+proves chain of thought reasoning in language models. In In-
+ternational Conference on Learning Representations, 2023.
+3, 4, 7
+[52] X. Wang, Y. Chen, L. Yuan, Y. Zhang, Y. Li, H. Peng, and H.
+Ji. Executable code actions elicit better LLM agents. In Pro-
+ceedings of the 41st International Conference on Machine
+Learning, pages 50208–50232, 2024. 3
+[53] J. Wei, X. Wang, D. Schuurmans, M. Bosma, B. Ichter,
+F. Xia, E. Chi, Q. V. Le, and D. Zhou. Chain-of-thought
+prompting elicits reasoning in large language models.
+In
+Advances in Neural Information Processing Systems, pages
+24824–24837, 2022. 3
+[54] C. Wu, S. Yin, W. Qi, X. Wang, Z. Tang, and N. Duan. Visual
+ChatGPT: Talking, drawing and editing with visual founda-
+tion models. arXiv preprint arXiv:2303.04671, 2023. 3
+[55] P. Wu and S. Xie. V*: Guided visual search as a core mecha-
+nism in multimodal LLMs. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 13084–13094, 2024. 1, 3
+[56] C. S. Xia, Y. Deng, S. Dunn, and L. Zhang.
+Demystify-
+ing LLM-based software engineering agents. Proceedings of
+the ACM on Software Engineering, 2(FSE):801–824, 2025.
+arXiv:2407.01489. 2
+[57] S. Xing, S. Xie, Z. Sun, K. Chen, Y. Huang, Y. Wang, J. Li,
+D. Song, and Z. Tu. Can large vision language models read
+maps like a human? arXiv preprint arXiv:2503.14607, 2025.
+3
+[58] H. Xue and F. Yang. Rethinking self-evolving agents: Do we
+still need prescribed optimization pipelines? arXiv preprint
+arXiv:2608.09629, 2026. 2
+[59] H. Yang, M. Chen, J. Cao, and R. He. VLM-in-Sandbox: Vi-
+sual workspaces for agentic visual reasoning. arXiv preprint
+arXiv:2609.24362, 2026. 3
+[60] W. Yang, Y. Zhao, F. Wan, and Q. Ye. Thinking with im-
+ages via self-calling agent. arXiv preprint arXiv:2512.08511,
+2025. 3
+[61] Z. Yang, L. Li, J. Wang, K. Lin, E. Azarnasab, F. Ahmed, Z.
+Liu, C. Liu, M. Zeng, and L. Wang. MM-REACT: Prompt-
+ing ChatGPT for multimodal reasoning and action. arXiv
+preprint arXiv:2303.11381, 2023. 3
+[62] S. Yao, J. Zhao, D. Yu, N. Du, I. Shafran, K. Narasimhan,
+and Y. Cao.
+ReAct: Synergizing reasoning and acting in
+language models. In International Conference on Learning
+Representations, 2023. 3
+[63] X. Yu, D. Guan, and Y. Gu. Zoom-Refine: Boosting high-
+resolution multimodal understanding via localized zoom and
+self-refinement. arXiv preprint arXiv:2506.01663, 2025. 1,
+6
+[64] A. L. Zhang, T. Kraska, and O. Khattab. Recursive language
+models. In Advances in Neural Information Processing Sys-
+tems, 2026. To appear. arXiv:2512.24601. 2, 3, 7, 8
+[65] J. Zhang, M. Khayatkhoei, P. Chhikara, and F. Ilievski.
+MLLMs know where to look: Training-free perception of
+small visual details with multimodal LLMs. In International
+Conference on Learning Representations, 2025. 1
+[66] Y. Zhang, R. Sun, Y. Chen, T. Pfister, R. Zhang, and S. ¨O.
+Arık. Chain of agents: Large language models collaborating
+on long-context tasks. In Advances in Neural Information
+Processing Systems, pages 132208–132237, 2024. 3
+[67] Y.-F. Zhang, H. Zhang, H. Tian, C. Fu, S. Zhang, J. Wu,
+F. Li, K. Wang, Q. Wen, Z. Zhang, L. Wang, and R. Jin.
+MME-RealWorld: Could your multimodal LLM challenge
+high-resolution real-world scenarios that are difficult for hu-
+mans? In International Conference on Learning Represen-
+tations, 2025. 1, 3, 5
+[68] Y.-F. Zhang, X. Lu, S. Yin, C. Fu, W. Chen, X. Hu, B. Wen,
+K. Jiang, C. Liu, T. Zhang, H. Fan, K. Chen, J. Chen, H.
+Ding, K. Tang, Z. Zhang, L. Wang, F. Yang, T. Gao, and
+G. Zhou. Thyme: Think beyond images. In International
+Conference on Learning Representations, 2026. 3
+[69] S. Zhao, H. Zhang, S. Lin, M. Li, Q. Wu, K. Zhang, and C.
+Wei. PyVision: Agentic vision with dynamic tooling. arXiv
+preprint arXiv:2507.07998, 2025. MTI-LLM Workshop at
+NeurIPS 2025. 3, 6
+[70] Z. Zheng, M. Yang, J. Hong, C. Zhao, G. Xu, L. Yang, C.
+Shen, and X. Yu. DeepEyes: Incentivizing “thinking with
+images” via reinforcement learning. In International Con-
+ference on Learning Representations, 2026. 3
+[71] C. Zou, X. Guo, R. Yang, J. Zhang, B. Hu, and H. Zhang.
+DynaMath:
+A dynamic visual benchmark for evaluating
+mathematical reasoning robustness of vision language mod-
+els. In International Conference on Learning Representa-
+tions, 2025. 3
+11

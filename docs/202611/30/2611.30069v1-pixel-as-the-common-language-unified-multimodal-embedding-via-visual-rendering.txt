@@ -1,0 +1,3319 @@
+Pixel as the Common Language: Unified Multimodal Embedding via
+Visual Rendering
+Xu Yuan, Pangjing Wu, Wenqi Fan*, Qing Li*
+The Hong Kong Polytechnic University, HK SAR
+xuyuan127@gmail.com, pang-jing.wu@connect.polyu.hk, wenqifan03@gmail.com, qing-prof.li@polyu.edu.hk
+Abstract
+Multimodal embedding models map heterogeneous inputs
+into a shared representation space, yet text-only, image-only,
+and composed inputs are still presented in distinct formats
+and follow different routes through the model. This fragmen-
+tation prevents heterogeneous tasks from jointly optimizing
+the same end-to-end encoding process, limiting supervision
+transfer across input configurations. To address this issue,
+we propose unification before encoding and instantiate this
+paradigm in RenderEmbed. The framework uses Visual
+Substrate Rendering to convert heterogeneous inputs into a
+common visual substrate for encoding with a VLM. From
+the resulting visual tokens, Progressive Hierarchical Anchor
+Encoding produces compact retrieval representations by in-
+terleaving learnable anchors and fusing their states across
+layers, retaining broad context and fine-grained cues. Inter-
+ventional Rendering Learning trains these representations
+to remain sensitive to content changes and stable across ren-
+dering variations through complementary semantic and ren-
+dering interventions. Extensive experiments on MMEB and
+ViDoRe v2, spanning diverse retrieval tasks, show that Ren-
+derEmbed outperforms prior state-of-the-art models at the
+same scale and exhibits strong out-of-domain generalization.
+Compared with MetaEmbed, RenderEmbed improves MMEB
+Overall Precision@1 by 1.7 points, with a larger 2.1-point
+gain on out-of-domain tasks. Transfer and scaling analyses
+further show that a shared visual pathway enables more
+effective learning from heterogeneous supervision. Our code
+will be released at https://github.com/xandery-
+geek/RenderEmbed.
+1. Introduction
+Multimodal embedding models map heterogeneous inputs
+that may contain text, images, or combinations of both
+into a unified representation space, providing a common
+similarity interface for diverse tasks such as cross-modal
+*Corresponding Authors: Wenqi Fan and Qing Li
+search [12, 22, 34, 56], visual question answering [18–
+20, 32], and retrieval-augmented generation [7, 45, 49–51].
+Existing embedding methods achieve this unification through
+two main paradigms, as illustrated in Figure 1(a) and (b).
+Early approaches use modality-specific encoders and align
+their outputs in a shared embedding space [16, 22, 34].
+Recent universal embedding models use a shared vision-
+language model (VLM) to support diverse modality config-
+urations [18, 24, 25, 55]. Within these models, text enters
+through a token embedding layer, while images pass through
+a vision encoder and projector before reaching the shared
+language backbone. The backbone must therefore accom-
+modate modality-dependent input representations and their
+combinations. These distinct input pathways prevent hetero-
+geneous tasks from jointly optimizing the same end-to-end
+encoding process, limiting the transfer of supervision across
+input configurations.
+To unify this process, we explore unification before en-
+coding by expressing heterogeneous inputs in a common
+format before they enter the model. Recent work suggests
+that visual form can serve this role. Vision-based docu-
+ment retrievers encode pages directly as images, preserving
+textual, visual, and layout elements within a single visual
+input [9, 29]. In parallel, several studies render text into
+images for context compression [4, 40] and visual latent
+reasoning [17, 38], demonstrating that linguistic content can
+also be processed in visual form. Together, they suggest that
+different modalities can share a common visual substrate.
+This leads to our central question: can unified multimodal
+embedding be realized by adopting visual substrate as a
+common input format before encoding?
+To answer this question, we introduce RenderEmbed, a
+unified multimodal embedding framework built on unifica-
+tion before encoding. As shown in Figure 1(c), RenderEm-
+bed renders each input into a common visual substrate and
+encodes the resulting visual tokens into retrieval represen-
+tations with a VLM. By standardizing the input format, it
+enables supervision from each modality configuration to op-
+timize the same visual encoding pathway used by the others.
+Implementing unification before encoding requires a co-
+arXiv:2611.30069v1  [cs.CV]  23 Nov 2026
+
+
+(a) Unification after Encoding (b) Unification during Encoding
+(c) Unification before Encoding
+Text
+Text 
+Encoder
+Pair 
+Encoder
+Image 
+Encoder
+Image
+Image 
++ Text
+Text
+Image
+Image 
++ Text
+Vision-Language Model
+Text
+Image
+Image 
++ Text
+Vision-Language Model
+Visual Renderer
+Title …
+Unified
+Space
+Distinct
+Encoders
+Distinct
+Input Formats
+Unified
+Space
+Unified
+Encoder
+Distinct
+Input Formats
+Unified
+Space
+Unified
+Encoder
+Unified
+Input Format
+Figure 1. Paragigms of unified multimodal embedding. (a) Unification after encoding retains distinct input formats and encoders, aligning
+their outputs in a shared embedding space. (b) Unification during encoding introduces a shared VLM while retaining distinct input formats.
+(c) Unification before encoding (Ours), further unifies the input format by converting all inputs into a common visual substrate. The
+stacked outputs in (c) denote compact multi-vector embeddings produced by our method.
+herent path from visual construction to retrieval encoding
+and representation learning. Figure 2 illustrates how Ren-
+derEmbed builds this path. RenderEmbed constructs a com-
+mon visual substrate from heterogeneous inputs through
+Visual Substrate Rendering, using a canonical configuration
+selected by retrieval-guided policy search. After rendering,
+the framework faces two challenges. First, it must encode re-
+trieval evidence distributed across textual, visual, and layout
+structure into compact representations. It therefore intro-
+duces Progressive Hierarchical Anchor Encoding, which
+uses progressively interleaved anchors to aggregate increas-
+ingly broad contexts and cross-layer fusion to combine multi-
+level representations from different depths. Second, it must
+learn robust retrieval representations that remain sensitive
+to content changes while remaining stable across different
+renderings. RenderEmbed promotes this robustness with
+Interventional Rendering Learning through complementary
+semantic and rendering interventions.
+Comprehensive experiments on MMEB [18] and ViDoRe
+v2 [31] benchmarks, spanning retrieval tasks over text, im-
+ages, and visual documents, demonstrate the effectiveness of
+RenderEmbed. It outperforms prior state-of-the-art models
+at the same scale, with particularly strong generalization to
+out-of-domain tasks. Further experiments show better trans-
+fer across input configurations and a growing advantage over
+the native-input baseline as training data scales.
+Our main contributions are highlighted as follows:
+• We propose the unification before encoding paradigm for
+unified multimodal embedding, enabling diverse modality
+configurations to jointly optimize the same end-to-end
+visual encoding pathway.
+• We develop RenderEmbed, combining progressive hierar-
+chical anchor encoding and interventional rendering learn-
+ing to produce compact and robust retrieval representations
+from a common visual substrate.
+• RenderEmbed achieves state-of-the-art performance and
+strong out-of-domain generalization, with improved trans-
+fer across input configurations and increasing gains as
+more training data is used.
+2. Related Work
+Universal Multimodal Embedding. Multimodal embed-
+ding methods differ in where they unify heterogeneous inputs
+along the encoding pipeline. Classical models use modality-
+specific encoders and align their outputs in a shared embed-
+ding space after encoding [15, 16, 22, 34, 42, 57]. More re-
+cent universal retrievers, such as VLM2Vec [18], GME [55],
+MM-EMBED [25], and MoCa [3], adapt vision-language
+models [1, 26, 37, 47] to encode these input types within
+a shared backbone and training objective. Despite this ar-
+chitectural unification, their encoder inputs remain modality
+dependent, taking the form of text tokens, visual tokens, or
+interleaved multimodal sequences. RenderEmbed moves
+unification to the input stage by converting every retrieval
+unit into a common visual substrate before encoding.
+Visualized Information Retrieval. Visualized retrieval
+represents content through rendered text, generated images,
+or document screenshots. CLIPPO [36] and Pixel Linguist
+II [46] explore pixel-based text encoding. CLIPPO applies it
+to image–text retrieval and adopts task-specific fine-tuning
+for VQA. VisRet [41] conducts image retrieval by synthe-
+sizing images for textual querie. For document retrieval,
+DSE [29] and ColPali [9] encode page images without con-
+tent extraction. UniSE [28] extends screenshot-based re-
+trieval to diverse tasks while retaining text tokens for textual
+inputs. In contrast, RenderEmbed converts all query and can-
+didate inputs into a common visual form, enabling a single
+jointly trained embedding model to support diverse tasks.
+Multi-Vector Retrieval. Multi-vector retrievers based
+on the late-interaction schema preserve fine-grained token-
+or patch-level evidence but increase index size and scoring
+cost [8, 9, 21, 35]. Retrieval-oriented compression reduces
+
+
+RenderEmbed Architecture
+Training Objective
+Cross-layer Fusion
+Visual Renderer
+Vision Encoder & Projector
+early layer
+middle layer
+final layer
+LLM
+𝚬𝑞
+𝚬𝑑
+or
+Visual Substrate Rendering
+Represent the 
+given … 2017-
+03 FC Bayern 
+Muenchen-1
+Rendering Policy Search
+Policy 𝜓∗
+Rendering
+Policy 𝜓
+Retrieval
+Score 𝑀(𝜓; 𝒱)
+Proxy
+ Retriever
+Evolve under a fixed budget 
+×𝑁
+Font: sans-serif
+Size: [10,…,22]
+Padding: [2,…,10]
+Width:[400,…,800]
+Layout: single 
+stack …
+Search Space Ψ
+Raw Input
+Rendered Input
+Element 
+Renderer
+Layout 
+Router
+(1) Semantic Intervention
+(2) Rendering Intervention
+Semantic
+Replacement
+Alternative
+Rendering 𝜓′
+𝑠(𝜓∗𝑞𝑖, 𝜓∗𝑑𝑗
++ )
+𝑠(𝜓∗𝑞𝑖, 𝜓∗( 𝑑𝑖
+−))
+𝑠(𝜓∗𝑞𝑖, 𝜓∗𝑑𝑖
++ )
+𝑠𝑖𝑗
+ 𝑠𝑖𝑖
+𝑠𝑖𝑖
+InfoNCE
+ℒ𝑟𝑒𝑡
+𝑠𝑖𝑖−𝑠𝑖𝑗
+ 
+𝑠𝑖𝑖− 
+𝑠𝑖𝑗
+𝑚𝑖𝑗
+ 
+𝑚𝑖𝑗
+SmoothL1
+ℒ𝑟𝑐
+sg(⋅)
+Policy 𝜓∗
+𝜓∗(𝑑𝑖
++)
+𝜓∗( 𝑑𝑖
+−)
+𝜓∗(𝑑𝑖
++)
+𝜓′(𝑑𝑖
++)
+Figure 2. Overview of RenderEmbed. Left: Visual Substrate Rendering constructs a common visual substrate with a policy selected
+by retrieval-guided policy search. Middle: Progressive Hierarchical Anchor Encoding interleaves anchors with visual tokens and fuses
+their cross-layer states to produce compact retrieval vectors. Right: Interventional Rendering Learning combines semantic and rendering
+interventions to learn content-sensitive and rendering-robust retrieval representations.
+this overhead through token pooling, sequence compression,
+and patch pruning or merging [6, 30, 44, 48]. Recent ap-
+proaches learn a small set of tokens to summarize inputs
+into compact multi-vector representations, as exemplified
+by AGC [33] and MetaEmbed [43]. Within this paradigm,
+RenderEmbed uses Progressive Hierarchical Anchor Encod-
+ing to aggregate retrieval-relevant evidence from rendered
+inputs via progressive anchor interleaving and cross-layer
+fusion.
+3. Methodology
+To realize unification before encoding for unified multimodal
+embedding, we propose RenderEmbed, which transforms
+modality-dependent input formats into a shared visual sub-
+strate. This design enables training examples with diverse
+modality configurations to supervise a single end-to-end vi-
+sual encoding pathway. As illustrated in Figure 2, RenderEm-
+bed comprises three components: Visual Substrate Render-
+ing constructs unified visual inputs, Progressive Hierarchical
+Anchor Encoding produces compact multi-vector representa-
+tions, and Interventional Rendering Learning learns robust
+representations for retrieval. We describe each component
+in the following sections.
+3.1. Problem Formulation
+We consider a general multimodal retrieval setting, where a
+query q is matched against a candidate collection C. Both
+queries and candidates may contain text, images, or ordered
+compositions of both. Let s(q, d) denote the relevance score
+between q and a candidate d ∈C. Thus, the top-1 candidate
+selected by the retrieval model is determined by the highest
+relevance score: d⋆= arg maxd∈C s(q, d). For subsequent
+operations shared by both query and candidate sides, we use
+x to denote a generic retrieval unit representing either input.
+3.2. Visual Substrate Rendering
+To establish a common input format before encoding, we
+introduce Visual Substrate Rendering, which maps each re-
+trieval unit x to a common visual form ψ(x) under a render-
+ing policy ψ. The policy specifies the visual style, layout
+geometry, and element-routing rules. The rendering process
+consists of two stages. First, an Element Renderer raster-
+izes text using the typography and style specified by ψ and
+proportionally fits images into the designated visual regions.
+An Adaptive Layout Router then assembles the rendered ele-
+ments on a single pixel canvas while preserving their original
+order. In this way, these operations express retrieval units
+with different modality configurations in the same visual
+input format while preserving their content structure.
+The common visual substrate is not unique: the same
+retrieval unit may admit multiple valid renderings that or-
+ganize retrieval-relevant evidence differently and incur dif-
+ferent visual-token costs. Since these choices affect both
+retrieval quality and encoding efficiency, we select a canoni-
+cal policy ψ∗from the candidate space Ψ using validation
+
+
+data V, subject to an average visual-token budget ¯ℓ:
+ψ∗= arg max
+ψ∈Ψ M(ψ; V), s.t. Ex∼V
+
+ℓ
+ ψ(x)
+
+≤¯ℓ.
+(1)
+Here, M measures retrieval performance, and ℓ(·) counts
+visual tokens. We solve this discrete problem through evo-
+lutionary search [4], using MoCa-3B [3] as a frozen proxy
+retriever, thereby decoupling rendering-policy selection from
+RenderEmbed optimization. Once selected, ψ∗is fixed as the
+canonical policy throughout training and inference processes.
+Further details about the rendering process and policy search
+are provided in Appendix A.
+3.3. Progressive Hierarchical Anchor Encoding
+Rendered inputs distribute retrieval evidence across spatially
+separated text and image regions. Single-vector encoding
+can obscure local correspondences, whereas patch-level re-
+trieval incurs high encoding, indexing, and scoring costs [9].
+We therefore seek a compact multi-vector representation [43]
+that maintains broad coverage under a fixed retrieval-vector
+budget. To this end, we propose Progressive Hierarchical
+Anchor Encoding, which uses a small set of learnable an-
+chors to aggregate progressively expanding contexts across
+the rendered visual sequence and applies cross-layer fusion
+to combine their multi-level representations.
+RenderEmbed uses a pretrained Vision-Language Model
+(VLM) to encode each rendered retrieval unit. Its vision
+encoder and projector map the rendered image input ψ(x) to
+a visual-token sequence:
+Ex = Projector
+ VisEncoder
+ ψ(x)
+
+∈RNx×H,
+(2)
+where Nx is the number of visual tokens and H is the hidden
+dimension of the VLM. To obtain role-specific retrieval rep-
+resentations, we introduce separate learnable anchor banks
+for the query and candidate sides:
+Aq = [aq,1, . . . , aq,M] ∈RM×H,
+Ad = [ad,1, . . . , ad,M] ∈RM×H,
+(3)
+where M is the number of anchors. The two banks are
+learned independently, while all remaining encoding mod-
+ules are shared. In what follows, Ax denotes the role-specific
+bank associated with x.
+Appending all anchors after Ex, as in MetaEmbed [43],
+would give them the same complete visual prefix without
+explicitly differentiating their visual coverage. We instead
+partition Ex as evenly as possible into M consecutive seg-
+ments, Ex = Ex,1∥· · · ∥Ex,M, and interleave one anchor
+after each segment:
+Zx = Ex,1∥ax,1∥· · · ∥Ex,M∥ax,M ∈R(Nx+M)×H,
+(4)
+where ∥denotes sequence concatenation. The language
+backbone of VLM jointly processes the visual tokens and
+anchors in Zx. Under causal attention, the i-th anchor can
+attend to the first i visual segments and all preceding anchors,
+so successive anchors aggregate nested and progressively
+expanding visual contexts.
+Progressive interleaving expands each anchor’s spatial
+scope, but its final-layer state reflects only one representa-
+tional depth. Because fine-grained visual cues and contextual
+semantics are emphasized at different depths of the VLM,
+we fuse each anchor’s hidden states across multiple layers.
+Concretely, let h(l)
+x,i denote the hidden state of anchor ax,i at
+layer l. We collect its states from a set of K selected layers,
+Ifuse = {l1, . . . , lK}, which always includes the final layer.
+After applying RMSNorm [53] to each state, we concatenate
+them and use a two-layer MLP with GELU activation to
+project the resulting KH-dimensional representation back
+to the H-dimensional retrieval space:
+eh(l)
+x,i = RMSNorm
+ h(l)
+x,i
+
+,
+fi
+ ψ(x)
+
+= MLP
+h
+eh(l1)
+x,i ; . . . ; eh(lK)
+x,i
+i
+.
+(5)
+We then apply ℓ2 normalization to obtain the retrieval vector
+ei(ψ(x)) = fi(ψ(x))/∥fi(ψ(x))∥2.
+Under the canonical rendering policy ψ∗, the VLM en-
+codes ψ∗(q) and ψ∗(d) in separate forward passes, produc-
+ing M retrieval vectors for each. Their relevance score is
+computed using MaxSim operation in late interaction [21]:
+s
+ ψ∗(q), ψ∗(d)
+
+=
+M
+X
+i=1
+max
+1≤j≤M ei
+ ψ∗(q)
+⊤ej
+ ψ∗(d)
+
+.
+(6)
+3.4. Interventional Rendering Learning
+Rendering introduces presentation variations in addition
+to semantic content. A retrieval model should respond to
+changes in retrieval-relevant content while remaining ro-
+bust when the same content is presented under different
+renderings. We therefore propose Interventional Render-
+ing Learning, which targets these complementary behaviors
+through a rendering-controlled semantic intervention and a
+semantics-preserving rendering intervention.
+Rendering-Controlled Semantic Intervention.
+For a
+training batch B = {(qi, d+
+i , d−
+i )}B
+i=1, each query qi is
+paired with a labeled positive d+
+i and negative d−
+i . After
+visual rendering, the negative d−
+i may differ from d+
+i in both
+retrieval-relevant content and visual organization, entangling
+semantic and rendering changes. To isolate the semantic
+difference, we construct a rendering-controlled negative ˆd−
+i
+by replacing one retrieval-relevant element in d+
+i with a
+same-type element from d−
+i that contains different content.
+The intervention preserves the original layout geometry and
+unchanged regions. For image–text candidates whose rele-
+vance depends on both components, retaining one correct
+
+
+Table 1. Main results on MMEB. Precision@1 is reported for each model. IND and OOD denote in-domain and out-of-domain averages.
+Model
+Venue
+Size
+Per Meta-Task Score
+Average Score
+Classification
+VQA
+Retrieval
+Grounding
+IND
+OOD
+Overall
+CLIP [34]
+ICML’21
+428M
+42.8
+9.1
+53.0
+51.8
+37.1
+38.7
+37.8
+BLIP2 [23]
+ICML’23
+428M
+27.0
+4.2
+33.9
+47.0
+25.3
+25.1
+25.2
+OpenCLIP [5]
+CVPR’23
+428M
+47.8
+10.9
+52.3
+53.3
+39.3
+40.2
+39.7
+SigLIP [52]
+ICCV’23
+652M
+40.3
+8.4
+31.6
+59.5
+32.3
+38.0
+34.8
+Magiclens [54]
+ICML’24
+613M
+38.8
+8.3
+35.4
+26.0
+31.0
+23.7
+27.8
+UniIR [39]
+ECCV’24
+428M
+42.1
+15.0
+60.1
+62.2
+44.7
+40.4
+42.8
+GME [55]
+CVPR’25
+7B
+58.6
+35.8
+73.1
+67.3
+55.8
+60.9
+58.0
+VLM2Vec [18]
+ICLR’25
+7B
+61.2
+49.9
+67.4
+86.1
+67.5
+57.1
+62.9
+VLM2Vec-V2 [32]
+TMLR’26
+2B
+62.9
+56.3
+69.5
+77.3
+–
+–
+64.9
+MM-Embed [25]
+ICLR’25
+7B
+48.1
+32.2
+63.8
+57.8
+–
+–
+50.0
+MMRet [58]
+ACL’25
+7B
+56.0
+57.4
+69.9
+83.6
+68.0
+59.1
+64.1
+UniME-V2-2B [10]
+AAAI’26
+2B
+49.5
+52.0
+58.0
+65.9
+59.2
+49.5
+54.9
+UniME-V2-7B [10]
+AAAI’26
+7B
+51.9
+56.4
+62.8
+74.3
+62.3
+55.5
+59.3
+MoCa-3B [3]
+ACL’26
+3B
+59.8
+62.9
+70.6
+88.6
+72.3
+61.5
+67.5
+MetaEmbed [43]
+ICLR’26
+3B
+62.7
+68.1
+71.9
+79.6
+73.5
+63.8
+69.1
+RenderEmbed (Ours)
+–
+3B
+64.3
+68.9
+73.6
+83.2
+74.7
+65.9
+70.8
+component while replacing the other encourages the model
+to distinguish fully relevant pairs from partial matches. Ap-
+pendix B.2 details the construction and validation process.
+Given
+the
+canonical
+policy
+ψ∗,
+let
+sij
+=
+s
+ ψ∗(qi), ψ∗(d+
+j )
+
+denote
+the
+score
+between
+query
+qi and candidate d+
+j , and let ˆsii = s
+ ψ∗(qi), ψ∗( ˆd−
+i )
+
+denote the score of the rendering-controlled negative.
+Standard InfoNCE contrasts the positive score sii against
+{sij}j̸=i, where the positives of other queries serve as
+in-batch negatives [18].
+To encourage the model to
+distinguish retrieval-relevant content changes under matched
+rendering conditions, we add the controlled-negative score
+ˆsii to the same denominator:
+Lret = −1
+B
+B
+X
+i=1
+log
+exp(sii/τ)
+PB
+j=1 exp(sij/τ) + exp(ˆsii/τ)
+, (7)
+where τ denotes the temperature.
+Semantics-Preserving Rendering Intervention.
+The se-
+mantic intervention encourages sensitivity to retrieval-
+relevant content changes, while the complementary objective
+is to preserve retrieval decisions across alternative renderings
+of the same content. We sample a policy ψ′̸ = ψ∗and use it
+to render each positive candidate d+
+j , varying its presentation
+while preserving its content and element order. Pairing the
+alternative candidate rendering ψ′(d+
+j ) with the canonical
+query rendering ψ∗(qi) yields the alternative-rendering score
+esij = s
+ ψ∗(qi), ψ′(d+
+j )
+
+.
+Alternative renderings can produce different visual-token
+sequences and retrieval vectors for the same content, making
+direct embedding alignment overly restrictive. Thus, we
+align the relative retrieval decisions induced by the canonical
+and alternative renderings. For i̸ = j, their positive-to-
+negative margins are defined as mij = sii −sij and emij =
+esii −esij. Their rendering consistency is then optimized by
+Lrc =
+1
+B(B −1)
+B
+X
+i=1
+X
+j̸=i
+SmoothL1 ( emij −sg (mij)) ,
+(8)
+where sg(·) denotes stop-gradient. The canonical margin
+serves as the reference, allowing the retrieval vectors to vary
+across rendering settings while preserving the relative re-
+trieval structure. At each training step, ψ′ is resampled from
+a pool of alternative policies, as described in Appendix B.2.
+Training Objective.
+The final objective combines the
+intervention-augmented contrastive loss with rendering-
+consistency regularization: L = Lret + λrcLrc, where λrc
+balances the two objectives. Both interventions are con-
+fined to training, while inference use the canonical policy ψ∗
+without controlled negatives or alternative rendering views.
+4. Experiments
+4.1. Experimental Setup
+Training Data and Benchmarks.
+Following the experi-
+mental setting of MetaEmbed [43], we train RenderEmbed
+on MoCa-CL-Pairs [3], which combines the training set of
+MMEB [18] and ViDoRe [9]. MMEB contains 20 datasets
+spanning four meta-tasks: classification, visual question
+answering (VQA), multimodal retrieval, and visual ground-
+ing [18]. ViDoRe focuses on visually rich document re-
+trieval, covering documents from public academic datasets
+
+
+Table 2. Main results on ViDoRe v2. The metric is nDCG@5 (%). “EN” is the English subset, “Multi. Avg.” denotes the average over
+multilingual queries, and “Human” denotes the human-labeled subset.
+Method
+Venue
+Size
+Biomedical Lectures
+Economics Reports
+ESG Reports
+Avg.
+EN
+Multi. Avg.
+EN
+Multi. Avg.
+EN
+Multi. Avg.
+Human
+Single-Vector Retrieval
+SigLIP [52]
+ICCV’23
+652M
+33.8
+18.2
+29.8
+14.0
+19.8
+21.9
+28.8
+23.8
+VLM2Vec [18]
+ICLR’25
+7B
+38.8
+29.7
+51.4
+42.0
+36.7
+38.4
+33.9
+38.7
+VisRAG-Ret [45]
+ICLR’25
+3B
+54.8
+47.7
+59.6
+48.7
+45.9
+46.4
+53.7
+51.0
+GME [55]
+CVPR’25
+7B
+64.0
+55.1
+62.9
+56.2
+54.3
+56.7
+65.8
+59.3
+MoCa-3B [3]
+ACL’26
+3B
+62.5
+59.8
+62.8
+57.3
+58.3
+54.8
+63.3
+59.8
+Multi-Vector Retrieval
+ColPali [9]
+ICLR’25
+3B
+59.7
+56.5
+51.6
+49.9
+57.0
+55.7
+51.1
+54.5
+ColQwen2.5 [9]
+ICLR’25
+3B
+63.2
+60.3
+61.0
+57.2
+60.6
+56.2
+64.6
+60.4
+Jina-v4 [11]
+MRL’25
+4B
+65.1
+62.0
+57.6
+54.5
+50.9
+52.7
+60.9
+57.7
+AGC [33]
+SIGIR’26
+3B
+60.2
+57.7
+62.8
+56.3
+54.5
+53.1
+54.5
+57.0
+MAGIC [48]
+arXiv’26
+3B
+60.6
+57.8
+60.3
+56.8
+57.2
+53.2
+55.4
+57.3
+MetaEmbed [43]
+ICLR’26
+3B
+61.7
+58.7
+62.3
+55.5
+62.6
+57.4
+63.7
+60.3
+RenderEmbed (Ours)
+–
+3B
+66.2
+62.1
+59.9
+55.6
+60.6
+58.2
+63.6
+60.9
+and web-crawled PDFs. We evaluate general multimodal em-
+bedding on MMEB using Precision@1 and visual document
+retrieval on ViDoRe v2 [9] using average NDCG@5. The
+MMEB comparison includes multimodal embedding mod-
+els, whereas ViDoRe v2 additionally includes multi-vector
+models designed for visual document retrieval.
+Implementation Details.
+RenderEmbed is initialized from
+Qwen2.5-VL-3B [2].
+We train the role-specific anchor
+banks and the cross-layer fusion module.
+Every LLM
+layer is adapted with LoRA [13] using rank 32 and scal-
+ing factor α = 32, while all remaining parameters are
+frozen.
+The final configuration uses M = 16 anchors
+and Ifuse = {18, 24, 30, 36}. Training runs for 1 epoch
+with a global batch size of 128, temperature τ = 0.02, and
+rendering-consistency weight λrc = 0.1, while each query-
+positive pair contributes one rendering-controlled semantic
+negative and one alternative rendering view. For RenderEm-
+bed, all training and evaluation inputs pass through Visual
+Substrate Rendering before encoding. More experimental
+details are provided in Appendix B.
+4.2. Main Results
+Tables 1 and 2 summarize the main results on general mul-
+timodal embedding and visual document retrieval, respec-
+tively. RenderEmbed, MoCa-3B, ColQwen2.5, and MetaEm-
+bed share the same Qwen2.5-VL-3B backbone, enabling
+capacity-matched comparisons across retrieval representa-
+tion types. Specifically, MoCa-3B uses a single-vector rep-
+resentation, ColQwen2.5 retains patch-level vectors, and
+MetaEmbed learns a compact multi-vector representation.
+Our RenderEmbed instead constructs compact multi-vector
+embeddings from a common visual substrate, using M = 16
+vectors on both the query and candidate sides.
+General Multimodal Embedding.
+Across MMEB, Ren-
+derEmbed achieves the strongest overall performance, lead-
+ing three of the four meta-tasks as well as both IND and OOD
+averages. It outperforms the state-of-the-art 3B baselines
+MetaEmbed and MoCa-3B under the same backbone, along-
+side all compared 7B models in Table 1. Its advantage over
+both 3B baselines is larger on OOD tasks, reaching 2.1 points
+over MetaEmbed and 4.4 points over MoCa-3B. These larger
+OOD gains suggest that the shared visual pathway facilitates
+transfer beyond the training tasks. Rendering heterogeneous
+inputs into a common format allows supervision from dif-
+ferent tasks to refine the same input-to-retrieval mapping,
+encouraging the reuse of retrieval knowledge across input
+configurations. Section 4.4 examines this transfer in more
+detail, while Appendix C.3 evaluates visual rendering in the
+single-vector VLM2Vec architecture.
+Visual Document Retrieval.
+The performance advan-
+tage also extends to visual document retrieval: on ViDoRe
+v2, RenderEmbed obtains the highest average NDCG@5
+among the compared single-vector and multi-vector meth-
+ods and outperforms all three capacity-matched baselines.
+Its strongest results appear on multilingual retrieval, where it
+ranks first on the multilingual Biomedical and ESG subsets
+despite the limited share of multilingual examples in the
+training corpus. By rendering multilingual inputs into the
+same visual substrate as the rest of the training corpus, Ren-
+derEmbed allows limited multilingual supervision to update
+a common visual encoding pathway, which may facilitate
+transfer across languages. Appendix C.4 further evaluates
+visual-document and video tasks in MMEB-V2.
+
+
+Table 3. Ablation study on the core designs of RenderEmbed.
+∆is the change in MMEB Overall Precision@1 relative to our
+RenderEmbed.
+Model
+Overall ↑
+∆
+RenderEmbed
+68.6
+–
+NativeEmbed
+67.5
+−1.1
+w Appended Anchors
+68.2
+−0.4
+w Final Layer Only
+67.9
+−0.7
+w/o Semantic Intervention
+68.1
+−0.5
+w/o Rendering Intervention
+68.4
+−0.2
+w Rendering Augmentation
+67.9
+−0.7
+w/o Interventional Rendering Learning
+68.1
+−0.5
+4.3. Ablation Studies
+Core Design.
+Table 3 compares variants using the same
+25% training subset, backbone, and optimization settings. To
+assess unified visual inputs, we compare RenderEmbed with
+NativeEmbed, which uses native inputs and standard hard
+negatives. RenderEmbed improves Overall Precision@1 by
+1.1 points. Interventional Rendering Learning further ex-
+ploits visual inputs by distinguishing content changes from
+rendering variations. Both interventions reuse existing train-
+ing triples without additional source data or annotations. Re-
+placing these objectives with contrastive training using stan-
+dard hard negatives (w/o Interventional Rendering Learning)
+lowers accuracy by 0.5 points.
+Within the encoder architecture, appending all anchors af-
+ter the input and using only final-layer states reduce accuracy
+by 0.4 and 0.7 points, respectively. These results suggest that
+compact retrieval vectors benefit from diverse context cov-
+erage and information from multiple backbone depths. For
+the learning objectives, w/o Semantic Intervention retains
+rendering consistency but replaces controlled negatives with
+standard hard negatives, reducing accuracy by 0.5 points.
+Removing rendering consistency has a smaller effect of 0.2
+points, leaving accuracy at 68.4. This remains above the
+67.9 achieved by ordinary rendering augmentation, whose
+setup is described in Appendix C.1. Rendering consistency
+primarily targets robustness to presentation changes, which
+we examine in Section 4.4.
+Fusion Layers.
+We further analyze which backbone
+depths contribute most effectively to cross-layer fusion. For
+the 36-layer Qwen2.5-VL-3B backbone, we compare early
+fusion with Ifuse = {6, 12, 18, 36}, middle fusion with
+{18, 24, 30, 36}, and late fusion with {33, 34, 35, 36}. All
+settings fuse four layer states and include the final layer,
+while the no-fusion baseline uses only {36}. Figure 3(a)
+shows that all cross-layer configurations outperform using
+the final layer alone, with middle fusion performing best.
+This pattern suggests that effective fusion requires represen-
+None
+Early
+Middle
+Late
+66.5
+67.0
+67.5
+68.0
+68.5
+69.0
+Precision@1 (%)
+67.9
+68.2
+68.6
+68.3
+(a) Fusion Layers
+1.0
+0.5
+0.0
+ Precision@1 (%)
+01
+02
+03
+04
+05
+06
+07
+08
+09
+10
+Mean
+RenderEmbed
+RenderEmbed w/o 
+rc
+(b) Rendering Sensitivity
+Figure 3. Fusion-layer ablation and rendering sensitivity on MMEB.
+(a) Overall Precision@1 under different fusion-layer settings. (b)
+Change in Overall Precision@1 for RenderEmbed and w/o Render-
+ing Intervention variant under 10 different non-canonical rendering
+policies. Changes are measured relative to the canonical rendering
+policy, with positive and negative values indicating improvements
+and degradations, respectively. The vertical dashed line denotes no
+change, and the Mean row gives the average across policies.
+0.2
+0.4
+0.6
+0.8
+1.0
+Training Epoch
+67
+68
+69
+70
+71
+Precision@1 (%)
+68.0
+69.7
+69.9
+70.6
+70.8
+67.4
+68.5
+68.7
+69.1
+69.3
+RenderEmbed
+NativeEmbed
+(a) Training-Data Scaling
+(1,1)
+(2,2)
+(4,4)
+(8,8)
+(16,16)
+Anchor token budget
+66
+67
+68
+69
+70
+71
+Precision@1 (%)
+65.7
+67.5
+69.0
+69.9
+70.8
+67.5
++3.3
+RenderEmbed
+MoCa-3B
+(b) Test-Time Anchor Budget
+Figure 4. (a) Overall MMEB Precision@1 of RenderEmbed and
+NativeEmbed with various training epochs, representing increasing
+training budgets. (b) Overall MMEB Precision@1 under different
+anchor budgets. The dashed line marks the MoCa-3B baseline.
+tations that are sufficiently deep to capture retrieval-relevant
+semantics while remaining separated enough to provide com-
+plementary information.
+4.4. Analysis
+Training-Data Scaling.
+Figure 4(a) evaluates MMEB
+Overall Precision@1 after training for 0.2, 0.4, 0.6, 0.8,
+and 1.0 epochs. Both methods improve with larger training
+budgets, while RenderEmbed consistently outperforms Na-
+tiveEmbed at every budget. The advantage also increases
+from 0.6 points at 0.2 epochs to 1.5 points at 1.0 epoch,
+indicating that RenderEmbed benefits increasingly from ad-
+ditional training data. We attribute this trend to the the pro-
+posed unification before encoding paradigm, which allows
+heterogeneous training corpus to jointly optimize the same
+end-to-end visual encoding pathway and thereby improves
+the utilization of additional training data.
+
+
+Table 4. Transfer across input configurations, measured by Preci-
+sion@1 (%). Avg. denotes the mean over the four datasets.
+Training
+Data
+Model
+MSCOCO
+T2I
+VisualNews
+T2I
+CIRR
+TI2I
+NIGHTS
+I2I
+Avg.
+T
+NativeEmbed
+75.8
+73.9
+18.2
+64.4
+58.1
+RenderEmbed
+76.1
+73.2
+19.1
+65.3
+58.4
+T + S
+NativeEmbed
+76.1
+73.3
+61.7
+66.1
+69.3
+RenderEmbed
+76.3
+73.7
+63.1
+67.6
+70.2
+Transfer
+Across
+Input
+Configurations.
+To
+assess
+whether a shared visual pathway facilitates supervision
+transfer, we train NativeEmbed and RenderEmbed on T
+or T + S. The target group T contains 25K examples each
+from MSCOCO and VisualNews for text-to-image retrieval.
+The auxiliary group S adds 25K CIRR examples for com-
+posed text–image-to-image retrieval. NIGHTS evaluates
+image-to-image retrieval and is held out in both settings.
+With T alone, RenderEmbed shows mixed results on the
+target tasks but gains 0.9 points over NativeEmbed on both
+CIRR and NIGHTS, as illustrated in Table 4, supporting
+transfer to unseen input configurations. This transfer ad-
+vantage grows with heterogeneous supervision: adding S
+improves held-out NIGHTS accuracy by 2.3 points for Ren-
+derEmbed and 1.7 points for NativeEmbed. On VisualNews,
+the same addition lowers NativeEmbed’s accuracy by 0.6
+points but raises RenderEmbed’s by 0.5 points, suggesting
+that the shared visual pathway also helps mitigate interfer-
+ence between input configurations.
+Test-Time Anchor Budget.
+Figure 4(b) evaluates Ren-
+derEmbed under symmetric test-time anchor budgets, re-
+taining the same number of query and candidate an-
+chors.
+MetaEmbed learns prefix-truncatable representa-
+tions through the Matryoshka Multi-Vector Retrieval objec-
+tive [43], whereas RenderEmbed supports test-time budget
+adaptation without an additional budget-specific training
+objective. For a target budget, we uniformly sample an-
+chors across their progressively interleaved positions and
+always retain the final anchor. Because successive anchors
+aggregate progressively broader visual contexts, this strategy
+preserves multiple context scales while maintaining cover-
+age of the complete input. Performance increases mono-
+tonically with the anchor budget: using two anchors per
+side already matches MoCa-3B while retaining only 1/8
+of the full-budget candidate vectors and requiring 1/64 of
+the anchor-pair comparisons. With the full (16, 16) budget,
+RenderEmbed exceeds MoCa-3B by 3.3 points. This mono-
+tonic curve provides a flexible quality–efficiency trade-off
+from a single trained model. Appendix C.2 further shows
+that, once the query retains several anchors, candidate-heavy
+allocations achieve higher accuracy at matched scoring cost.
+Table 5. Retrieval efficiency for 1,000 queries and 100,000 candi-
+dates. Q/C and Dim. denote average query/candidate vector counts
+and embedding dimension, respectively. Index size is the BF16
+storage for all candidate embeddings. FLOPs and Latency measure
+per-query scoring operations and time over all candidates, exclud-
+ing encoding. Latency is reported as mean±std over 10 runs.
+Model
+Q/C
+Vectors
+Dim. Index Size
+(GiB)
+FLOPs
+(G)
+Latency
+(ms)
+ColPali
+31 / 1031
+128
+24.58
+826.17 13.06±7.0×10−4
+ColQwen2.5
+35 / 751
+128
+17.90
+666.05 11.58±8.3×10−4
+MetaEmbed-3B
+16 / 64
+2048
+24.41
+419.43
+4.18±1.5×10−4
+RenderEmbed
+16 / 16
+2048
+6.10
+104.85 1.30±1.0×10−4
+Rendering Sensitivity.
+To test robustness to presentation
+changes, we compare RenderEmbed with the w/o Rendering
+Intervention under 10 non-canonical policies sampled from
+the policy candidate space, as shown in Figure 3(b). Under
+each policy, both queries and candidates are rendered accord-
+ingly, and we report the change in Overall Precision@1 rela-
+tive to canonical rendering. Both variants remain relatively
+robust across these policies, with all performance changes
+bounded within 1.2 points, indicating that the underlying
+RenderEmbed framework is already tolerant to rendering
+variation. Across policies, the changes are −0.12 ± 0.09
+points for RenderEmbed and −0.38 ± 0.32 for w/o Render-
+ing Intervention (mean ± standard deviation). RenderEm-
+bed shows less average degradation and lower variability,
+outperforming under 8/10 policies and exhibiting a smaller
+worst-case drop. By aligning positive-to-negative margins
+between canonical and alternative renderings, the rendering-
+consistency objective further stabilizes retrieval decisions
+across changes in layout and visual style.
+Efficiency.
+In Table 5, we compare RenderEmbed with
+representative multi-vector retrievers in terms of represen-
+tation storage and late-interaction scoring efficiency. Ren-
+derEmbed performs best across all three efficiency metrics.
+MetaEmbed-3B provides the most direct comparison be-
+cause it uses the same embedding dimension and query-
+vector budget as RenderEmbed. Compared with its 64 can-
+didate vectors, the 16-vector candidate representation of
+RenderEmbed reduces index storage and scoring FLOPs by
+a factor of four, while lowering scoring latency from 4.18 to
+1.30 ms, corresponding to a 3.2× speedup. Appendix B.3
+provides the measurement protocol and further analyzes en-
+coding and training overheads.
+5. Conclusion
+RenderEmbed demonstrates that multimodal unification can
+be extended to the input level through unification before en-
+coding. It uses Visual Substrate Rendering to convert text,
+images, and their combinations into a common visual sub-
+
+
+strate, allowing heterogeneous supervision to optimize the
+same visual encoding pathway. The framework further inte-
+grates Progressive Hierarchical Anchor Encoding to retain
+distributed evidence in compact retrieval representations and
+Interventional Rendering Learning to distinguish retrieval
+semantics from presentation variations. Across evaluation
+benchmarks, RenderEmbed attains state-of-the-art perfor-
+mance at the same scale and strong out-of-domain general-
+ization. Transfer and scaling gains further support the value
+of unified visual inputs.
+LLM Usage Statement
+In this work, we used LLM tools to support the retrieval and
+discovery of related literature, assist with the implementation
+of auxiliary training and testing scripts, and aid in drafting
+and polishing the manuscript. LLM was not used to design
+or implement the core method and experiments. The authors
+reviewed all LLM-assisted work and take responsibility for
+the final content of this work, including its text, claims, code,
+and other artifacts produced with the aid of LLM.
+References
+[1] Marah Abdin, Jyoti Aneja, Hany Awadalla, Ahmed Awadal-
+lah, Ammar Ahmad Awan, Nguyen Bach, Amit Bahree, Arash
+Bakhtiari, Jianmin Bao, Harkirat Behl, Alon Benhaim, Misha
+Bilenko, and Johan Bjorck. Phi-3 technical report: A highly
+capable language model locally on your phone. arXiv preprint
+arXiv:2404.14219, 2024. 2
+[2] Shuai Bai, Keqin Chen, Xuejing Liu, Jialin Wang, Wenbin Ge,
+Sibo Song, Kai Dang, Peng Wang, Shijie Wang, Jun Tang,
+Humen Zhong, Yuanzhi Zhu, Mingkun Yang, Zhaohai Li,
+Jianqiang Wan, Pengfei Wang, Wei Ding, Zheren Fu, Yiheng
+Xu, Jiabo Ye, Xi Zhang, Tianbao Xie, Zesen Cheng, Hang
+Zhang, Zhibo Yang, Haiyang Xu, and Junyang Lin. Qwen2.5-
+vl technical report, 2025. 6
+[3] Haonan Chen, Hong Liu, Yuping Luo, Liang Wang, Nan
+Yang, Furu Wei, and Zhicheng Dou. Moca: Modality-aware
+continual pre-training makes better bidirectional multimodal
+embeddings. In Proceedings of the 64th Annual Meeting
+of the Association for Computational Linguistics (Volume 1:
+Long Papers), pages 810–823, 2026. 2, 4, 5, 6, 15
+[4] Jiale Cheng, Yusen Liu, Xinyu Zhang, Yulin Fei, Wenyi Hong,
+Ruiliang Lyu, Weihan Wang, Zhe Su, Xiaotao Gu, Xiao Liu,
+et al. Glyph: Scaling context windows via visual-text com-
+pression. In Proceedings of the 64th Annual Meeting of the
+Association for Computational Linguistics (Volume 1: Long
+Papers), pages 37145–37158, 2026. 1, 4
+[5] Mehdi Cherti, Romain Beaumont, Ross Wightman, Mitchell
+Wortsman, Gabriel Ilharco, Cade Gordon, Christoph Schuh-
+mann, Ludwig Schmidt, and Jenia Jitsev.
+Reproducible
+scaling laws for contrastive language-image learning.
+In
+2023 IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 2818–2829. IEEE, 2023. 5
+[6] Benjamin Clavi´e, Antoine Chaffin, and Griffin Adams. Re-
+ducing the footprint of multi-vector retrieval with mini-
+mal performance impact via token pooling. arXiv preprint
+arXiv:2409.14683, 2024. 3
+[7] Yujuan Ding, Linyin Luo, Shijie Wang, Xu Yuan, Yunshan
+Ma, Yi Bin, Wenqi Fan, and Qing Li. Fashionkg-rag: Knowl-
+edge graph-enhanced retrieval-augmented generation for fash-
+ion question answering. arXiv preprint arXiv:2608.22688,
+2026. 1
+[8] Wenqi Fan, Pangjing Wu, Yujuan Ding, Liangbo Ning, Shijie
+Wang, and Qing Li. Towards retrieval-augmented large lan-
+guage models: Data management and system design. In 2025
+IEEE 41st International Conference on Data Engineering
+(ICDE), pages 4509–4512, 2025. 2
+[9] Manuel Faysse, Hugues Sibille, Tony Wu, Bilel Omrani, Gau-
+tier Viaud, C´eline Hudelot, and Pierre Colombo. Colpali:
+Efficient document retrieval with vision language models. In
+International Conference on Learning Representations, pages
+61424–61449, 2025. 1, 2, 4, 5, 6, 15, 16, 20
+[10] Tiancheng Gu, Kaicheng Yang, Kaichen Zhang, Xiang An,
+Ziyong Feng, Yueyi Zhang, Weidong Cai, Jiankang Deng,
+and Lidong Bing. Unime-v2: Mllm-as-a-judge for universal
+multimodal embedding learning. In Proceedings of the AAAI
+Conference on Artificial Intelligence, pages 21378–21386,
+2026. 5, 16
+[11] Michael G¨unther, Saba Sturua, Mohammad Kalim Akram,
+Isabelle Mohr, Andrei Ungureanu, Bo Wang, Sedigheh Es-
+lami, Scott Martens, Maximilian Werk, Nan Wang, et al.
+jina-embeddings-v4: Universal embeddings for multimodal
+multilingual retrieval. In Proceedings of the 5th Workshop
+on Multilingual Representation Learning (MRL 2025), pages
+531–550, 2025. 6, 16
+[12] Wen-Jue He, Xiaofeng Zhu, and Zheng Zhang. Cross-modal
+prompting for balanced incomplete multi-modal emotion
+recognition. In Proceedings of the AAAI Conference on Artifi-
+cial Intelligence, pages 17463–17471, 2026. 1
+[13] Edward J Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu,
+Yuanzhi Li, Shean Wang, Lu Wang, Weizhu Chen, et al. Lora:
+Low-rank adaptation of large language models. ICLR, 1(2):3,
+2022. 6
+[14] Qidong Huang, Xiaoyi Dong, Pan Zhang, Yuhang Zang,
+Yuhang Cao, Jiaqi Wang, Weiming Zhang, and Nenghai Yu.
+Deciphering cross-modal alignment in large vision-language
+models via modality integration rate. In 2025 IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+218–227. IEEE, 2025. 19
+[15] Zhijing Huang, Wen-Jue He, Baotian Hu, and Zheng Zhang.
+Grading-inspired complementary enhancing for multimodal
+sentiment analysis. Information Fusion, page 104174, 2026.
+2
+[16] Chao Jia, Yinfei Yang, Ye Xia, Yi-Ting Chen, Zarana Parekh,
+Hieu Pham, Quoc Le, Yun-Hsuan Sung, Zhen Li, and Tom
+Duerig. Scaling up visual and vision-language representation
+learning with noisy text supervision. In International confer-
+ence on machine learning, pages 4904–4916. PMLR, 2021.
+1, 2
+[17] Houcheng Jiang, Jiajun Fu, Junfeng Fang, Chen Gao, Xiang
+Wang, Xiangnan He, and Yong Li. Univlr: Unifying text and
+vision in visual latent reasoning for multimodal llms. arXiv
+preprint arXiv:2605.11856, 2026. 1
+
+
+[18] Ziyan Jiang, Rui Meng, Xinyi Yang, Semih Yavuz, Yingbo
+Zhou, and Wenhu Chen. Vlm2vec: Training vision-language
+models for massive multimodal embedding tasks.
+arXiv
+preprint arXiv:2410.05160, 2024. 1, 2, 5, 6, 15, 16, 19,
+20, 22
+[19] Zhuohang Jiang, Pangjing Wu, Xu Yuan, Wenqi Fan, and
+Li Qing. QA-dragon: Query-aware dynamic RAG system
+for knowledge-intensive visual question answering. In 2025
+KDD Cup Workshop for Multimodal Retrieval Augmented
+Generation, 2026.
+[20] Zhuohang Jiang, Xu Yuan, Haohao Qu, Shanru Lin, Kanglong
+Liu, Wenqi Fan, and Li Qing. Superglasses: Benchmarking vi-
+sion language models as intelligent agents for ai smart glasses.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, pages 2165–2175, 2026. 1
+[21] Omar Khattab and Matei Zaharia. Colbert: Efficient and
+effective passage search via contextualized late interaction
+over bert. In Proceedings of the 43rd International ACM SI-
+GIR conference on research and development in Information
+Retrieval, pages 39–48, 2020. 2, 4
+[22] Junnan Li, Dongxu Li, Caiming Xiong, and Steven Hoi. Blip:
+Bootstrapping language-image pre-training for unified vision-
+language understanding and generation.
+In International
+conference on machine learning, pages 12888–12900. PMLR,
+2022. 1, 2
+[23] Junnan Li, Dongxu Li, Silvio Savarese, and Steven Hoi. Blip-
+2: Bootstrapping language-image pre-training with frozen
+image encoders and large language models. In International
+conference on machine learning, pages 19730–19742. PmLR,
+2023. 5
+[24] Mingxin Li, Yanzhao Zhang, Dingkun Long, Keqin Chen,
+Sibo Song, Shuai Bai, Zhibo Yang, Pengjun Xie, An Yang,
+Dayiheng Liu, et al. Qwen3-vl-embedding and qwen3-vl-
+reranker: A unified framework for state-of-the-art multimodal
+retrieval and ranking. arXiv preprint arXiv:2601.04720, 2026.
+1
+[25] Sheng-Chieh Lin, Chankyu Lee, Mohammad Shoeybi, Jimmy
+Lin, Bryan Catanzaro, and Wei Ping. Mm-embed: Univer-
+sal multimodal retrieval with multimodal llms. In Interna-
+tional Conference on Learning Representations, pages 44215–
+44234, 2025. 1, 2, 5
+[26] Haotian Liu, Chunyuan Li, Qingyang Wu, and Yong Jae Lee.
+Visual instruction tuning. Advances in neural information
+processing systems, 36:34892–34916, 2023. 2
+[27] Yikun Liu, Yajie Zhang, Jiayin Cai, Xiaolong Jiang, Yao Hu,
+Jiangchao Yao, Yanfeng Wang, and Weidi Xie. Lamra: Large
+multimodal model as your advanced retrieval assistant. In
+2025 IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 4015–4025. IEEE, 2025. 20
+[28] Zheng Liu, Ze Liu, Zhengyang Liang, Junjie Zhou, Shitao
+Xiao, Chao Gao, Chen Jason Zhang, and Defu Lian. Any in-
+formation is just worth one single screenshot: Unifying search
+with visualized information retrieval. In Proceedings of the
+63rd Annual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), pages 19238–19261,
+2025. 2
+[29] Xueguang Ma, Sheng-Chieh Lin, Minghan Li, Wenhu Chen,
+and Jimmy Lin. Unifying multimodal retrieval via document
+screenshot embedding. In Proceedings of the 2024 Confer-
+ence on Empirical Methods in Natural Language Processing,
+pages 6492–6505, 2024. 1, 2
+[30] Yubo Ma, Jinsong Li, Yuhang Zang, Xiaobao Wu, Xiaoyi
+Dong, Pan Zhang, Yuhang Cao, Haodong Duan, Jiaqi Wang,
+Yixin Cao, et al. Towards storage-efficient visual document
+retrieval: An empirical study on reducing patch-level em-
+beddings. In Findings of the Association for Computational
+Linguistics: ACL 2025, pages 19568–19580, 2025. 3
+[31] Quentin Mac´e, Ant´onio Loison, and Manuel Faysse. Vidore
+benchmark v2: Raising the bar for visual retrieval. arXiv
+preprint arXiv:2505.17166, 2025. 2
+[32] Rui Meng, Ziyan Jiang, Ye Liu, Mingyi Su, Xinyi Yang,
+Yuepeng Fu, Can Qin, Raghuveer Thirukovalluru, Xuan
+Zhang, Zeyuan Chen, Ran Xu, Caiming Xiong, Yingbo Zhou,
+Wenhu Chen, and Semih Yavuz. VLM2vec-v2: Advancing
+multimodal embedding for videos, images, and visual docu-
+ments. Transactions on Machine Learning Research, 2026.
+1, 5, 19, 20
+[33] Hanxiang Qin, Alexander Martin, Rohan Jha, Chunsheng
+Zuo, Reno Kriz, and Benjamin Van Durme. Multi-vector in-
+dex compression in any modality. In Proceedings of the 49th
+International ACM SIGIR Conference on Research and De-
+velopment in Information Retrieval, pages 1519–1530, 2026.
+3, 6, 16
+[34] Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya
+Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry,
+Amanda Askell, Pamela Mishkin, Jack Clark, et al. Learning
+transferable visual models from natural language supervi-
+sion. In International conference on machine learning, pages
+8748–8763. PmLR, 2021. 1, 2, 5
+[35] Keshav Santhanam, Omar Khattab, Jon Saad-Falcon, Christo-
+pher Potts, and Matei Zaharia. Colbertv2: Effective and
+efficient retrieval via lightweight late interaction. In Proceed-
+ings of the 2022 Conference of the North American Chapter
+of the Association for Computational Linguistics: Human
+Language Technologies, pages 3715–3734, 2022. 2
+[36] Michael Tschannen, Basil Mustafa, and Neil Houlsby. Clippo:
+Image-and-language understanding from pixels only.
+In
+2023 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 11006–11017. IEEE, 2023.
+2
+[37] Peng Wang, Shuai Bai, Sinan Tan, Shijie Wang, Zhihao Fan,
+Jinze Bai, Keqin Chen, Xuejing Liu, Jialin Wang, Wenbin
+Ge, et al. Qwen2-vl: Enhancing vision-language model’s
+perception of the world at any resolution. arXiv preprint
+arXiv:2409.12191, 2024. 2
+[38] Yifan Wang, Shiyu Li, Peiming Li, Xiaochen Yang, Zheng
+Wei, and Yang Tang. Render-of-thought: Rendering textual
+chain-of-thought as images for visual latent reasoning. In
+Proceedings of the 64th Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers), pages
+45236–45253, 2026. 1
+[39] Cong Wei, Yang Chen, Haonan Chen, Hexiang Hu, Ge Zhang,
+Jie Fu, Alan Ritter, and Wenhu Chen. Uniir: Training and
+benchmarking universal multimodal information retrievers.
+In European Conference on Computer Vision, pages 387–404.
+Springer, 2024. 5, 20
+
+
+[40] Haoran Wei, Yaofeng Sun, and Yukun Li. Deepseek-ocr: Con-
+texts optical compression. arXiv preprint arXiv:2510.18234,
+2025. 1
+[41] Di Wu, Yixin Wan, and Kai-Wei Chang. Visret: Visualization
+improves knowledge-intensive text-to-image retrieval.
+In
+Proceedings of the 64th Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers), pages
+25982–26001, 2026. 2
+[42] Pangjing Wu, Xu Yuan, Wenqi Fan, and Qing Li. Lineage:
+A benchmark for empirical lineage retrieval in ai scientific
+literature. arXiv preprint arXiv:2611.25845, 2026. 2
+[43] Zilin Xiao, Qi Ma, Mengting Gu, Chun-cheng Chen, Xin-
+tao Chen, Vicente Ordonez, and Vijai Mohan. Metaembed:
+Scaling multimodal retrieval at test-time with flexible late
+interaction. In International Conference on Learning Rep-
+resentations, pages 23619–23638, 2026. 3, 4, 5, 6, 8, 16,
+18
+[44] Yibo Yan, Mingdong Ou, Yi Cao, Xin Zou, Jiahao Huo, Shu-
+liang Liu, James Kwok, and Xuming Hu. Sculpting the vector
+space: Towards efficient multi-vector visual document re-
+trieval via prune-then-merge framework. In Findings of the
+Association for Computational Linguistics: ACL 2026, pages
+24883–24925, 2026. 3
+[45] Shi Yu, Chaoyue Tang, Bokai Xu, Junbo Cui, Junhao Ran,
+Yukun Yan, Zhenghao Liu, Shuo Wang, Xu Han, Zhiyuan
+Liu, and Maosong Sun. VisRAG: Vision-based retrieval-
+augmented generation on multi-modality documents. In The
+Thirteenth International Conference on Learning Representa-
+tions, 2025. 1, 6
+[46] Chaohao Yuan, Ruifeng Yuan, Zhuoxu Huang, Yu Rong,
+Hong Cheng, Hou Pong Chan, and Chenghao Xiao. On
+the design fundamentals of pixel text representation learning.
+arXiv preprint arXiv:2609.01147, 2026. 2
+[47] Xu Yuan, Li Zhou, Zenghui Sun, Zikun Zhou, and Jingsong
+Lan. Instruction-guided multi-granularity segmentation and
+captioning with large multimodal model. In Proceedings of
+the AAAI Conference on Artificial Intelligence, 2025. 2
+[48] Xu Yuan, Hua Liu, Wenqi Fan, and Qing Li. Magic: Marginal-
+guided compression with optimal transport for efficient visual
+document retrieval, 2026. 3, 6, 16
+[49] Xu Yuan, Liangbo Ning, Yujuan Ding, Qing Li, and Wenqi
+Fan. When visually rich documents meet multi-vector re-
+trieval for region-level retrieval-augmented generation. arXiv
+preprint arXiv:2611.27542, 2026. 1
+[50] Xu Yuan, Liangbo Ning, Qingqing Ye, Wenqi Fan, and Qing
+Li. mkg-rag: Leveraging multimodal knowledge graphs in
+retrieval-augmented generation for knowledge-intensive vqa.
+In Proceedings of the 49th International ACM SIGIR Confer-
+ence on Research and Development in Information Retrieval,
+pages 2274–2285, 2026.
+[51] Xu Yuan, Yi Wang, Zhuohang Jiang, Haohao Qu, Yujuan
+Ding, Shanru Lin, Guoliang Xing, Hongxia Yang, Jiannong
+Cao, Qing Li, et al. Ai smart glasses for wearable intelligence:
+From egocentric sensing to agentic personalization. arXiv
+preprint arXiv:2609.19793, 2026. 1
+[52] Xiaohua Zhai, Basil Mustafa, Alexander Kolesnikov, and
+Lucas Beyer. Sigmoid loss for language image pre-training.
+In 2023 IEEE/CVF International Conference on Computer
+Vision (ICCV), pages 11941–11952. IEEE, 2023. 5, 6
+[53] Biao Zhang and Rico Sennrich. Root mean square layer
+normalization. Advances in neural information processing
+systems, 32, 2019. 4
+[54] Kai Zhang, Yi Luan, Hexiang Hu, Kenton Lee, Siyuan Qiao,
+Wenhu Chen, Yu Su, and Ming-Wei Chang. Magiclens: Self-
+supervised image retrieval with open-ended instructions. In
+Forty-first International Conference on Machine Learning,
+2024. 5
+[55] Xin Zhang, Yanzhao Zhang, Wen Xie, Mingxin Li, Ziqi Dai,
+Dingkun Long, Pengjun Xie, Meishan Zhang, Wenjie Li, and
+Min Zhang. Gme: Improving universal multimodal retrieval
+by multimodal llms. arXiv preprint arXiv:2412.16855, 2024.
+1, 2, 5, 6, 16, 20
+[56] Zheng Zhang, Xu Yuan, Lei Zhu, Jingkuan Song, and Liqiang
+Nie. Badcm: Invisible backdoor attack against cross-modal
+learning. IEEE Transactions on Image Processing, 33:2558–
+2571, 2024. 1
+[57] Junjie Zhou, Zheng Liu, Shitao Xiao, Bo Zhao, and Yongping
+Xiong. Vista: Visualized text embedding for universal multi-
+modal retrieval. In Proceedings of the 62nd Annual Meeting
+of the Association for Computational Linguistics (Volume 1:
+Long Papers), pages 3185–3200, 2024. 2
+[58] Junjie Zhou, Yongping Xiong, Zheng Liu, Ze Liu, Shitao
+Xiao, Yueze Wang, Bo Zhao, Chen Jason Zhang, and Defu
+Lian. Megapairs: Massive data synthesis for universal multi-
+modal retrieval. In Proceedings of the 63rd Annual Meeting
+of the Association for Computational Linguistics (Volume 1:
+Long Papers), pages 19076–19095, 2025. 5
+
+
+We have included supplementary material to facilitate a
+more comprehensive understanding and in-depth analysis of
+the primary paper. The supplementary material is organized
+as follows:
+• Section A: Rendering Implementation Details
+• Section B: Additional Experimental Details
+• Section C: Additional Experimental Results
+• Section D: Further Analysis
+A. Rendering Implementation Details
+This section provides the implementation and selection de-
+tails of Visual Substrate Rendering. Section A.1 describes
+how heterogeneous inputs, including text, image, and com-
+posed elements, are rendered into visual form and routed
+among the supported layout templates. Section A.2 defines
+the rendering-policy space and presents the retrieval-guided
+policy search used to select a canonical rendering policy.
+Finally, Section A.3 analyzes the search outcomes and speci-
+fies the selected canonical rendering policy.
+A.1. Element Rendering and Adaptive Layout
+Routing
+Visual Substrate Rendering maps each retrieval unit x to a
+visual substrate ψ(x) under a rendering policy ψ. A render-
+ing policy is a parameterized specification of the complete
+rendering process: it determines how the text and image
+elements of x are visually instantiated and how the rendered
+elements are spatially composed into a common substrate.
+This process is implemented by two components. The El-
+ement Renderer converts individual elements into visual
+cards, while the Adaptive Layout Router selects among the
+supported layouts according to the input composition and
+rendered geometry.
+Element Renderer.
+For a retrieval unit x, the Element Ren-
+derer retains its non-empty text and image elements in their
+original order and renders each element as a typed visual
+card. Each card contains a header that identifies its retrieval
+role (query or candidate) and element type (text or image),
+together with a content region, background, and border. The
+parameters in ψ determine the typography, color theme, and
+internal padding. Text is wrapped within the available con-
+tent width, whereas an image is fitted proportionally to its
+assigned region. Given the assigned card width, the header,
+rendered content, and internal padding determine the final
+card height.
+Adaptive Layout Router.
+Given the rendered element
+cards, the Adaptive Layout Router constructs the layout
+plans applicable to the input composition, as summarized in
+Table 6. Every composition admits an order-preserving verti-
+cal plan, denoted by πstack. A single-text input additionally
+Table 6. Candidate layout templates. The schematics show the
+relative placement of element content. Exact dimensions are deter-
+mined by the rendering policy and the input content.
+Template
+Applicability and routing
+Single stack
+Image
+Text
+Applicability: Any supported
+composition.
+Selection: Baseline for every input.
+Retained when no applicable
+alternative satisfies its routing criteria.
+Two-column text
+Text | Text
+Applicability: A single text element.
+Selection: Selected when both
+columns are feasible and the stacked
+layout is sufficiently tall.
+Side-by-side
+Image
+Text
+Applicability: One text and one image
+element.
+Selection: Selected when both lanes
+are feasible, their card heights are
+balanced, and the plan reduces the
+visual-token count.
+admits a two-column plan πtext, while an input containing
+one text element and one image element admits a side-by-
+side plan πmix. Each composition-specific plan is considered
+feasible only when every column or lane retains sufficient
+content width after padding.
+For a single-text input, πtext wraps the text at the equal-
+column width and divides the resulting lines into two con-
+tiguous columns. Let Wstack and Hstack denote the dimen-
+sions of πstack. The router selects πtext when it is feasi-
+ble and Hstack/Wstack ≥ηtext, where ηtext specifies the
+height-to-width ratio at which the two-column layout is ac-
+tivated. For an input containing one text element and one
+image element, πmix places the two cards in equal-width
+lanes while preserving their input order. Let hT and hI
+denote the resulting card heights. The router selects πmix
+when it is feasible, max(hT, hI)/ min(hT, hI) ≤ηmix, and
+ℓ(πmix) < ℓ(πstack). Here, ηmix limits the imbalance be-
+tween the two card heights, and ℓ(π) denotes the visual-
+token count produced by rasterizing plan π. Inputs without
+an applicable composition-specific plan, or whose plan fails
+its routing criteria, use πstack. Figures 5 and 6 show repre-
+sentative renderings produced under the selected canonical
+rendering policy ψ∗, specified in Section A.3.
+Algorithm 1 formalizes these routing rules and rasterizes
+the selected plan into the visual substrate ψ(x).
+A.2. Retrieval-Guided Policy Search
+Retrieval-guided policy search selects ψ∗under a visual-
+token budget. We construct a discrete policy space Ψ by
+varying the rendering and routing parameters while preserv-
+
+
+(a) Example of classification
+(b) Example of visual grounding
+(c) Example of retrieval
+Figure 5. Single-stack rendering examples produced under the selected canonical rendering policy ψ∗across multimodal embedding tasks:
+(a) classification, (b) visual grounding, and (c) retrieval.
+(a) Examples of two-column text layout
+(b) Examples of side-by-side layout
+Figure 6. Composition-specific layout examples produced under the selected canonical rendering policy ψ∗: (a) two-column text and (b)
+side-by-side text–image.
+ing the substrate-construction procedure in Section A.1. Af-
+ter filtering geometrically invalid configurations, each re-
+maining policy is evaluated on a common policy-search set
+V with a frozen proxy retriever. The search returns the
+highest-scoring policy whose mean visual-token count does
+not exceed ¯ℓ= 480, breaking score ties by lower visual-
+token cost.
+Candidate policies and feasibility.
+We instantiate each
+candidate policy by assigning one value to every parameter
+in Table 7. In particular, the routing thresholds allow dif-
+ferent policies to select different layouts for the same input.
+Let p, wmin, and wmax denote the card padding, minimum
+substrate width, and maximum substrate width of a policy,
+respectively. We retain the policy-level feasible subset
+Ψfeas = {ψ ∈Ψ : 2p < wmin ≤wmax} .
+(9)
+This screening is applied whenever a policy is initialized
+or generated, while the feasibility of a composition-specific
+layout remains input dependent as defined in Section A.1.
+Policy-search data and proxy scorer.
+We construct V
+from the training subsets of MoCa-CL-Pairs1. Using random
+seed 42, we sample 100 query–positive pairs from each
+subset. The sampled queries form the query set, and their
+distinct positive candidates form the retrieval pool for that
+subset. The resulting policy-search data come only from
+training subsets and do not include final evaluation examples.
+Candidate policies are evaluated with a frozen MoCa-3B
+encoder. Queries and candidates are encoded from their
+rendered substrates using the role-specific instructions “Rep-
+resent this rendered query for retrieving a relevant docu-
+ment.” and “Represent this rendered document for retrieval.”
+The scorer applies last-token pooling and ℓ2 normalization
+and computes cosine similarities. We compute Precision@1
+1https : / / huggingface . co / datasets / moca - embed /
+MoCa-CL-Pairs
+
+
+Algorithm 1 Visual Substrate Rendering
+Require: Retrieval unit x, rendering policy ψ
+Ensure: Common visual substrate ψ(x)
+1: Extract the non-empty text and image elements of x in input order as U(x)
+2: Use the Element Renderer to render each element in U(x) as a typed visual card under ψ
+3: Use the Adaptive Layout Router to stack the cards in input order, yielding πstack with dimensions (Wstack, Hstack); set
+π ←πstack
+4: if U(x) consists of a single text element then
+5:
+Wrap the text at the equal-column width and divide the resulting lines into two contiguous columns, yielding πtext
+6:
+if πtext is feasible and Hstack/Wstack ≥ηtext then
+7:
+π ←πtext
+8:
+end if
+9: else if U(x) consists of one text element and one image element then
+10:
+Place the two cards in equal-width lanes in input order, yielding πmix with card heights hT, hI
+11:
+if πmix is feasible, max(hT, hI)/ min(hT, hI) ≤ηmix, and ℓ(πmix) < ℓ(πstack) then
+12:
+π ←πmix
+13:
+end if
+14: end if
+15: return the visual substrate ψ(x) assembled with the canvas extent and card placement determined by π
+Table 7. Rendering-policy search space and the selected canonical rendering policy.
+Parameter
+Candidate values
+Selected
+Minimum width (px)
+224, 336, 400, 448
+448
+Maximum width (px)
+672, 784, 896, 1008, 1120
+896
+Body font size (px)
+16, 18, 20, 22, 24
+22
+Header font size (px)
+10, 12, 14, 16
+12
+Line leading (px)
+2, 4, 6
+4
+Card padding (px)
+2, 4, 6, 8, 10
+4
+Card gap (px)
+6, 8, 10, 14
+6
+Font family
+Sans serif, serif, monospace
+serif
+Color theme
+Light, high contrast, dark
+high contrast
+Single-text aspect-ratio threshold ηtext
+0.02, 0.05, 0.1, 0.15, 0.18
+0.15
+Mixed-card height-ratio threshold ηmix
+1.5, 2.0, 3.0, 4.0, 6.0
+2.0
+within each subset and macro-average it across subsets to
+obtain M(ψ; V). The same sampled queries and distinct
+candidates are used to measure Ex∼V[ℓ(ψ(x))], and poli-
+cies exceeding ¯ℓ= 480 are excluded from retrieval-guided
+search.
+Evolutionary search.
+We solve the constrained policy-
+selection problem with the elitist procedure in Algorithm 2.
+We use a visual-token budget ¯ℓ= 480, population size
+npop = 24, elite count nelite = 6, and crossover rate
+ρ = 0.5. At each round, the highest-scoring budget-feasible
+policies seed the next population. Crossover independently
+inherits each parameter from one of two elite policies. Muta-
+tion changes a numerical parameter to an adjacent candidate
+value or changes a categorical parameter to a different value
+in its candidate set. Remaining population slots are filled
+with distinct unevaluated policies from Ψfeas. After T = 8
+rounds, the search returns the budget-feasible policy with the
+largest M(ψ; V), breaking ties by lower mean visual-token
+cost. All stochastic operations use random seed s = 42.
+A.3. Canonical Rendering Policy
+Figure 7(a) shows the performance and visual-token cost of
+the evaluated candidate policies on V. Their macro-averaged
+Precision@1 ranges from approximately 0.485 to 0.547,
+while their mean visual-token counts range from approx-
+imately 230 to 460. As the search proceeds, the candidates
+progressively concentrate in the high-performance region.
+Among the budget-feasible evaluated candidates, the canoni-
+cal rendering policy ψ∗attains the highest macro-averaged
+Precision@1, with ties resolved by lower visual-token cost.
+Defined by the values in Table 7, ψ∗uses 338 mean visual
+
+
+Algorithm 2 Retrieval-Guided Policy Search
+Require: Policy space Ψ, policy-search set V, frozen proxy retriever; settings ¯ℓ, npop, T, nelite, ρ, s
+Ensure: Canonical rendering policy ψ∗
+1: Construct Ψfeas = {ψ ∈Ψ : 2p < wmin ≤wmax}
+2: Initialize all stochastic operations with seed s
+3: Draw npop distinct policies from Ψfeas to form P; set H ←∅
+4: for g = 1, . . . , T do
+5:
+for all ψ ∈P \ H do
+6:
+Render V with ψ and compute Ex∼V[ℓ(ψ(x))]
+7:
+if Ex∼V[ℓ(ψ(x))] ≤¯ℓthen
+8:
+Evaluate ψ with the frozen proxy retriever and set M(ψ; V) to its macro-averaged Precision@1
+9:
+else
+10:
+M(ψ; V) ←−∞
+11:
+end if
+12:
+Add ψ to the evaluated set H
+13:
+end for
+14:
+if g < T then
+15:
+Let E be the nelite budget-feasible policies in P ranked by M(·; V)
+16:
+Initialize the next population P′ ←E
+17:
+while |P′| < npop and an unseen offspring is available do
+18:
+if two policies are available and a probability-ρ crossover is selected then
+19:
+Choose two policies from E and independently copy each parameter from either policy to form ψnew
+20:
+else
+21:
+Mutate one parameter of a policy from E to form ψnew
+22:
+end if
+23:
+if ψnew ∈Ψfeas and has not been evaluated or added then
+24:
+Add ψnew to P′
+25:
+end if
+26:
+end while
+27:
+Fill any remaining slots in P′ with distinct unevaluated policies from Ψfeas
+28:
+P ←P′
+29:
+end if
+30: end for
+31: return the budget-feasible policy in H with the largest M(ψ; V), breaking ties by lower Ex∼V[ℓ(ψ(x))]
+tokens and achieves a macro-averaged Precision@1 of 0.547.
+This selection shows that strong retrieval performance does
+not require the largest rendering budget.
+Figure 7(b) traces performance across search generations.
+Over the first five generations, the median macro-averaged
+Precision@1 rises from approximately 0.509 to 0.537, while
+the best-so-far score increases from approximately 0.532 to
+0.546. Subsequent improvements are small, indicating that
+the search has largely converged.
+Figure 7(c) presents a one-factor sensitivity analysis
+around ψ∗. We vary one rendering parameter across its
+search range while holding all remaining parameters at their
+selected values, and measure the resulting range of macro-
+averaged Precision@1. The figure reports the eight most
+influential factors, while those with smaller observed ranges
+are omitted for clarity. Maximum width has the largest ef-
+fect, with a score range of approximately 0.031, followed by
+body font size, color theme, and card padding. Minimum
+width, line leading, and font family have intermediate ef-
+fects, while card gap has the smallest effect among the eight
+factors shown. These ranges measure sensitivity within the
+search space and do not imply that increasing a parameter
+monotonically improves performance.
+B. Additional Experimental Details
+B.1. Training and Model Configuration
+Training data.
+We train RenderEmbed on MoCa-CL-
+Pairs [3], which combines MMEB-train [18] and ViDoRe-
+train [9] in a single training corpus. All retrieval units are
+rendered before encoding, following the input construction
+described in Section 3 of the main paper.
+
+
+250
+300
+350
+400
+450
+Mean visual tokens
+0.49
+0.50
+0.51
+0.52
+0.53
+0.54
+0.55
+Precision@1
+Selected policy
+1
+2
+3
+4
+5
+6
+7
+8
+Iteration
+(a) Overall distribution
+1
+2
+3
+4
+5
+6
+7
+8
+Iteration
+0.49
+0.50
+0.51
+0.52
+0.53
+0.54
+0.55
+Precision@1
+Median
+Best so far
+(b) Generation evolution
+0.00
+0.01
+0.02
+0.03
+0.04
+Effect span ( Precision@1)
+Gap
+Font family
+Line leading
+Min width
+Padding
+Theme
+Font size
+Max width
+6 
+ 14
+monospace, sans-serif, serif
+2 
+ 6
+224 
+ 448
+2 
+ 10
+dark, high_contrast, light
+16 
+ 24
+672 
+ 1120
+(c) One-factor sensitivity
+Figure 7. Rendering-policy search results on V. (a) Candidate policies by macro-averaged Precision@1 and mean visual-token count,
+with color indicating the search iteration and the star marking the selected policy. (b) Evolution of the score distribution, median, and
+best-so-far policy across search iterations. (c) Sensitivity of the eight most influential factors around the selected policy, measured by the
+macro-averaged Precision@1 range obtained when varying each factor while holding the others fixed.
+Table 8. Model and training configuration for RenderEmbed.
+Configuration
+Value
+Anchors per query/candidate bank M
+16
+Fusion layers Ifuse
+{18, 24, 30, 36}
+Embedding dimension H
+2048
+LoRA rank
+32
+LoRA scaling alpha
+32
+Adam β1
+0.9
+Adam β2
+0.999
+Learning rate
+1 × 10−4
+Warmup steps
+100
+Global batch size
+128
+Training epochs
+1
+Temperature τ
+0.02
+Rendering-consistency weight λrc
+0.1
+Random seed
+42
+Model and optimization.
+RenderEmbed uses Qwen2.5-
+VL-3B as its backbone. We train the role-specific query and
+candidate anchor banks, the cross-layer fusion module, and
+LoRA adapters inserted into every LLM layer, while keeping
+all remaining parameters frozen. LoRA uses rank 32 and
+scaling factor α = 32. Both anchor banks use M = 16
+anchors, and the fusion module combines anchor states from
+layers Ifuse = {18, 24, 30, 36} into H = 2048-dimensional
+retrieval vectors. We optimize the model with Adam us-
+ing β1 = 0.9, β2 = 0.999, a learning rate of 1 × 10−4,
+and 100 warmup steps. Training runs for one epoch with a
+global batch size of 128, temperature τ = 0.02, rendering-
+consistency weight λrc = 0.1, and random seed 42. Table 8
+summarizes these settings.
+Table 9. Public sources for the baseline results reproduced in our
+experiments.
+Model
+Public source
+GME [55]
+https : / / huggingface . co / Alibaba -
+NLP/gme-Qwen2-VL-7B-Instruct
+UniME-V2-
+2B [10]
+https
+:
+/
+/
+huggingface
+.
+co
+/
+TianchengGu/UniME-V2-Qwen2VL-2B
+UniME-V2-
+7B [10]
+https
+:
+/
+/
+huggingface
+.
+co
+/
+TianchengGu/UniME-V2-Qwen2VL-7B
+ColQwen2.5 [9]
+https : / / huggingface . co / vidore /
+colqwen2.5-v0.2
+Jina-v4 [11]
+https : / / huggingface . co / jinaai /
+jina-embeddings-v4
+AGC [33]
+https://huggingface.co/hltcoe/AGC_
+qwen2.5-vl_colpali
+Baselines.
+Table 9 lists the public checkpoints or imple-
+mentations used for the baselines that we reproduce. All
+remaining baseline results reported in Tables 1 and 2 of the
+main paper are taken from VLM2Vec [18], MetaEmbed [43],
+and MAGIC [48].
+B.2. Intervention Construction
+Rendering-controlled semantic negatives.
+For composed
+image–text candidates whose relevance depends on both
+components, we retain one component of the positive and re-
+place the other to construct partially correct but mismatched
+pairs. These negatives encourage the model to distinguish
+a fully relevant composition from a match to an individual
+component.
+For each training triple (qi, d+
+i , d−
+i ), we scan the ele-
+ments of d+
+i in their input order and select the first element
+whose same-type counterpart in d−
+i has different content.
+Since each candidate contains at most one text element and
+one image element, element type uniquely determines the
+
+
+Table 10. Encoding and training costs. Input tokens are averaged; encoding latency and training throughput report mean ± standard deviation
+over five runs. Throughput counts each original query–candidate pair once, including when an alternative view is added.
+Method
+Input tokens ↓
+Encoding latency (ms) ↓
+Training throughput (pairs/s) ↑
+Query
+Candidate
+Query
+Candidate
+NativeEmbed
+385.5
+167.6
+136.97 ± 1.77
+96.25 ± 0.40
+2.381 ± 0.003
+RenderEmbed (w/o alternative view)
+454.2
+281.7
+166.31 ± 0.41
+134.90 ± 0.61
+1.981 ± 0.005
+RenderEmbed
+454.2
+281.7
+166.31 ± 0.41
+134.90 ± 0.61
+1.547 ± 0.002
+corresponding replacement. We construct the rendering-
+controlled negative ˆd−
+i by replacing only the selected content
+while preserving all untouched elements and the canvas, card
+geometry, column structure, and typography determined by
+the canonical rendering policy ψ∗. Replacement text is lim-
+ited to the length of the original text and clipped within its
+content region. Replacement images are fitted proportionally
+within the same region without cropping or upscaling. If no
+same-type element with different content is available, we
+use the original negative d−
+i rendered with ψ∗.
+Manual validation of semantic negatives.
+We sample 20
+examples from each of the 26 training subsets and assess
+the validity of the resulting 520 constructed negatives. Two
+annotators judge whether each candidate is a valid negative
+for its query, reporting validity rates of 99% and 98.8%,
+respectively. We inspect the six examples flagged by either
+annotator. Three from tevatron colpali have identical
+positive and negative images stored under different filenames.
+Three from MSCOCO i2t contain negative captions that
+closely match the positive descriptions and are judged false
+negatives. All six observed false negatives originate from
+the source annotations.
+Alternative rendering policies.
+We construct the alter-
+native rendering-policy pool by randomly sampling ten dis-
+tinct non-canonical policies from the budget-feasible policies
+whose retrieval performance on the policy-search queries
+exceeds the mean performance of all policies evaluated dur-
+ing the search. The selected policies vary in visual style,
+layout geometry, and routing rules. At each training step,
+we sample one policy ψ′ for each local batch and apply it to
+every positive candidate d+
+j in that batch, producing ψ′(d+
+j ).
+The sampled policy preserves the content and order of all
+elements, while each query continues to use the canonical
+rendering ψ∗(qi).
+B.3. Efficiency Analysis
+Retrieval Efficiency.
+To isolate retrieval-stage efficiency,
+we construct a shared BF16 workload with 1,000 queries
+and 100,000 candidates. For each model, Mq and Md de-
+note the average numbers of query and candidate vectors,
+respectively, H denotes the embedding dimension, and C
+denotes the candidate collection. Since each BF16 value oc-
+cupies two bytes, the candidate-side index size is 2|C|MdH
+bytes. Counting a multiply-add as two FLOPs, scoring one
+query against the complete collection requires 2|C|MqMdH
+FLOPs. In Table 5 of the main paper, average vector counts
+are rounded for display, while FLOPs use the unrounded
+averages. For late-interaction scoring latency, we measure
+execution on an NVIDIA H20 using query and candidate
+batch sizes of 1,024. We report latency per query, averaged
+over the 1,000-query workload and ten timed runs after three
+warm-up runs. The timing includes pairwise dot products
+and MaxSim reduction while excluding encoding overhead.
+Encoding and Training Overhead.
+We compare with
+NativeEmbed to quantify the overhead of visual rendering
+and its training objectives under the same backbone and
+anchor/fusion architecture. We additionally disable the al-
+ternative rendering view to measure the cost of rendering-
+consistency training. Table 10 reports measurements on a
+single NVIDIA H20 with BF16, using 64 query–candidate
+pairs from each of 26 subsets (1,664 pairs in total). Encoding
+uses batch size 1 and measures latency from raw input to
+embedding, including preprocessing and rendering. Token
+counts include padding and anchors. Training uses batch
+size 4, with 10 warm-up steps followed by 20 timed steps per
+run. Alternative rendering views are used only during train-
+ing, so the two RenderEmbed settings share the encoding
+measurements.
+Visual rendering increases average input token counts by
+17.8% for queries and 68.1% for candidates. Query encod-
+ing takes an additional 29.34 ms (21.4%), while candidate
+encoding increases by 38.65 ms (40.2%). Rendering itself
+accounts for 25.33 ms per query and 13.73 ms per candidate,
+already included in the encoding latency. The query over-
+head affects online retrieval, whereas candidate encoding is
+performed offline during index construction or updates.
+Training throughput decreases from 2.381 pairs/s for Na-
+tiveEmbed to 1.981 pairs/s for RenderEmbed without al-
+ternative views, and to 1.547 pairs/s with the full training
+objective. For a fixed number of training pairs, these rates im-
+ply approximately 20.2% and 53.9% more training time than
+NativeEmbed, respectively. The additional view increases
+training cost without changing the inference procedure.
+
+
+(1,1)
+(1,2)
+(2,4)
+(4,8)
+(8,16) (16,16)
+Anchor token budget
+66
+67
+68
+69
+70
+71
+Precision@1 (%)
+65.7
+65.9
+68.3
+69.8
+70.7
+70.8
+67.5
++3.3
+RenderEmbed
+MoCa-3B
+(a) Candidate-heavy: Mq ≤Md
+(1,1)
+(2,1)
+(4,2)
+(8,4)
+(16,8) (16,16)
+Anchor token budget
+66
+67
+68
+69
+70
+71
+Precision@1 (%)
+65.7
+66.5
+68.0
+69.1
+69.9
+70.8
+67.5
++3.3
+RenderEmbed
+MoCa-3B
+(b) Query-heavy: Mq ≥Md
+(1,1)
+(2,4)
+(4,8)
+(8,16)
+Query / Candidate vectors
+65
+66
+67
+68
+69
+70
+71
+Precision@1 (%)
+65.7
+68.3
+69.8
+70.7
+65.4
+65.8
+66.7
+67.5
+67.5
+RenderEmbed
+MetaEmbed
+MoCa-3B
+(c) Test-time budget comparison
+Figure 8. Test-time vector budgets on MMEB. Each pair (Mq, Md) denotes the numbers of retained query and candidate vectors. (a)
+Candidate-heavy allocations, Mq ≤Md. (b) Query-heavy allocations, Mq ≥Md. Corresponding settings in (a) and (b) keep MqMd fixed,
+matching scoring FLOPs. (c) RenderEmbed and MetaEmbed-3B at identical query and candidate vector budgets. MoCa-3B provides an
+accuracy reference in all panels.
+Table 11. Rendering consistency versus ordinary augmentation
+on MMEB. Overall is canonical Precision@1 (%). ∆P@1 is the
+change relative to each model’s canonical score, reported as mean
+± standard deviation across ten rendering policies.
+Method
+Overall
+∆P@1 (pp)
+RenderEmbed
+68.6
+−0.12 ± 0.09
+w/o Rendering Intervention
+68.4
+−0.38 ± 0.32
+w Rendering Augmentation
+67.9
+−0.12 ± 0.11
+C. Additional Experimental Results
+C.1. Comparison with Rendering Augmentation
+We compare rendering consistency with ordinary render-
+ing augmentation using the same 25% training subset and
+experimental setup as Table 3 of the main paper. The aug-
+mentation baseline retains the model architecture and ren-
+dering policies, replacing margin consistency with direct
+contrastive supervision on alternative candidate views. Pair-
+ing canonical queries with alternatively rendered candidates
+gives esij = s
+ ψ∗(qi), ψ′(d+
+j )
+
+, with losses
+Lalt-ret = −1
+B
+B
+X
+i=1
+log
+exp(esii/τ)
+PB
+j=1 exp(esij/τ)
+,
+Laug = Lret + 0.1 Lalt-ret.
+(10)
+The alternative-view loss uses only in-batch negatives, while
+the original-view Lret retains the rendering-controlled se-
+mantic negatives in Eq. (7) of the main paper. We evaluate
+canonical retrieval accuracy and its change under ten non-
+canonical rendering policies, following Section 4.4 of the
+main paper.
+Table 11 shows that both augmentation and margin con-
+sistency reduce mean degradation from 0.38 to 0.12 points
+relative to removing the rendering intervention. At the same
+mean degradation, margin consistency achieves 0.7 points
+higher canonical accuracy, retaining retrieval quality along-
+side rendering robustness.
+C.2. Asymmetric Test-Time Anchor Budgets
+We extend the symmetric-budget analysis to candidate-heavy
+allocations in Figure 8(a) and query-heavy allocations in
+Figure 8(b). At the smallest asymmetric budget, expand-
+ing the query representation is more beneficial. Once the
+query side retains several anchors, allocating additional an-
+chors to candidates consistently produces stronger retrieval
+at matched computational cost. In particular, preserving the
+full candidate budget while reducing the query budget nearly
+maintains full-budget performance, whereas the converse
+allocation incurs a larger degradation. This pattern suggests
+that candidate coverage becomes the primary bottleneck af-
+ter the query is represented by a sufficient number of anchors,
+since each query vector benefits from a richer set of candi-
+date evidence under MaxSim. The two allocation directions
+therefore expose a practical trade-off: candidate-heavy set-
+tings favor retrieval quality, whereas query-heavy settings
+reduce candidate-index storage.
+Figure 8(c) compares RenderEmbed with MetaEmbed-
+3B at matched vector budgets, using MetaEmbed results
+from Table 5 of Xiao et al. [43]. Both models use 2,048-
+dimensional embeddings, so matching their vector bud-
+gets also matches candidate embedding storage and scoring
+FLOPs. Under these equal costs, RenderEmbed achieves 0.3–
+3.2 points higher Overall Precision@1 across all four bud-
+gets. MoCa-3B provides an accuracy reference for budget
+selection. RenderEmbed exceeds its score of 67.5 at (2, 4),
+reaching 68.3, while MetaEmbed matches it at (8, 16). The
+same RenderEmbed model reaches 70.7 at (8, 16) without
+retraining, offering flexible test-time control over accuracy,
+
+
+Table 12. Visual rendering on the single-vector VLM2Vec archi-
+tecture. Precision@1 (%) is reported on MMEB using the same
+task groups as Table 1 of the main paper. CLS, VQA, RET, and
+GND denote classification, visual question answering, retrieval,
+and grounding.
+Input format
+Per Meta-Task Score
+Average Score
+CLS VQA
+RET GND
+IND
+OOD
+Overall
+Native inputs
+59.2
+61.6
+66.4
+81.0
+69.0
+59.3
+64.7
+Rendered inputs
+62.6
+65.3
+67.5
+83.8
+70.3
+63.6
+67.3
+index storage, and scoring cost through query and candidate
+budget selection.
+C.3. Visual Rendering with VLM2Vec Architecture
+To evaluate the effectiveness of visual rendering across archi-
+tectures, we choose VLM2Vec [18], an established single-
+vector multimodal retrieval architecture. We compare native
+and rendered multimodal inputs using Qwen2.5-VL-3B and
+the same 25% training subset as Table 3 of the main paper.
+The rendered-input model uses Visual Substrate Rendering
+with its associated learning strategy, Interventional Render-
+ing Learning, while retaining VLM2Vec’s single-vector en-
+coding.
+As illustrated in Table 12, visual rendering remains effec-
+tive in this architecture: it improves all four meta-tasks and
+raises Overall Precision@1 from 64.7 to 67.3. The gain is
+larger on OOD tasks than on IND tasks, at 4.3 versus 1.3
+points, extending the generalization benefit of unified visual
+inputs to single-vector architecture.
+C.4. Evaluation on MMEB-V2
+MMEB-V2 [32] extends MMEB with 18 video tasks and 24
+visual-document tasks. We evaluate RenderEmbed on all 42
+additional tasks using the same model weights as in Table 1
+of the main paper. For videos, Visual Substrate Rendering
+combines the keyframes sampled by the official evaluation
+code into a single image. Table 13 reports Hit@1 for video
+tasks and NDCG@5 for visual-document tasks, alongside
+the baseline results from Table 2 of Meng et al. [32].
+RenderEmbed leads every task group. Its average video
+score reaches 47.5, exceeding the strongest reported baseline
+by 8.9 points. Rendering keyframes into a single image
+allows the trained model to process video inputs through its
+existing visual encoding pathway, without additional video
+training. On visual documents, RenderEmbed achieves an
+average score of 81.5, a 6.3-point gain over the strongest
+baseline. The largest advantage occurs on the OOD group,
+where the score increases from the best baseline’s 44.4 to
+70.5.
+0
+1
+2
+3
+4
+5
+6
+7
+8
+9
+18 27 36
+LLM Layer
+0.04
+0.06
+0.08
+0.10
+0.12
+0.14
+Raw-token RBF-MMD²
+NativeEmbed
+RenderEmbed
+Figure 9. Layer-wise RBF-MMD2 between caption- and image-
+derived content-token distributions on 1,000 MSCOCO pairs.
+Lower values indicate closer distributions. Layer 0 is the LLM
+input.
+C.5. Detailed Results on MMEB
+We present the detailed results of RenderEmbed and some
+representative baseline models on the MMEB benchmark in
+Table 15, covering 36 tasks across four categories: classifi-
+cation, VQA, retrieval, and visual grounding.
+D. Further Analysis
+D.1. Modality Differences Across Layers
+Existing VLMs map text and images into a shared LLM
+input space through modality-specific input pathways. To
+assess whether unifying input formats before encoding is
+still necessary, we examine modality differences inside the
+shared LLM of NativeEmbed and RenderEmbed. Using
+their trained checkpoints, we separately encode the captions
+and images from the same 1,000 MSCOCO text-to-image
+evaluation pairs under the candidate role.
+After a full forward pass, we uniformly sample eight
+content-token positions per input, excluding instructions, an-
+chors, and other special tokens. We extract the raw vectors
+at these same positions across layers without normalization.
+At each layer, we compute squared maximum mean dis-
+crepancy with an RBF kernel (RBF-MMD2) between the
+resulting 8,000 caption-derived and 8,000 image-derived
+vectors, including diagonal terms. All comparisons share
+a fixed bandwidth, estimated from pooled features across
+models and layers. Layer 0 denotes the LLM input, and layer
+36 is the final block output.
+Interestingly, Figure 9 shows that MMD2 decreases to-
+ward the middle layers and rises again in deeper layers,
+resembling the pattern reported by Huang et al. [14] for un-
+normalized cross-modal distances. This increase may partly
+reflect larger token magnitudes in deeper layers.
+RenderEmbed exhibits lower MMD2 at all 13 measured
+positions, with reductions of 30.7% at the LLM input and
+17.9% at layer 36. From the input to layer 9, NativeEmbed’s
+
+
+Table 13. Results on the 42 tasks added in MMEB-V2. Baseline results and task groups follow Table 2 of Meng et al. [32]. CLS, QA, RET,
+and MRET denote classification, question answering, retrieval, and moment retrieval; VDR and VR denote ViDoRe and VisRAG. All scores
+are percentages.
+Model
+Size
+Video (Hit@1)
+Visual Document (NDCG@5)
+CLS
+QA
+RET
+MRET
+Overall
+VDRv1
+VDRv2
+VR
+OOD
+Overall
+# Datasets
+5
+5
+5
+3
+18
+10
+4
+6
+4
+24
+ColPali v1.3 [9]
+3B
+26.7
+37.8
+21.6
+25.5
+28.2
+83.6
+52.0
+81.1
+43.1
+71.0
+GME [55]
+2B
+34.9
+42.0
+25.6
+32.4
+33.9
+86.1
+54.0
+82.5
+43.1
+72.7
+GME [55]
+7B
+37.4
+50.4
+28.4
+38.2
+38.6
+89.4
+55.6
+85.0
+44.4
+75.2
+LamRA-Qwen2 [27]
+7B
+39.3
+42.6
+24.3
+34.6
+35.2
+22.0
+11.5
+37.4
+21.0
+23.9
+LamRA-Qwen2.5 [27]
+7B
+32.9
+42.6
+23.2
+37.6
+33.7
+56.3
+33.3
+58.2
+40.1
+50.2
+VLM2Vec-Qwen2VL [18]
+2B
+33.4
+30.5
+20.6
+33.0
+29.0
+49.8
+13.5
+51.8
+33.5
+41.6
+VLM2Vec-Qwen2VL [18]
+7B
+39.1
+30.0
+29.0
+40.6
+34.0
+56.9
+9.4
+59.1
+38.1
+46.4
+VLM2Vec-V2 [32]
+2B
+39.3
+34.3
+28.8
+38.5
+34.9
+75.5
+44.9
+79.4
+39.4
+65.4
+RenderEmbed (Ours)
+3B
+45.7
+54.6
+43.3
+45.6
+47.5
+90.2
+59.8
+88.6
+70.5
+81.5
+Table 14. Grounding Precision@1 (%) on the four MMEB subsets. Adaptive enlargement resizes small candidate images before rendering at
+inference, without retraining. Avg. is the mean across the four subsets.
+Method
+MSCOCO
+Visual7W-Pointing
+RefCOCO
+RefCOCO-Matching
+Avg.
+NativeEmbed
+74.5
+85.3
+86.8
+86.1
+83.2
+RenderEmbed
+67.9
+85.1
+92.5
+87.4
+83.2
+RenderEmbed + adaptive enlargement
+72.0
+87.9
+94.0
+87.4
+85.3
+MMD2 decreases more, narrowing the difference between
+the two models’ MMD2 values by 84.5%. RenderEmbed
+thus starts with closer modality-dependent token distribu-
+tions and maintains lower distribution discrepancy across
+layers, supporting our motivation for unifying inputs before
+the shared LLM.
+D.2. Input Unification in Text Retrieval
+To isolate the role of input unification, we conduct a text-only
+retrieval experiment in which the same underlying content
+is presented as native text or rendered images. We use the
+WebQA text-to-text subset of M-BEIR [39] and compare
+four input configurations: TT, II, TI, and IT. T denotes native
+text, and I denotes the same text rendered as an image, with
+the query format listed first. All four configurations use
+Qwen2.5-VL-3B backbone with the same training setup.
+Each model is trained with standard contrastive learning
+without intervention losses for one epoch on 16,097 queries,
+using a batch size of 128 and 10 warmup steps. Evaluation
+covers 2,455 queries and 544,457 text candidates.
+Figure 10(a) shows that both unified configurations out-
+perform both mixed configurations on both metrics. Av-
+eraging TT and II against TI and IT yields gains of 1.88
+percentage points in Recall@5 and 1.46 in Recall@10, with
+both confidence intervals above zero in Figure 10(b). TT
+exceeds II by 1.59 and 1.52 points, respectively. This may
+reflect the backbone’s language pretraining, which favors
+TT
+II
+TI
+IT
+Query / candidate input
+72
+75
+78
+81
+84
+87
+Recall (%)
+77.21
+84.50
+75.62
+82.98
+74.49
+82.17
+74.58
+82.39
+(a) Retrieval performance
+Unified
+Mixed
+Recall@5
+Recall@10
+0
+1
+2
+Unified − Mixed (pp)
+Recall@5
+Recall@10
++1.88
++1.46
+(b) Unified-input gain
+Figure 10. Input configurations on text-to-text retrieval. T denotes
+native text, and I denotes the same text rendered as an image, with
+the query format listed first. (a) Recall@5 and Recall@10 for
+unified (TT, II) and mixed (TI, IT) configurations. (b) Difference
+between their group means in percentage points. Error bars show
+95% paired query-bootstrap intervals from 10,000 resamples of the
+evaluation queries, keeping the four trained models fixed.
+processing native text. The preferred candidate format fol-
+lows the query format: TT exceeds TI for native-text queries,
+while II exceeds IT for rendered queries. These results sup-
+port input unification in both textual and visual forms, with
+native text performing best on this task.
+Although native text performs better on this text-only task,
+it cannot directly accommodate natural images, visual docu-
+ments, or text–image compositions. Instead, we extend input
+
+
+unification to multimodal retrieval through visual rendering.
+A visual canvas directly accommodates images and readable
+text, while converting images into textual descriptions can
+omit retrieval-relevant visual details. Together with the cross-
+configuration transfer results in Section 4.4 of the main paper,
+these findings support our interpretation that RenderEmbed’s
+gains arise from unifying heterogeneous inputs through a
+shared visual encoding pathway. This common pathway
+allows supervision from different tasks to optimize the same
+retrieval mapping.
+D.3. Resolution Effects on Grounding
+To investigate RenderEmbed’s weaker grounding perfor-
+mance in Table 1 of the main paper, we compare it with Na-
+tiveEmbed using the same backbone across the four MMEB
+grounding subsets.
+Table 14 shows an average of 83.2
+for both models, with RenderEmbed’s largest deficit on
+MSCOCO: 67.9 versus 74.5. Performance is similar on
+Visual7W-Pointing and higher on both RefCOCO subsets.
+MSCOCO grounding requires retrieving an object crop
+from a full scene image and a target-category instruction. For
+33.1% of queries, the positive crop contains fewer than 4,096
+pixels, and RenderEmbed achieves 32.6% Precision@1 on
+this group. The renderer places these crops alongside in-
+struction text without enlarging them. Text and whitespace
+can make the canvas satisfy the processor’s minimum pixel
+budget while the object remains small. NativeEmbed in-
+stead resizes each candidate image independently, allowing
+small crops to reach the minimum image resolution. This
+difference suggests that insufficient local object resolution
+contributes to the MSCOCO degradation.
+To test this explanation, we enlarge undersized candidate
+images before composing the canvas, following the native
+processor’s resizing rule and minimum image area of 50,176
+pixels. Applied at inference without retraining, this adjust-
+ment raises MSCOCO Precision@1 from 67.9 to 72.0 and
+the grounding average from 83.2 to 85.3. Preserving local ob-
+ject resolution during rendering thus alleviates the observed
+grounding degradation.
+
+
+Table 15. Detailed performance on 36 MMEB tasks [18]. We show the results of our RenderEmbed and baseline models. Rows in yellow
+indicate metrics of an OOD task.
+Task
+CLIP SigLIP BLIP2 VLM2Vec GME MMRet UniME-V2 MoCa-3B RenderEmbed
+Classification (10 tasks)
+ImageNet-1K
+55.8
+45.4
+10.3
+74.5
+66.0
+58.8
+75.7
+75.4
+81.1
+N24News
+34.7
+13.9
+36.0
+80.3
+52.0
+71.3
+43.3
+80.9
+79.6
+HatefulMemes
+51.1
+47.2
+49.6
+67.9
+51.8
+53.7
+61.9
+70.6
+64.5
+VOC2007
+50.7
+64.3
+52.1
+91.5
+79.0
+85.0
+46.1
+87.0
+85.7
+SUN397
+43.4
+39.6
+34.5
+75.8
+71.3
+70.0
+63.9
+74.8
+78.4
+Place365
+28.5
+20.0
+21.5
+44.0
+40.3
+43.0
+34.7
+38.8
+44.4
+ImageNet-A
+25.5
+42.6
+3.2
+43.6
+40.8
+36.1
+48.2
+39.7
+42.3
+ImageNet-R
+75.6
+75.0
+39.7
+79.8
+83.1
+71.6
+85.1
+75.4
+82.8
+ObjectNet
+43.4
+40.3
+20.6
+39.6
+71.2
+55.8
+54.3
+31.3
+60.5
+Country-211
+19.2
+14.2
+2.5
+14.7
+30.1
+14.7
+5.9
+24.0
+23.2
+All Classification
+42.8
+40.3
+27.0
+61.2
+58.6
+56.0
+51.9
+59.8
+64.3
+VQA (10 tasks)
+OK-VQA
+7.5
+2.4
+8.7
+69.0
+33.1
+73.3
+57.5
+40.0
+70.7
+A-OKVQA
+3.8
+1.5
+3.2
+54.4
+21.9
+56.7
+50.5
+54.6
+59.3
+DocVQA
+4.0
+4.2
+2.6
+52.0
+44.2
+78.5
+88.1
+93.0
+95.3
+InfographicsVQA
+4.6
+2.7
+2.0
+30.7
+22.4
+39.3
+56.5
+67.7
+73.4
+ChartQA
+1.4
+3.0
+0.5
+34.8
+18.0
+41.7
+47.3
+64.1
+68.7
+Visual7W
+4.0
+1.2
+1.3
+49.8
+23.6
+49.5
+55.2
+61.6
+58.5
+ScienceQA
+9.4
+7.9
+6.8
+42.1
+29.0
+45.2
+41.5
+45.4
+52.7
+VizWiz
+8.2
+2.3
+4.0
+43.0
+40.1
+51.7
+40.3
+52.3
+54.1
+GQA
+41.3
+57.5
+9.7
+61.2
+77.0
+59.0
+55.8
+66.9
+72.4
+TextVQA
+7.0
+1.0
+3.3
+62.0
+48.6
+79.0
+71.4
+83.1
+84.3
+Avg. VQA
+9.1
+8.4
+4.2
+49.9
+35.8
+57.4
+56.4
+62.9
+68.9
+Retrieval (12 tasks)
+VisDial
+30.7
+21.5
+18.0
+80.9
+65.9
+83.0
+33.2
+80.5
+81.0
+CIRR
+12.6
+15.1
+9.8
+49.9
+60.0
+61.4
+57.4
+55.7
+65.2
+VisualNews t2i
+78.9
+51.0
+48.1
+75.4
+81.6
+74.2
+69.2
+74.4
+74.3
+VisualNews i2t
+79.6
+52.4
+13.5
+80.0
+84.2
+78.1
+79.9
+77.8
+78.7
+MSCOCO t2i
+59.5
+58.3
+53.7
+75.7
+72.7
+78.6
+76.9
+76.4
+77.8
+MSCOCO i2t
+57.7
+55.0
+20.3
+73.1
+59.8
+72.4
+70.6
+72.6
+74.9
+NIGHTS
+60.4
+62.9
+56.5
+65.5
+68.4
+68.3
+65.4
+67.4
+69.0
+WebQA
+67.5
+58.1
+55.4
+87.6
+91.3
+90.2
+89.4
+90.6
+89.9
+FashionIQ
+11.4
+20.1
+9.3
+16.2
+39.3
+54.9
+14.0
+22.2
+25.0
+Wiki-SS-NQ
+55.0
+55.1
+28.7
+60.2
+77.1
+24.9
+47.1
+73.3
+80.3
+OVEN
+41.1
+56.0
+39.5
+56.5
+79.0
+87.5
+65.4
+75.9
+75.3
+EDIS
+81.0
+23.6
+54.4
+87.8
+97.6
+65.6
+85.3
+80.8
+91.9
+Avg. Retrieval
+53.0
+31.6
+33.9
+67.4
+73.1
+69.9
+62.8
+70.6
+73.6
+Visual Grounding (4 tasks)
+MSCOCO
+33.8
+46.4
+28.9
+80.6
+48.0
+76.8
+57.9
+80.2
+67.9
+RefCOCO
+56.9
+70.8
+47.4
+88.7
+65.3
+89.8
+82.6
+92.1
+92.5
+RefCOCO-matching 61.3
+50.8
+59.5
+84.0
+82.3
+90.6
+88.8
+92.8
+87.4
+Visual7W-pointing
+55.1
+70.1
+52.0
+90.9
+73.7
+77.0
+67.8
+89.5
+85.1
+Avg. Grounding
+51.8
+59.5
+47.0
+86.1
+67.3
+83.6
+74.3
+88.6
+83.2
+Final Score (36 tasks)
+All IND Avg.
+37.1
+32.3
+25.3
+67.5
+55.8
+68.0
+62.3
+72.3
+74.7
+All OOD Avg.
+38.7
+38.0
+25.1
+57.1
+60.9
+59.1
+55.5
+61.5
+65.9
+All Tasks Avg.
+37.8
+34.8
+25.2
+62.9
+58.0
+64.1
+59.3
+67.5
+70.8

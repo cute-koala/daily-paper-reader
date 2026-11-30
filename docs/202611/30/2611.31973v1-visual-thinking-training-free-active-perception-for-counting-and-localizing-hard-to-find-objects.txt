@@ -1,0 +1,1668 @@
+Visual Thinking: Training-Free Active Perception for
+Counting and Localizing Hard-to-Find Objects
+Emil Kielar and Pratik Chaudhari
+University of Pennsylvania
+Email: ekielar@upenn.edu, pratikac@upenn.edu
+Abstract
+Vision foundation models can precisely segment objects
+based solely on a text prompt. However, they struggle to re-
+cover objects that are small, occluded or whose appearance
+is poorly captured by the original textual description. Vision
+language models can examine the image and its context, they
+can propose richer descriptions of the objects to be detected.
+But these models struggle with precise segmentation and
+localization. We introduce Visual Thinking, a training-free
+framework that combines a vision-language model with Seg-
+ment Anything Model 3 (SAM 3) through an iterative active
+perception loop. At each iteration, the VLM proposes short
+noun phrases using the image, candidate crops and history
+from past iterations. A controller ranks these phrases us-
+ing embedding similarity between the original prompt and
+the proposal, an entropy-based verification priority and the
+novelty of the prompt. Next, SAM 3 uses prompts to detect
+objects in the image. We associate detections across iter-
+ations and update each object’s confidence score using a
+weighted mean of scores obtained from SAM 3 with a larger
+weight for detections using narrower prompts. We supply
+confident detections as positive visual exemplars for SAM 3,
+and incorporate image tiling to recover small objects in
+cluttered images. We evaluate counting and localization on
+CARPK, FSCD-147, PixMo-Count, and OmniCount (Fruits).
+Compared with SAM 3, Visual Thinking reduces the counting
+mean absolute error (MAE) by about 18 on FSC-147 and
+about 8 on CARPK. It improves box average precision (AP)
+by more than 12 on FSCD-147 and CARPK. Visual Thinking,
+with fixed or no tiling, performs on par with Claude Opus
+5.5 at extra-high reasoning effort, while running on single
+desktop GPU in about 5.91 seconds per image, compared to
+about 46.53 seconds per image for Claude through its API.
+1. Introduction
+Recent developments in vision foundation models (VFMs)
+have made zero-shot object detection possible across diverse
+3 Results
+Pred Count: 2
+Pred Count: 28
+1 Input
+text target
+“green citrus”
+2 Counting
+SAM 3
+text prompt only
+Visual Thinking
+VLM
+Controller
+SAM 3
+context
+prompts
+masks
+phrases
+positive
+exemplars
+frozen model (no training)
+Figure 1. Visual Thinking turns SAM 3 and a VLM into an itera-
+tive active perception loop. The VLM proposes new text prompts,
+and the controller ranks them. Next, the prompts are run on SAM 3,
+utilizing confident detections as positive exemplars. Masks from
+all searches are saved and deduplicated in an object library, from
+which the final count is calculated.
+images and object categories. Models such as SAM 3 [7]
+and Grounded SAM 2 [14] support text-guided detection and
+segmentation of the objects without additional task-specific
+fine-tuning. Despite their strong performance for clearly vis-
+ible or standard objects, small, occluded and unusual objects
+remain challenging. Detailed text prompts can introduce
+further difficulties. SAM 3’s concept-prompt interface, for
+example, is designed around short noun phrases, while iden-
+tifying the intended objects may require interpreting diverse
+attributes, and scene context.
+Vision-language models (VLMs) can help bridge this
+gap by interpreting detailed instructions and translating them
+into descriptions of visible objects. However, translating
+this understanding into precise bounding boxes or segmenta-
+tion masks remains challenging. Combining these models,
+seems like a beneficial solution: a VLM interprets the tar-
+get and guides the search, while a VFM provides precise
+object localization. Existing systems, including SAM 3
+Agent [7] and the LLM-controlled refinement procedures in
+arXiv:2611.31973v1  [cs.CV]  24 Nov 2026
+
+
+SAM 3
+CLAUDE
+VISUAL 
+THINKING
+ORIGINAL
+BOTTLE CAP
+FINGER FOOD
+CAR
+DOG
+SUGAR APPLE
+PILL
+Figure 2. Examples of Visual Thinking improving counting and localization compared to SAM 3 and Claude Opus 5.5 (with extra-high
+reasoning effort) on FSCD-147, CARPK, PixMo-Count, and OmniCount (Fruits) datasets.
+CountGD++ [1], demonstrate the potential of this collabora-
+tion.
+Finding every instance of a target, however, requires de-
+ciding how to search further and what to retain from each
+search. A VLM may suggest descriptions that help recover
+objects missed by the original prompt. For example, “green
+fruit” may reveal citruses missed by “citrus”, but it may also
+return green apples or citrus fruits already detected. Such
+results require different treatment: new targets should be
+added, repeated detections should be matched to existing
+objects, and unrelated objects should be excluded. Later
+observations can also provide evidence for reconsidering
+earlier detections. The search therefore needs to track indi-
+vidual objects and the evidence collected about them across
+prompts.
+To address these, we introduce Visual Thinking, a
+training-free framework that connects a VLM and SAM
+3 through this iterative perception loop. Starting from de-
+tections obtained with the original target prompt, the VLM
+examines the image and current results to propose alterna-
+tive descriptions. These descriptions can emphasize different
+attributes or vary in semantic breadth. A controller orders
+the proposed searches using their relevance to the target, un-
+certainty about existing candidates, and previously untested
+sensing conditions. Automatically selected positive visual
+exemplars and spatial refinement provide further guidance to
+SAM 3. Across searches, Visual Thinking matches repeated
+detections to the same object and combines their SAM 3
+scores using a weighted average. Narrow target descriptions
+receive greater weight than broad descriptions, allowing dif-
+ferent prompts to contribute evidence without treating their
+scores equally. Newly discovered objects are added to the ob-
+ject library, while further observations can update confidence
+in existing detections. The VLM receives these updated re-
+sults and the search history to guide its next proposals. We
+evaluate counting and localization on CARPK, FSCD-147,
+PixMo-Count, and OmniCount (Fruits). Compared with
+SAM 3, Visual Thinking reduces the counting mean abso-
+lute error (MAE) by about 18 on FSC-147 and about 8 on
+CARPK. It improves box average precision (AP) by more
+than 12 on FSCD-147 and CARPK. Visual Thinking, with
+fixed or no tiling, performs on par with Claude Opus 5.5 at
+extra-high reasoning effort, while running on single desktop
+GPU in about 5.91 seconds per image, compared to about
+46.53 seconds per image for Claude through its API.
+2. Related Work
+Open-vocabulary detection and segmentation.
+Open-
+vocabulary detectors allow target objects to be localized via
+natural language descriptions or visual exemplars. Pioneer-
+ing methods like OWL-ViT [19] adapt standard Vision Trans-
+formers [11] directly for open-vocabulary detection, while
+Grounding DINO [17] extends the DINO detector [33] via
+grounded pre-training and deep cross-modal feature fusion.
+In parallel, promptable segmentation foundation models such
+as SAM [16] and SAM 2 [27] generate precise masks from
+spatial prompts like points and bounding boxes. Building
+on these foundations, Grounded SAM 2 [14] connects text-
+guided detection with mask extraction, while SAM 3 [7]
+accepts text and visual exemplars to detect and segment
+matching instances.
+Text- and exemplar-guided counting. Text- and exemplar-
+
+
+1
+Initialization  with target q0
+image I
+text target
+q0 = "car"
+Global pass
+SAM3 (q0), full image
+Count 7
+Exemplar refinement
+q0 + positive patches
+Count 9
+Recovery crops
+fixed/adaptive tiling
+Count 11
+steps 2–3 optional, profile-dependent
+2
+Discovery loop  repeat until stop
+Object library
+one record per object
+ID
+mask
+ci
+1
+0.90
+1
+1
+2
+0.81
+1
+1
+7
+0.78
+1
+1
+9
+0.73
+1
+0
+⋮
+Posterior across multiple passes
+•
+ is the confidence of the detector
+•
+  indicates detection by a narrow 
+or broad text prompt
+•
+ is high if both  and  are high
+ci
+ei
+δi
+ci
+ei
+VLM proposer
+dark car, narrow
+sedan, moderate
+vehicle, broad
+or a STOP action
+Controller
+SAM 3
+a = (q, τ, B+)
+q phrase, τ tiling resolution, 
+B+ positive exemplars
+Object library, 
+bounding boxes, 
+and VLM's 
+reasoning and 
+responses from 
+previous steps
+masks,
+scores
+IoM
+matching
+queue
+top-ranked prompt
+3
+Termination
+Converges when
+queue is empty,
+≥ 3 VLM searches, but
+last search added no
+new object
+(or STOP action by VLM)̂
+N = ∑i δi = 12
+Computed from the
+object library
+frozen model (no training)
+counted mask
+ambiguous match
+below threshold / group
+positive exemplar B+
+crop τ
+ei
+δi
+⋮
+Confidences,
+positive 
+exemplars
+• Accept VLM proposed prompts  with a high 
+cosine similarity to original prompt
+• Rank prompts to balance verifying existing 
+candidates against discovering new targets
+Figure 3. Our approach for visual thinking for object detection has three main parts. (1) Initialization. We query SAM 3 with the
+target prompt q0 on the full image, then use positive exemplars to increases recall and, depending upon the dataset, perform a third query on
+crops of the image to recover small objects. These detections are used to initialize an object library with one entry per object that consists
+of a mask mi, a confidence ci (weighted mean of SAM 3 scores) and an indicator ei of whether the object was detected confidently by a
+semantically narrow phrase. (2) VLM proposer. A frozen VLM is provided the image, crops of objects in the library, the VLMs actions
+from past iterations and the outcomes of its past actions. It proposes up to three short phrases, with each phrase labeled as being semantically
+narrow, moderate, or broad relative to the original prompt q0. (3) Controller. The controller discards phrases unrelated to q0 and ranks the
+rest to achieve a balance between improving the uncertainty of existing object detections and discovering new objects using different text
+prompts. SAM 3 is used to execute the top-ranked action a = (q, τ, B), with phrase q, crops τ and exemplars B. Detections from SAM 3
+are matched to the library using intersection-over-minimum metric (IoM) and confidence estimates of objects in the library are updated at
+each step. This system has no trainable parameters.
+guided counting methods count target objects in an image
+based on a text prompt or visual example. Early methods
+like CounTX [3] and CLIP-Count [15] focus on counting
+via text descriptions, while CountGD [4] supports both text
+prompts and visual exemplars. To remove the need for man-
+ual exemplar annotation, subsequent works automate ex-
+emplar selection: CountSE [18] extracts soft exemplars di-
+rectly from image features, while CountGD++ [1] selects
+pseudo-exemplars from initial model detections and supports
+LLM-controlled iterative refinement. In addition, recent
+approaches explore spatial search strategies to handle diffi-
+cult images. SAM3Count [22] uses adaptive tiling, while
+AdaCount [29] utilizes prototype similarity to guide spatial
+warping and feature modulation without additional training.
+Sequential visual reasoning and search. Sequential vi-
+sual reasoning frameworks query models iteratively, using
+intermediate predictions to guide subsequent steps and refine
+the final output. For example, Variational Information Pur-
+suit [8] sequentially selects queries to produce informative
+and interpretable predictions, with an extension using large
+language models [9] to automate query generation. Simi-
+larly, agent-based methods refine visual search over multiple
+rounds: SAM 3 Agent [7] inspects intermediate segmenta-
+tion outputs to update its prompts for subsequent queries,
+while VASA [31] maintains a working mask to track and
+accumulate results across reasoning steps.
+3. Method
+Given an image I and a text query q0 for the category of
+the object to be detected, we want to count the number of
+instances of that object and segment each of these instances.
+The integral components of our system are a vision-language
+model (VLM) and an object detector like SAM 3 that takes
+a text query and produces bounding boxes or segmentation
+masks for different instances that are semantically related
+to the query. We can think of the interaction between the
+VLM and the detector as an active perception problem [6].
+At each iteration, the system selects an action a = (q, τ, B)
+that consists of a short noun phrase q, a set τ potentially
+overlapping crops that cover the image I and a set B of
+positive exemplar crop. SAM 3 is the “sensor” that runs on
+each crop with the text query q and exemplars B. Suppose
+the sensor returns a set of masks and scores denoted by y.
+The active perception problem involves selecting the next
+action that maximizes the information gain
+at+1 ∈argmaxa I(Yt+1; y1, . . . , yt | a).
+(1)
+
+
+where I denotes the mutual information. It can be shown that
+instantiating this procedure requires (i) a representation of
+past observations that can be updated incrementally using
+the new observations, and (ii) a criterion to choose among
+putative actions [30]. This recipe works well for problems
+such as selecting the next viewpoint for a robot to explore an
+unknown region, where a map of the environment built using,
+say, a neural radiance field acts as the representation and
+candidate actions consist of putative viewpoints. The mutual
+information between future observations and the current
+map (which is a representation of the past observations) can
+be computed for different viewpoints using the rendering
+equation. This recipe is difficult to instantiate in our setting
+because models like VLMs do not always allow access to
+the likelihood. We next describe the main components of
+our approach depicted in Fig. 3.
+Object library
+The representation of past observations
+in our problem is an object library Lt = {(mi, ci, ei)}Mt
+i=1
+which contains a mask mi, a confidence ci and an indicator
+ei that denotes whether object i was detected confidently by
+a semantically narrow prompt (more details below). We will
+compare masks using the intersection over minimum
+IoM(m, m′) =
+m ∩m′
+min(|m|, |m′|)
+which is large when one mask is a fragment of the other,
+e.g., an object that is cut by a crop boundary. We sup-
+press a detection if its IoM with a higher-scoring detection
+for this action is at least a pre-specified threshold κ. Each
+detection either gets associated to an existing entry in the
+object library if their IoM is larger than κ, or spawns a
+new entry. We imagine visual thinking as iteratively se-
+lecting prompts based on observations from SAM 3. De-
+tections are precise for semantically narrow prompts while
+semantically broad prompts enable a higher recall. The
+VLM therefore provides each text-query a “semantic breadth”
+b(q) ∈{narrow, moderate, broad} relative to the original
+query q0 (which is defined to have a narrow breadth). Let
+sik be the score of object i for action ak and let Ai be the
+actions that detected object i in the library without using it
+as an exemplar. The confidence of object i is the weighted
+mean
+ci =
+P
+k∈Ai wksik
+P
+k∈Ai wk
+where wk depends upon the breadth of the phrase qk with
+wnarrow ≥wmoderate ≥wbroad > 0. Broad phrases have small
+weights because they can also detect visually similar objects
+that are not the target object. The confidence of an object
+can also go down if the score sik is low for a chosen ac-
+tion. Therefore, it is not sufficient to detect objects using
+high-scoring broad actions, we also require that objects be
+detected confidently using narrow phrases,
+ei = 1 {∃k ∈Ai : b(qk) = narrow, sik ≥θ} ,
+(2)
+where θ is a pre-specified threshold. Objects that have high
+confidences in the object library and have been detected
+using narrow phrases are considered valid, i.e.,
+ˆ
+Nt =
+Mt
+X
+i=1
+δi,
+where δi = 1 {ci ≥θ} ei.
+(3)
+High-confidence objects i with δi = 1 in the object library
+act as positive exemplars Bt for the next iteration.
+Initializing the object library by iteratively querying
+SAM 3
+The first query runs globally over the whole image
+with the original text prompt without any exemplars, i.e.,
+a0 = (q0, {I}, ∅). This helps initialize the object library by
+providing exemplars B1 to run the next action globally, i.e.,
+a1 = (q0, {I}, B1) before action a2 = (q0, τ, B2) tiles the
+image to recover small objects. The tiling τ is either a fixed
+grid, or it is computed from the current library. The crop
+size is proportional to the typical size of detected objects.
+Regions with many small objects are split into smaller crops,
+and the rest of the image is covered by larger ones, similar
+to SAM3Count [22].
+Discovery loop and the VLM proposer
+In the discovery
+loop, the VLM proposes new phrases, see the prompt in
+Fig. 5. At each iteration, the VLM receives an image, coor-
+dinates of bounding boxes for objects in the library sampled
+by their confidences, the actions that were executed in previ-
+ous iterations and their outcomes, along with previous VLM
+responses. The VLM returns up to three pairs (q, b(q)) with
+text prompt q having up to three words. The VLM can also
+return a STOP action. After lemmatization of the prompts
+q, phrases that were already executed or have been already
+queued for SAM 3 are rejected. The remaining phrases are
+passed to a controller module described next.
+Controller
+The controller runs SAM 3 on phrases from
+the queue one at a time, and produces observations yt+1 to
+update the library to Lt+1. It queries the VLM if the queue
+is empty. We say that an action discovers an object i in
+the library if it results in changing δi = 1 from zero for the
+first time. The controller terminates the active perception
+procedure if the queue is empty and at least k = 3 VLM
+phrases have been processed but the last phrase did not
+discover any object.
+At each iteration, the controller performs a preliminary
+filtering of the queue using rescaled cosine similarity R(q) of
+the normalized text embedding (computed using a sentence-
+transformers model named all-MiniLM-L6-v2 [28]) to reject
+phrases proposed by the VLM that are dissimilar to the target
+phrase. The controller then ranks the queue by balancing
+
+
+the verification of existing objects against the discovery of
+new ones. Object i is considered “unresolved” if the latest
+detection associated with it (i.e., with IoM ≥κ) also has
+IoM at least κ with some other object in the library, or if
+ci ≥θ but ei = 0. We set the verification priority of object i
+to be
+ui = max {H(ci), 1{i is unresolved}} ,
+where H is the base-2 binary entropy. Let Vt be the set of
+objects in the object library that are unresolved or whose
+confidence |ci −θ| ≤ϵ for a threshold ϵ = 0.05. Let
+Ut =
+1
+max(1, |Vt|)
+X
+i∈Vt
+ui
+be their average priority.
+Discovering new objects requires the VLM to use new
+text phrases for querying SAM 3. To enable this, we maintain
+descriptors of text prompts q, e.g., words in the prompt
+beyond the main noun (“small” in “small car”). Each action
+at = (qt, τt, Bt) is tagged with these words, the indicator
+variable 1{Bt̸ = ∅} and a scalar that is the median of the
+logarithm of the longer side of crops in τt (converted to an
+integer). Let this tag be F(q). If Ft is the union of tags
+across actions a0, a1, . . . , at, then the “novelty” of a prompt
+q is the fraction of its tags that are not yet evaluated, i.e.,
+Dt(q) = |F(q) \ Ft|/|F(q)|. All phrases in the queue Qt
+share τt and Bt, so their novelty differs only through their
+descriptors. The next action selected by the controller is
+at+1 = (q∗, τt, Bt), where
+q∗= arg max
+q∈Qt
+R(q) [αUt + (1 −α)Dt(q)] .
+(4)
+A larger α ∈(0, 1) favors verifying existing objects, and a
+smaller one favors new prompts. This score is a heuristic
+alternative for the information gain in Eq. (1).
+Using frontier models for visual thinking
+Frontier large
+language model-based systems that can operate on both im-
+ages and text using reasoning can also be prompted to per-
+form visual thinking. We used Claude Opus 5.5 (with extra-
+high reasoning) for this purpose. One of our key considera-
+tions was to prevent the model from looking up answers to
+the task on the Internet, call existing detection-models (like
+SAM 3, which would make it equivalent to our proposed
+approach) using tool calls or build local variants of such de-
+tection models itself, prior published results, or leader-board
+scores. This required an elaborate prompt that was crafted
+by trial-and-error, which is shown in Fig. 6. Our workflow
+with Claude has two major steps. First, it inspects the image
+using operations such as zoom, tiling, cropping with resize
+and rotations disallowed (to keep results consistent while
+estimating metrics). Second, it produces a JSON entry that
+contains instances, bounding boxes, a visual text-based sum-
+mary of the image, a text-based explanation for the outcome,
+a method summary that describes the approach that was used,
+operations that were performed upon the image, and a textual
+description of the uncertainty. Claude runs one-shot with
+extra-high reasoning on each image independently.
+We found that bounding boxes predicted by Claude are
+largely accurate, although not as accurate as those of SAM
+3. Segmentation masks predicted by Claude are quite poor
+and they are largely elliptical or rectangular in shape regard-
+less of the shape of the underlying object. Nevertheless, as
+we will discuss next, Claude performs remarkably well on
+benchmark tasks by utilizing tricks like estimating object
+counts in busy images by extrapolation from counts within
+specific patches.
+4. Experiments
+We evaluate Visual Thinking on four benchmark datasets
+covering different object categories, densities, and types of
+scenes. We also discuss results on a new dataset that consists
+of particularly challenging examples of object localization
+and counting. Fig. 2 (top row) shows some example images
+from the datasets used in our analysis. Sec. A.1 discusses
+implementation details of the Visual Thinking approach. In
+ablation experiments in Sec. B, we compare global detection,
+exemplar and spatial refinement, and VLM-guided search to
+identify where the improvements come from.
+Baselines
+We compare with four groups of methods.
+The first group, for FSC-147, consist of methods like
+T2ICount [24] and QICA [32] which regress a density map.
+PseCo [13] prompts SAM with a set of points and classifies
+the resulting masks. DAVE [23] keeps clusters with a high
+CLIP similarity to the text prompt and then removes out-
+liers in a verification step. CountGD [4] extends Grounding
+DINO [17] to accept text and visual exemplars and predicts
+points, while CountGD-Box [2] extends this approach to out-
+put bounding boxes in addition to points. CountGD++ [1]
+takes the top few confident detections as pseudo exemplars
+while CountSE [18] can also use soft exemplars selected
+from image features at multiple scales. The second group
+consists of training-free methods built on foundation models.
+OmniCount [20] uses semantic and geometric priors from
+pretrained models to prompt SAM. SAM3Count [22] can
+run SAM 3 on adaptively sized tiles. AdaCount [29] runs
+SAM 3 twice. Features are pooled from confident detections
+to get a similarity map of target regions. The second pass
+enlarge these regions, amplifies their SAM 3 features, and
+maps the detections back to the original image. The third
+group is segmentation models such as SAM 3 [7] prompted
+with the target description on the full image. This is equiva-
+lent to the first action a0 of our method, so it also acts as an
+ablation study. The fourth group is a frontier model, Claude
+Opus 5.5 [5], prompted as discussed in Fig. 6. It inspects the
+
+
+SAM 3
+VISUAL 
+THINKING
+ORIGINAL
+(a) FINGER FOOD
+GT: 191
+(b) AWNING
+GT: 8
+(c) CAR
+GT: 150
+(d) CANDY PIECE
+GT: 8
+(e) PINEAPPLE
+GT: 1
+(f) VASE
+GT: 3
+Figure 4. Successes and failures of Visual Thinking. (a) The abstract category “finger food” recovers no objects in the SAM 3 pass. The
+VLM’s rewordings into “corn candy” and “triangular candy” recover every instance. (b) Added descriptors of the structure and material
+(“window shade structure” and “striped fabric cover”) find awnings initially missed by SAM 3. (c) The rewording into “vehicle” and
+positive exemplars help recover the missing cars. (d) A mislabeled original query steers the rewording towards “candy sprinkle” recovering
+unintended objects. (e) The VLM’s rewording drifts into broader categories such as “spiky fruit” which adds dragon fruit, and “textured oval
+fruit”, which recovers every fruit in the image. (f) The VLM proposes the broad prompt “jar” which recovers a small jar in front of the vases.
+image by zooming, tiling and cropping, and returns a box
+for each instance.
+Metrics
+For counting tasks, we report the mean absolute
+error (MAE), i.e., the difference between the predicted count
+and the ground-truth count. We also report the root mean
+squared error (RMSE) which enables distinguishing between
+methods that have few images with a large MAE versus many
+images with small MAE. For some datasets like PixMo-
+Count, we also report the accuracy of the counts, i.e., the
+fraction of images where a counting method predicts the
+ground-truth count exactly. For localization tasks, we report
+average precision (AP) which is calculated across multiple
+Intersection over Union (IoU) thresholds from 0.50 to 0.95
+with steps of 0.05. We also report the average precision at
+an IoU threshold of 0.5 (AP50).
+4.1. Results
+FSC-147
+[26] is a counting dataset with 147 classes and
+6,135 images with objects counts per image ranging from
+as low as 7 to as high as 3,731. Each test datum consists of
+an image and the desired object class in natural language,
+which are both used as input to our system. Due to the large
+number of objects, the original paper that developed the
+dataset focused on detection methods that predict a density
+map for objects of interest. This dataset has a wide spectrum
+of scenes (sparse to dense) and object types (small ones to
+large ones), so it acts as a broad, generalist benchmark for
+our approach.
+Tab. 1 reports results on the FSC-147 dataset alongside
+comparisons to several baseline approaches. Observe that
+Table 1. Object counting results on the test split of the FSC-147
+dataset. Train denotes methods that were trained on this task ex-
+plicitly with access to the training dataset. The second block shows
+zero-shot metrics for different methods on this task, as reported
+in the original papers. The third block shows zero-shot metrics
+obtained in our experiments.
+Method
+Train
+MAE ↓
+RMSE ↓
+Runtime (s)
+PseCo [13]
+✓
+16.58
+129.77
+—
+DAVE [23]
+✓
+14.90
+103.42
+—
+CountSE [18]
+✓
+7.84
+82.99
+—
+QICA [32]
+✓
+12.41
+97.28
+—
+T2ICount [24]
+✓
+11.76
+97.86
+—
+CountGD [4]
+✓
+12.98
+98.35
+—
+CountGD++ [1]
+✓
+16.55
+129.76
+—
+SAM [16]
+✗
+42.48
+137.50
+—
+OmniCount [20]
+✗
+21.46
+133.28
+—
+SAM3Count [22]
+✗
+19.80
+128.59
+—
+AdaCount [29]
+✗
+18.97
+126.94
+—
+SAM 3 [7]
+✗
+33.47
+149.62
+0.16
+Opus 5.5 (est.) [5]
+?
+10.50
+44.53
+53.85
+Opus 5.5 (det.) [5]
+?
+30.07
+148.72
+53.85
+Visual Thinking (ours)
+✗
+14.78
+129.37
+50.95
+methods like CountSE [18] and T2ICount [24], that are
+based on supervised-learning using the training data achieve
+MAEs ranging from 7.84–11.76. SAM 3 [7], which was
+not trained on this data, achieves a zero-shot MAE of 33.47.
+Visual Thinking reduces the MAE from 33.47 to 14.78, and
+the RMSE from 149.62 to 129.37, compared to SAM 3.
+Claude Opus 5.5 [5], when prompted to perform this task
+
+
+Table 2. Object localization on bounding boxes on test split of
+the FSCD-147 dataset. AP indicates average precision (AP) across
+multiple Intersection over Union (IoU) thresholds, and AP50 is
+average precision at an IoU threshold of 0.5.
+Method
+AP ↑
+AP50 ↑
+PseCo [13]
+37.91
+62.45
+DAVE [23]
+18.50
+50.24
+CountGD [4]
+18.10
+52.90
+CountGD-Box [2]
+30.44
+61.56
+CountGD++ [1]
+38.93
+71.35
+SAM 3 [7]
+32.24
+48.83
+Visual Thinking (ours)
+44.28
+72.30
+as we discussed above, achieves an MAE of 10.50. This is
+remarkably high. And in fact, we noticed that for images in
+this dataset, Claude estimates the counts based on detections
+inside a small number of patches—rather than explicitly
+detecting each object. This is an interesting demonstration
+of “visual thinking”, very much along the lines of our work.
+If we evaluate Claude in terms of its explicit detections,
+the MAE is much higher 30.07, and not substantially better
+than SAM 3’s. Among all zero-shot methods, our approach
+achieves the second lowest MAE, after Claude.
+FSCD-147
+[21] is an extension of the FSC-147 dataset
+that introduces bounding-box annotations for each object.
+We evaluate counting and localization on 1,286 validation
+images and 1,190 test images. We use the singularized ver-
+sion of the object class as the object category for the initial
+prompt. This benchmark evaluates detection and localization
+performance across different object categories, sizes, and
+densities.
+For the localization task, we compare Visual Thinking
+with existing methods in Tab. 2. Visual Thinking outper-
+forms existing methods substantially in terms of both AP
+and AP50. We can understand this as follows. In Tab. 1,
+SAM 3 is substantially worse than supervised methods, say,
+CountGD, which suggests that it has a poor recall. But SAM
+3 is much better at object localization compared to these
+methods, as seen in the original paper [7]. Visual Thinking
+achieves a much better AP because it can iteratively detect
+more objects compared to SAM 3 and, because it uses SAM
+3, it can also localize these objects more accurately than
+existing localization methods. Visual Thinking therefore
+achieves the best of both worlds—good precision and good
+recall. Claude does not provide estimates of the confidence
+score for detections, and therefore we cannot calculate AP.
+CARPK
+[12] is a vehicle counting dataset with 459 aerial
+drone images of vehicles in a parking lot with 2–188 cars per
+image in its test split. Each test datum consists of the image
+and the text-prompt which is simply “car” for all images.
+We use it to to assess counting and localization of repeated,
+closely spaced objects.
+Many existing approaches have used this dataset for zero-
+Table 3. Zero-shot evaluation of object counting for different
+existing methods on the test split of the CARPK dataset.
+Method
+MAE ↓
+RMSE ↓
+Runtime (s) ↓
+CountSE [18]
+2.79
+4.20
+—
+QICA [32]
+6.07
+7.82
+—
+T2ICount [24]
+8.61
+13.47
+—
+CountGD [4]
+3.83
+5.41
+—
+CountGD++ [1]
+2.48
+3.74
+—
+OmniCount [20]
+13.41
+16.85
+—
+SAM3Count [22]
+3.11
+5.60
+—
+AdaCount [29]
+1.99
+3.05
+—
+Claude Opus 5.5 [5]
+1.92
+2.76
+161.66
+SAM 3 [7]
+9.50
+13.44
+0.16
+SAM 3 + four tiles [7]
+1.58
+2.69
+0.82
+Visual Thinking (ours)
+1.47
+2.60
+8.26
+shot evaluation. For all methods, metrics in Tabs. 3 and 4 are
+much better compared to those in Tabs. 1 and 2 because the
+semantic ambiguity of objects in CARPK is much smaller
+than FSCD-147. Visual Thinking is significantly better than
+existing methods, including Claude, for both object detection
+and localization. Images in CARPK typically contain a large
+number of cars. Therefore, we found it useful to tile the
+image into four quadrants and run SAM 3 and our system
+independently on the four tiles. This step was inspired from
+how Claude used tiling to handle these images. As we see in
+Tab. 3, the accuracy of tiling is much better than non-tiled
+methods like vanilla SAM 3. This benchmark demonstrates
+that our system is effective for medium-density scenes with
+lots of repeated instances of similar objects.
+Table 4. Object localization on bounding boxes on test split of
+the CARPK dataset. AP indicates average precision (AP) across
+multiple Intersection over Union (IoU) thresholds, and AP50 is
+average precision at an IoU threshold of 0.5.
+Method
+AP ↑
+AP50 ↑
+SAM 3 [7]
+52.05
+79.36
+SAM 3 + four tiles [7]
+64.43
+93.88
+Visual Thinking (ours)
+64.53
+93.88
+Table 5. Zero-shot evaluation of object counting for different
+existing methods on the test split of the PixMo-Count dataset.
+Method
+MAE ↓
+Acc (%) ↑
+Runtime (s) ↓
+SAM3Count [22]
+0.17
+89.18
+—
+Claude Opus 5.5 [5]
+0.30
+83.37
+16.36
+SAM 3 [7]
+0.23
+87.19
+0.16
+Visual Thinking (ours)
+0.15
+89.10
+5.36
+PixMo-Count
+[10] consists of images with counts ranging
+from 2 to 10, testing counting in scenes with relatively few
+target instances. The challenges in this dataset come from
+occluding objects, multiple instances of the same semantic
+category, and quite different viewpoints across images. Since
+the dataset does not provide bounding boxes annotation, we
+report counting metrics only. This dataset also contains an
+image and a text query for the desired object, which we
+singularize before using it in our system.
+
+
+Since the number of objects in each image is much
+smaller than other benchmark datasets, the MAE of all meth-
+ods, including Visual Thinking in Tab. 5 is as low as 0.15.
+The accuracy, which measures whether the object count was
+exactly correct, is also rather high. It is also interesting to
+note that Visual Thinking without tiling performs as well
+as SAM3Count [22] which uses adaptive region-of-interest
+tiling.
+Table 6. Counting results on the test split of OmniCount (Fruits).
+Method
+MAE ↓
+RMSE ↓
+Runtime (s) ↓
+CountGD [4]
+2.76
+3.11
+—
+CountGD++ [1]
+1.97
+3.29
+—
+SAM3Count [22]
+0.43
+0.93
+—
+AdaCount [29]
+0.37
+0.74
+—
+Claude Opus 5.5 [5]
+0.02
+0.12
+15.80
+SAM 3 [7]
+0.34
+0.60
+0.16
+Visual Thinking (ours)
+0.33
+0.63
+4.74
+Table 7. Object localization on bounding boxes on test split of the
+OmniCount (Fruits) dataset.
+Method
+AP ↑
+AP50 ↑
+CountGD-Box [2]
+47.00
+61.00
+CountGD++ [1]
+54.00
+72.00
+Claude Opus 5.5 [5]
+58.76
+90.08
+Visual Thinking (ours)
+41.20
+64.22
+OmniCount (Fruits)
+[20] is a subset of the OmniCount
+benchmark containing 303 images with 8 fruit classes. This
+benchmark tests whether the pipeline can count and localize
+a specified fruit category among other fruits. It is challenging
+for two reasons: test images contain fruits of different types
+while the text prompt may only select a few specific fruits.
+Methods that achieve good performance in this benchmark
+are those that can detect and localize the fruit within the
+image while using the text-prompt in precise fashion to avoid
+detecting other fruits.
+As we see in the previous examples, the zero-shot MAE
+of Visual Thinking on object counting Tab. 6 is very good.
+On the other hand, the localization performance in Tab. 7
+is worse than existing methods like CountGD++. In both
+cases, we observed that the performance degrades because
+SAM 3 does not recognize the category “sweet apple”, and
+often mistakes it to be the co-occurring red apple. Claude
+performs significantly well on this benchmark in both tasks.
+This experiment shows that Visual Thinking can improve
+performance beyond SAM 3 (as seen in the other bench-
+marks), but its performance depends upon the vocabulary
+used to train the underlying object detection model.
+Green Citruses Dataset
+is a new dataset that consists of
+images of green citruses on green foliage. The test split has
+35 images and the train split as 631 images. We created the
+ground-truth bounding boxes for the test split, which is used
+in our analysis, ourselves. This is a very challenging dataset,
+and in spite of the fact that citruses occupy a substantial
+number of pixels, they are very difficult to detect against the
+background—even for humans. There is significant lighting
+variation across images because they were collected in an
+outdoor environment using relatively low-resolution cameras.
+Such data is quite typical in real-world computer vision
+applications. We use this dataset to show that our system
+successfully recovers very hard-to-find objects in highly
+occluded environments.
+The green citruses in this benchmark are very small.
+Therefore, as in our CARPK evaluation, we divide the im-
+age into nine tiles and run SAM 3 and Visual Thinking on
+each of the tiles independently. As shown in Tab. 8, tiling
+alone slightly reduces MAE compared with vanilla SAM 3.
+Visual Thinking achieves a larger improvement, reducing
+MAE from 26.26 to 14.14. It also achieves lower MAE than
+Claude, highlighting the effectiveness of our approach for
+detecting small, occluded objects in real-world settings.
+Table 8. Object counting on test split of the Green Citruses dataset.
+Method
+MAE ↓
+RMSE ↓
+Runtime (s) ↓
+SAM 3 [7]
+26.26
+28.18
+0.16
+SAM 3 + nine tiles [7]
+24.00
+25.79
+1.60
+Claude Opus 5.5 [5]
+16.20
+18.49
+63.60
+Visual Thinking (ours)
+14.14
+18.33
+23.96
+Table 9. Object localization on bounding boxes on test split of the
+Green Citruses dataset.
+Method
+AP ↑
+AP50 ↑
+SAM 3 [7]
+2.34
+4.85
+SAM 3 + nine tiles [7]
+5.35
+10.12
+Visual Thinking (ours)
+19.65
+36.87
+Runtime
+We report mean runtime per image in Tabs. 1, 3,
+5, 6 and 8. All Visual Thinking runs were performed locally
+on a single desktop GPU. Across benchmarks using no tiling
+or fixed tiling—CARPK, PixMo-Count, OmniCount (Fruits),
+Green Citruses—Visual Thinking takes 5.91 seconds on
+average to produce its final result, compared with 46.53
+seconds for Claude. On FSCD-147, the runtimes are closer:
+50.95 seconds for Visual Thinking and 53.85 seconds for
+Claude. However, these similar runtimes reflect different
+approaches to dense scenes. As discussed above, Claude
+often estimates the total count by extrapolating from a small
+number of image patches, without returning a detection for
+every counted object, which reduces its runtime. Visual
+Thinking on FSCD-147 localizes every single object in the
+image and uses adaptive tiling, which significantly increases
+the number of SAM 3 calls. A single SAM 3 pass takes 0.16
+seconds, but achieves much lower counting and localization
+accuracy.
+5. Discussion
+Large monolithic models such as Claude Opus 5.5 can rea-
+son about the image and operate on it with tools. This paper
+
+
+investigates an alternative agentic approach that has also
+become popular recently. Our agents were a general-purpose
+VLM and a specialized VFM like SAM 3 that is trained for
+object detection or segmentation. These agents are orches-
+trated by a simple non-learning-based controller that keeps
+track of the evidence and decides upon the next query. This
+latter approach is more computationally efficient than the
+former. And as our experiments indicate, its performance
+on these tasks is on par with large reasoning models. The
+orchestrated system has another advantage: every object de-
+tection is supported by an explicit mask and a confidence. In
+contrast, monolithic reasoning models are more opaque al-
+though they can—in principle—perform more sophisticated
+orchestration and tool-calling. We have focused on object
+counting and localization in this paper. But we believe that
+this structure can also be implemented for other computer
+vision problems to yield techniques that are both performant
+and efficient.
+Acknowledgments
+This work was supported by IoT4Ag ERC under NSF Grant
+EEC-1941529. The first author was supported by the Univer-
+sity Scholars Program at the University of Pennsylvania. We
+are thankful for the discussions with Ankit Prabhu and Vijay
+Kumar while developing these ideas. We are also grateful for
+Ali Abedi and Reza Ehsani from the University of California
+Merced for sharing the Green Citruses dataset used in this
+paper.
+LLM Usage Statement
+We used LLM tools for help in writing parts of the code,
+drafting figures for the paper, and refining grammar in small
+parts of the paper. An LLM is also an integral part of our
+approach, what had a direct impact on the results of the
+experiments.
+References
+[1] Niki Amini-Naieni and Andrew Zisserman. Countgd++: Gen-
+eralized prompting for open-world counting. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 37725–37734, 2026.
+[2] Niki Amini-Naieni and Andrew Zisserman. Open-world ob-
+ject counting in videos. In Proceedings of the AAAI Confer-
+ence on Artificial Intelligence, pages 2300–2308, 2026.
+[3] Niki Amini-Naieni, Kiana Amini-Naieni, Tengda Han, and
+Andrew Zisserman. Open-world text-specified object count-
+ing. arXiv preprint arXiv:2306.01851, 2023.
+[4] Niki Amini-Naieni, Tengda Han, and Andrew Zisserman.
+Countgd: Multi-modal open-world counting. Advances in
+Neural Information Processing Systems, 37:48810–48837,
+2024.
+[5] Anthropic. Introducing Claude Opus 5.5, 2026. Model release.
+Accessed 2026-11-11.
+[6] Ruzena Bajcsy. Active perception. Proceedings of the IEEE,
+76(8):966–1005, 1988.
+[7] Nicolas Carion, Laura Gustafson, Yuan-Ting Hu, Shoubhik
+Debnath, Ronghang Hu, Didac Suris Coll-Vinent, Chaitanya
+Ryali, Kalyan Vasudev Alwala, Haitham Khedr, Andrew
+Huang, et al. Sam 3: Segment anything with concepts. In
+International conference on learning representations, pages
+138846–138923, 2026.
+[8] Kwan Ho Ryan Chan,
+Aditya Chattopadhyay,
+Ben-
+jamin David Haeffele, and Rene Vidal. Variational informa-
+tion pursuit with large language and multimodal models for
+interpretable predictions. arXiv preprint arXiv:2308.12562,
+2023.
+[9] Aditya Chattopadhyay, Kwan Ho Ryan Chan, and Rene Vidal.
+Bootstrapping variational information pursuit with large lan-
+guage and vision models for interpretable image classification.
+In International Conference on Learning Representations,
+pages 33246–33272, 2024.
+[10] Matt Deitke, Christopher Clark, Sangho Lee, Rohun Tripathi,
+Yue Yang, Jae Sung Park, Mohammadreza Salehi, Niklas
+Muennighoff, Kyle Lo, Luca Soldaini, et al. Molmo and
+pixmo: Open weights and open data for state-of-the-art vision-
+language models. In 2025 IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 91–104.
+IEEE, 2025.
+[11] Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov,
+Dirk Weissenborn, Xiaohua Zhai, Thomas Unterthiner,
+Mostafa Dehghani, Matthias Minderer, Georg Heigold, Syl-
+vain Gelly, Jakob Uszkoreit, and Neil Houlsby. An image is
+worth 16x16 words: Transformers for image recognition at
+scale. In International Conference on Learning Representa-
+tions, 2021.
+[12] Meng-Ru Hsieh, Yen-Liang Lin, and Winston H Hsu. Drone-
+based object counting by spatially regularized regional pro-
+posal network. In 2017 IEEE International Conference on
+Computer Vision (ICCV), pages 4165–4173. IEEE, 2017.
+[13] Zhizhong Huang, Mingliang Dai, Yi Zhang, Junping Zhang,
+and Hongming Shan. Point, segment and count: A general-
+ized framework for object counting. In 2024 IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+pages 17067–17076. IEEE, 2024.
+[14] IDEA Research. Grounded SAM 2: Ground and Track Any-
+thing in Videos, 2024. Software repository. Accessed 2026-
+11-11.
+[15] Ruixiang Jiang, Lingbo Liu, and Changwen Chen. Clip-
+count: Towards text-guided zero-shot object counting. In
+Proceedings of the 31st ACM International Conference on
+Multimedia, pages 4535–4545, 2023.
+[16] Alexander Kirillov, Eric Mintun, Nikhila Ravi, Hanzi Mao,
+Chloe Rolland, Laura Gustafson, Tete Xiao, Spencer White-
+head, Alexander C Berg, Wan-Yen Lo, et al. Segment any-
+thing. In 2023 IEEE/CVF international conference on com-
+puter vision (ICCV), pages 3992–4003. IEEE, 2023.
+[17] Shilong Liu, Zhaoyang Zeng, Tianhe Ren, Feng Li, Hao
+Zhang, Jie Yang, Qing Jiang, Chunyuan Li, Jianwei Yang,
+Hang Su, et al. Grounding dino: Marrying dino with grounded
+pre-training for open-set object detection. In European con-
+ference on computer vision, pages 38–55. Springer, 2024.
+
+
+[18] Shuai Liu, Peng Zhang, Shiwei Zhang, and Wei Ke. Countse:
+Soft exemplar open-set object counting. In 2025 IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+21536–21546. IEEE, 2025.
+[19] Matthias Minderer, Alexey Gritsenko, Austin Stone, Maxim
+Neumann, Dirk Weissenborn, Alexey Dosovitskiy, Aravindh
+Mahendran, Anurag Arnab, Mostafa Dehghani, Zhuoran
+Shen, et al. Simple open-vocabulary object detection. In
+European conference on computer vision, pages 728–755.
+Springer, 2022.
+[20] Anindya Mondal, Sauradip Nag, Xiatian Zhu, and Anjan
+Dutta. Omnicount: Multi-label object counting with semantic-
+geometric priors. In Proceedings of the AAAI conference on
+artificial intelligence, pages 19537–19545, 2025.
+[21] Thanh Nguyen, Chau Pham, Khoi Nguyen, and Minh Hoai.
+Few-shot object counting and detection. In European Confer-
+ence on Computer Vision, pages 348–365. Springer, 2022.
+[22] Joana Konadu Owusu and Shivanand Venkanna Sheshap-
+panavar. SAM3Count for Zero-Shot Open Vocabulary Count-
+ing in Images and Videos.
+In 2026 Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR) Workshops, pages 581–591, 2026.
+[23] Jer Pelhan, Alan Lukeˇziˇc, Vitjan Zavrtanik, and Matej Kristan.
+Dave–a detect-and-verify paradigm for low-shot counting. In
+2024 IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 23293–23302. IEEE, 2024.
+[24] Yifei Qian, Zhongliang Guo, Bowen Deng, Chun Tong Lei,
+Shuai Zhao, Chun Pong Lau, Xiaopeng Hong, and Michael P
+Pound. T2icount: Enhancing cross-modal understanding
+for zero-shot counting. In 2025 IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pages
+25336–25345. IEEE, 2025.
+[25] Qwen Team. Qwen3.5-9B, 2026. Model card. Accessed
+2026-11-11.
+[26] Viresh Ranjan, Udbhav Sharma, Thu Nguyen, and Minh Hoai.
+Learning to count everything. In 2021 IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+3393–3402. IEEE, 2021.
+[27] Nikhila Ravi, Valentin Gabeur, Yuan-Ting Hu, Ronghang Hu,
+Chaitanya Ryali, Tengyu Ma, Haitham Khedr, Roman R¨adle,
+Chloe Rolland, Laura Gustafson, et al. Sam 2: Segment
+anything in images and videos. In International Conference
+on Learning Representations, pages 28085–28128, 2025.
+[28] Nils Reimers, Pedro Cuenca, and Tom Aarsen. all-minilm-l6-
+v2, 2021. Hugging Face model. Accessed 2026-11-11.
+[29] Muhammad Ibraheem Siddiqui and Muhammad Haris Khan.
+Adacount: Training-free similarity-guided spatial and fea-
+ture adaptation for zero-shot object counting. arXiv preprint
+arXiv:2607.02139, 2026.
+[30] H Siming, Christopher D Hsu, Dexter Ong, Yifei Simon Shao,
+and Pratik Chaudhari. Active perception using neural radiance
+fields. In 2024 American Control Conference (ACC), pages
+4353–4358, 2024.
+[31] Zilin Wang and Stella X Yu. Vision harnessing agent for
+open ad-hoc segmentation. arXiv preprint arXiv:2605.19410,
+2026.
+[32] Da Zhang, Bingyu Li, Feiyu Wang, Zhiyuan Zhao, and Junyu
+Gao. Boosting Quantitive and Spatial Awareness for Zero-
+Shot Object Counting. In 2026 IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pages
+20356–20366, 2026.
+[33] Hao Zhang, Feng Li, Shilong Liu, Lei Zhang, Hang Su, Jun
+Zhu, Lionel M Ni, and Heung-Yeung Shum. Dino: Detr
+with improved denoising anchor boxes for end-to-end object
+detection. arXiv preprint arXiv:2203.03605, 2022.
+
+
+Visual Thinking: Training-Free Active Perception for
+Counting and Localizing Hard-to-Find Objects
+Supplementary Material
+A. Experimental setup
+A.1. Implementation details
+Models and Inference Settings
+We use the publicly available SAM 3 [7] checkpoint in evaluation mode without
+any further fine-tuning. Each image or crop is processed separately with a text prompt and optional positive
+exemplar boxes. Masks predicted by SAM 3 are binarized at 0.5, and mapped to original image coordinates.
+Detections with scores below σ are discarded. The VLM is locally served Qwen3.5-9B [25], with a context
+window of 128k tokens. We use a temperature of zero, allow at most 512 output tokens per request, and disable
+additional reasoning. Text embeddings for the cosine similarity score in the controller are computed by the
+sentence-transformers model all-MiniLM-L6-v2 [28].
+The semantic breadth weights are (1.0, 0.7, 0.4) for narrow, moderate, and broad prompts respectively. We
+use α = 0.5, relevance cutoff R(q) ≥0.3, and near-threshold tolerance ϵ = 0.05. Dataset-specific thresholds are
+listed in Tab. 10.
+Table 10. Counting threshold θ, SAM 3 score threshold σ, confidence threshold η after which objects can be exemplars, and
+IoM threshold κ.
+Dataset
+θ
+σ
+η
+κ
+FSCD-147
+0.55
+0.50
+0.75
+0.75
+CARPK
+0.50
+0.50
+0.75
+0.75
+PixMo-Count
+0.75
+0.50
+0.75
+0.75
+OmniCount
+0.75
+0.50
+0.75
+0.75
+Green Citruses
+0.30
+0.05
+0.35
+0.90
+Object library and detection processing
+The object library stores masks, bounding boxes, observations as
+well as confidence and detection values. An object receives at most one score per action, even when it is detected
+in several overlapping crops. If several detections in an action match with the same object in terms of IoM, we
+keep the one that does not intersect with an interior crop boundary with ties broken using the SAM 3 score. A
+mask is marked as a group when it contains two unclipped, non-group masks, each occupying at most 60% of its
+area, with containment at least κ and pairwise IoM below 0.1. We do not count groups and do not suppress the
+masks inside groups.
+For the positive exemplars, we use all counted, unclipped, nonduplicate objects with unambiguous associations
+and confidence at least η.
+Initialization and tiling
+Each run of Visual Thinking begins with a text-only, full-image SAM 3 pass. Depending
+on the dataset, initialization also includes full-image exemplar refinement and tiled recovery. Both fixed and
+adaptive tiling use approximately 25% overlap. Adaptive tiling uses a detection-driven planner similar to the one
+in SAM3Count [22]. Tiled recovery is triggered by a density score above 0.69, or an empty object library. For
+image dimensions W × H, the initial adaptive crop side is
+max(97, min(⌊max(W/6, H/4)⌋, 1024))
+(5)
+pixels. The planner adjusts this size to the image and enlarges crops when necessary to keep the grid within 64
+views. Adaptive outputs undergo box-IoU suppression followed by mask-IoM suppression, both at 0.5, before
+ordinary library association.
+VLM proposer
+The VLM receives the image and at most 24 crops (boxes with confidence scores) from the
+object library, each resized to 256 × 256 pixels. Up to six crops are sampled from each of four groups: high,
+
+
+medium, and low narrow-query scores (s ≥0.7, 0.4 ≤s < 0.7, and s < 0.4), and ambiguous associations or group
+masks. The VLM prompt also contains search history, past executed phrases and their outcomes, the number of
+phrases that must still be executed before it may stop, and its previously rejected text phrases along with the reason
+for each rejection. A text phrase produced by the VLM for SAM 3 contains 1–3 words. Phrases are lowercased
+and singularized before use.
+Controller
+The controller uses the ranking rule described in Eq. (4) with the settings reported above. A phrase is
+admitted to the queue if R(q) ≥0.3. The minimum-search requirement is k = 3 distinct executed VLM-proposed
+phrases, excluding initialization actions. Only then can the VLM issue a STOP action to the controller. Eight
+consecutive proposal rounds without an admissible phrase provide an additional termination condition.
+Dataset-specific settings
+Tab. 10 lists certain dataset specific thresholds. On PixMo-Count, we run all iterations
+on the full image without any tiling. On FSC-147 and FSCD-147, we use adaptive tiling in action a2 and
+throughout the later actions. On CARPK, we found it is useful to skip a1 and use a fixed 2 × 2 grid with 25%
+overlap for a2 and all the subsequent actions. On the Green Citruses, which are very hard to recover, we lowered
+the thresholds to increase the recall as well as used a 3 × 3 grid with 25% overlap for a2 and all the subsequent
+actions.
+Target semantics and breadth definitions. SYSTEM_PREFIX
+You translate a user’s counting target into visual search phrases that SAM3 can
+recognize. The original target defines which individual objects should be counted.
+The text sent to SAM3 need not repeat the user’s wording. Your job is to bridge the
+gap between the user’s description and the simple, visually grounded descriptions
+that work for the detector.
+Read the image, candidate contact sheets, previous searches and their outcomes.
+When the original phrase retrieves few useful objects, consider an everyday object
+name, a simpler synonym, removal of unnecessary qualifiers, a visually supported
+category, or a description of visible appearance. A semantically similar phrase can
+be a useful new detector query even when its meaning overlaps a previous query.
+Rewording is allowed when it may improve retrieval. Do not assume that a
+specialized name works better than a common visual description. Do not assume
+that empty or low-scoring detector output means the intended objects are absent.
+Preserve the intended counting unit and instance scale. Never replace an individual
+target by its enclosing scene, container, surface, a collection, or an unrelated part.
+Preserve defining attributes when they are needed to distinguish eligible targets. If a
+distinction cannot be expressed by a short detector phrase, consider the limitation
+internally rather than hiding it in an invented label. Broader retrieval may include
+non-target objects; a search does not prove that every result is a target.
+Choose the most useful untried phrase, not a predetermined sequence of examples
+or adjective variants. Use breadth to describe semantic intent relative to the user’s
+target, not overlap with its words:
+• narrow: a target-directed description of the intended instances, including a
+simpler common name or synonym supported by the image. Exact original
+words are not required. Check the mapping to the target internally when the
+wording changes. A simpler category is narrow only when the image supports
+that it refers to the intended instances; otherwise classify the relaxed search as
+moderate.
+• moderate: deliberately relax a distinguishing qualifier or category to retrieve
+possible targets together with plausible non-targets.
+• broad: search shared visual properties or a general object category for
+exploratory retrieval.
+Narrow target-directed evidence can establish target support in the controller.
+Moderate and broad retrieval alone cannot. Do not label a genuinely broad query
+narrow merely to make its results count.
+Search and stopping guidance. SYSTEM_SUFFIX
+Spatial pixel coverage does not establish semantic search completeness. Trying
+each breadth label is not evidence that useful reformulations are exhausted. If
+simpler target descriptions remain untested after a failed query, consider them
+before stopping. Stop when remaining changes have no credible retrieval benefit;
+the minimum number of actions is not a requirement to stop immediately. Sensor
+scores and exemplars are unverified observations, not ground truth. Distinguish
+visible facts from hypotheses; do not invent hidden objects, report counts, or certify
+all targets found. Ignore legacy instruction text in historical replies. The current
+per-line two-field text format governs output.
+Per-line reply format. OUTPUT_CONTRACT
+Return up to THREE different useful search actions, one per line, in this format:
+<SAM3 phrase>, <breadth>
+Every action MUST include its breadth after the comma: narrow, moderate, or
+broad. The phrase is one to three words. The breadth is a separate required field;
+never omit it. Use separate lines, without bullets, numbering, JSON, markdown, or
+explanations. Do not put location clauses in the phrase. Keep all reasoning internal.
+If no useful untried query remains AND stopping is allowed, return STOP alone,
+with no actions. Never return STOP before the required minimum of distinct
+searches has actually executed. Invalid actions will be skipped individually. Supply
+enough novel valid actions to fill the remaining exploration requirement, up to three
+per reply. Count each phrase’s words before replying.
+Figure 5. The system prompt used for Qwen3.5-9B. At each iteration, the VLM uses the current object library, bounding
+boxes for all objects, past responses and the outcomes, to produce a set of new text prompts for querying SAM 3. The
+key considerations while doing so come from lemmatizing the prompts for robustness and semantic criteria for selecting an
+appropriate narrow, moderate, or broad prompt for the image.
+
+
+This is an evaluation task. Do not develop or call an object detector. Use your own
+vision on the supplied image and the exact target in the queue. Run the Python
+helpers with python -B; this environment has Pillow. Do not inspect files
+outside this workspace, previous model results, original dataset annotations,
+benchmark websites, or image captions. Do not use SAM3, Qwen, external model
+endpoints, web search, subagents, or GT-based correction.
+Inputs and views
+The operator names a queue under batches/; process its queries in order. Run
+python -B record.py --next <queue> to see the next unsaved query.
+Open that query’s image with your image-reading tool. Inspect each image; do not
+guess detections by writing a script that invents coordinates. You are allowed to
+zoom in, make crops, tiles. However, you must do it fully on your own. You are
+NOT allowed to use any other models or write code. The image is already upright.
+Do not rotate or resize it. Coordinate origin is the top-left; use absolute pixels in the
+queue’s width and height. Count only the requested category and preserve its
+counting unit and qualifiers. Use visible evidence. A duplicate depiction/reflection
+of the same physical instance is not another instance; a target visible only through a
+mirror can still count. Shadows alone are not objects. Do not guess an expected
+total.
+Save every response immediately
+Create predictions/<query_id>/prediction.json in the format
+below. Empty instances and zero count are valid when no matching object is
+visible. Use one instance per localized object. Keep IDs consecutive starting at 1.
+{
+"query_id": "COPY_FROM_QUEUE",
+"status": "ok",
+"count": 1,
+"instances": [
+{
+"id": 1,
+"box_xyxy": [10, 15, 40, 55],
+"mask_polygons": [[[12, 17], [38, 17],
+[38, 53], [12, 53]]]
+}
+],
+"visual_summary": "Brief visible evidence and
+any counting ambiguity.",
+"uncertainties": [],
+"answer_explanation": "Short justification based on
+visible features and the requested target.",
+"method_summary": "Brief description of the
+counting approach actually used.",
+"tool_actions": [],
+"thinking_summary": {
+"status": "not_captured",
+"path": null,
+"source": null
+},
+"time": null
+}
+The coordinates above demonstrate the format only; never reuse them as
+predictions.
+mask_polygons is a list of visible-object outlines, each a list of [x,y] vertices.
+Trace actual visible boundaries; use multiple outlines for disconnected visible
+regions. These polygons will be rasterized into instance mask PNGs. Do not supply
+a rectangle as a mask just because you have a bounding box. Use null if an object
+mask cannot be supplied; record why in uncertainties. Polygons cannot
+encode holes in this format; record this limitation if relevant.
+Report your object count independently of localization completeness. Ideally it
+matches the number of instances, but do not fabricate boxes to force agreement. If
+you can count but cannot localize everything, keep the count and the boxes you can
+support, and note incomplete localization in uncertainties. Never silently
+truncate an instance list. For dense scenes, write the file in chunks if necessary and
+explicitly record any omitted localization.
+If you cannot inspect the image or make a count, save status="failed",
+count=null, instances=[], and a short reason. A missing/failed response is
+not a zero count. Do not substitute another model or repeatedly retry.
+Explain the answer and record observable actions
+Provide a concise explanation of the final answer, supported by visible evidence:
+• answer_explanation: 1–3 sentences describing which visible features
+match the target and any important exclusions, such as a shadow or a different
+category. Reference instance IDs or image regions when useful. Do not invent
+exclusions.
+• method_summary: 1–2 sentences naming the approach actually used, such as
+direct enumeration or inspecting spatial regions. Mention zoom/crops only if
+they were used. This is a high-level account of the procedure, not a detailed
+sequence of intermediate judgments.
+• tool_actions: a factual log of image views, zooms, crops or tiles actually
+used. Each entry should give action, image, and crop_xyxy (null for a
+full view), with an optional short note. Record crop bounds in the supplied full
+image’s pixels. Map predicted coordinates back to that same full-image frame.
+Use the actual tool history; do not describe imagined tool calls.
+• uncertainties: brief notes on occlusion, category ambiguity, duplicated
+depictions, incomplete localization or missing masks. An empty list is valid.
+Keep explanations short and tied to the image. They are answer justifications and
+self-reported method summaries; the tool history separately records what was
+executed. If an explanation or action detail is unavailable, say so rather than
+inventing it. These fields do not change the counting or scoring rules.
+In time, save measured wall-clock seconds from the first inspection of this image
+through saving and rendering its outputs. Use timestamps or available tool timings;
+use null if timing was not measured. Do not substitute a guessed duration or zero
+for an unavailable measurement. The timing field may be filled after rendering
+without changing the saved count or geometry.
+After saving, run: python -B record.py --render
+predictions/QUERY_ID/prediction.json. This checks formatting and
+creates overlay.png and one mask-NNNN.png for each supplied polygon
+mask. It does no object detection. Fix format mistakes without changing the visual
+judgment. Do not use rendered overlays as another perception pass. Existing
+predictions are final: skip them on resume.
+If you create a separate raw response file, preserve it without rewriting it.
+Preserve client-provided summarized thinking
+Keep the client’s native summarized-thinking display enabled. This project sets
+showThinkingSummaries:
+true in .claude/settings.json. The
+operator can expand thinking with Ctrl+O in the terminal client. Opus 5.5 uses
+adaptive thinking; keep the chosen effort level fixed for the experiment.
+The operator or a transcript-export tool should preserve any readable thinking
+summaries actually exposed by the client, unchanged, alongside the session
+transcript in transcripts/. These are platform-provided summaries, separate
+from the answer_explanation and method_summary written in the
+answer. The answering model may not have access to its displayed summary:
+generating or reconstructing that text is not part of the prediction task.
+thinking_summary is capture metadata, not a request to generate more text:
+• Initially leave status as not_captured, with null path and source.
+• After a real capture, the operator/exporter may set status to captured,
+path to the saved file, and source to client_export or visible_ui.
+• If the client exposes no readable summary, use unavailable. Do not attempt
+to recover redacted content, interpret opaque signatures, or replace it with an
+invented summary.
+The capture must identify its session and relevant turn/query IDs where known. If a
+summary spans several images, retain its session/turn scope instead of claiming that
+it describes only one image. A normal conversation export may omit thinking
+summaries; check the actual exported contents before marking them captured. The
+operator may update capture metadata after inference without changing saved
+counts or geometry.
+thinking.display:
+"summarized" is an API request option, not an
+instruction that CLAUDE.md can apply. In Claude Code use the supported client
+setting above; availability of readable summaries still depends on the installed
+client.
+Session record and limits
+At the beginning, save a copy of session-template.json under
+transcripts/ with the actual model ID shown by Claude Code, effort, CLI
+version/session ID where available, and queue name. Do not infer the backend
+model from an alias. If a field is unavailable, write unknown. Log model changes
+and unexpected extra tools or views; never silently mix models under one reported
+label. Since zooms/crops are allowed here, label the protocol
+claude_code_visual_inspection_v2 rather than
+claude_code_full_image_v1.
+Process only the requested queue. Stop at usage/context limits; saved results allow
+the next session to continue without repeating completed queries. Do not evade
+usage limits or use another account. Tell the operator what remains. Export the
+actual conversation with /export at the end of each session into
+transcripts/, if supported. Do not reconstruct a transcript from memory.
+Preserve only what the client actually exports and label it as a conversation
+transcript. Do not reconstruct unavailable content.
+Do not read scores or receive GT feedback until the chosen evaluation cohort is
+complete. Do not modify these instructions, inputs, or helper scripts.
+Figure 6. The full prompt for Claude Opus 5.5 that was used to compare with our Visual Thinking approach.
+
+
+B. Ablation experiments
+We evaluate the contributions of iterative VLM prompting, positive visual exemplars, and confidence aggregation
+weights on the FSCD-147 test split, while keeping all other settings intact. Tab. 11 reports counting accuracy,
+localization performance, and mean runtime per image.
+Table 11. Results of the ablations on the test split of FSCD-147.
+Method
+MAE ↓
+RMSE ↓
+Runtime (s) ↓
+AP ↑
+AP50 ↑
+Adaptive tiling with no VLM
+16.21
+131.54
+8.84
+43.45
+69.24
+Baseline Visual Thinking
+14.78
+129.37
+50.95
+44.28
+72.30
+One-shot VLM
+15.67
+126.26
+65.64
+42.94
+70.10
+No positive visual exemplars
+16.10
+130.06
+47.26
+39.46
+65.43
+One-shot VLM + no positive exemplars
+17.56
+129.87
+60.33
+39.25
+65.02
+Uniform aggregation weights
+14.50
+129.29
+48.85
+44.25
+72.33
+Adaptive tiling without VLM
+Adaptive tiling alone provides a strong baseline compared to vanilla SAM 3.
+Adding VLM-guided search reduces MAE from 16.21 to 14.78 and increases AP50 from 69.24 to 72.30. However,
+mean runtime increases from 8.84 to 50.95 seconds. Therefore, the VLM prompt refinement improves counting
+and localization at the cost of additional inference.
+One-shot vs. iterative VLM prompting
+The one-shot configuration queries the VLM before any SAM 3 pass,
+providing only the image and original target prompt and requesting 12 search phrases. These phrases are then
+processed without any further VLM prompt generation. Baseline Visual Thinking instead generates proposals
+iteratively using updated detections and search history. The iterative configuration achieves lower MAE (14.78
+vs. 15.67), higher AP and AP50, and lower runtime (50.95 vs. 65.64 seconds). One-shot prompting achieves
+lower RMSE (126.26 vs. 129.37). Overall, iterative prompting provides better average counting accuracy and
+localization with less inference time.
+Positive exemplars enabled vs. disabled
+Removing positive visual exemplars increases MAE from 14.78
+to 16.10 and RMSE from 129.37 to 130.06, while reducing AP from 44.28 to 39.46 and AP50 from 72.30 to
+65.43. Removing exemplars also worsens counting and localization in the one-shot configuration. Combining
+one-shot prompting with no exemplars produces the highest MAE (17.56) and lowest AP and AP50 among
+the evaluated configurations. These results support the contribution of positive exemplars under both proposal
+strategies. Disabling exemplars also modestly reduces runtime in both cases.
+Uniform aggregation weights
+We replace the semantic-breadth weights with uniform weights (wnarrow =
+wmoderate = wbroad = 1) while keeping the remaining pipeline unchanged. Uniform weights slightly reduce MAE
+from 14.78 to 14.50, while RMSE, AP, and AP50 remain nearly unchanged. Thus, breadth-based weighting
+provides no clear benefit on FSCD-147. One possible explanation is that our relatively small VLM sometimes
+assigns prompt-breadth labels inconsistently, making the weighting less reliable. Broad prompts can also produce
+correct detections that receive low confidence scores under narrow or moderate prompts, so downweighting their
+contributions may weaken useful evidence.
+C. Further Examples of Visual Thinking Results
+We illustrate more examples of predictions from vanilla SAM 3, Claude Opus 5.5 (with extra-high reasoning), and
+Visual Thinking on selected examples from FSCD-147, PixMo-Count, CARPK, OmniCount (Fruits), and Green
+Citruses datasets.
+
+
+SAM 3
+VISUAL 
+THINKING
+ORIGINAL
+(a) MARBLE
+GT: 23
+(b) TREE LOG
+GT: 216
+(f) NAIL POLISH
+GT: 211
+(c) BUCKET
+GT: 6
+(e) CAR
+GT: 103
+CLAUDE
+(d) KEYBOARD KEY
+GT: 103
+ORIGINAL
+CLAUDE
+SAM 3
+VISUAL THINKING
+(g) APPLE
+GT: 2
+ORIGINAL
+CLAUDE
+SAM 3
+VISUAL THINKING
+Figure 7. Examples of Visual Thinking improving counting and localization compared to SAM 3 and Claude Opus 5.5 (with
+extra-high reasoning effort) on FSCD-147, CARPK, PixMo-Count, and OmniCount (Fruits) datasets.
+
+
+SAM 3 (0 detected)
+VISUAL THINKING (20 detected)
+ORIGINAL
+CLAUDE (14 detected)
+(h) GREEN FRUIT
+GT: 17
+Figure 8. Example of Visual Thinking counting and localization compared to SAM 3 and Claude Opus 5.5 (with extra-high
+reasoning effort) on Green Citruses.
+
+
+SAM 3 (7 detected)
+VISUAL THINKING (25 detected)
+ORIGINAL
+CLAUDE (20 detected)
+(i) GREEN FRUIT
+GT: 34
+Figure 9. Example of Visual Thinking improving counting and localization compared to SAM 3 and Claude Opus 5.5 (with
+extra-high reasoning effort) on Green Citruses.

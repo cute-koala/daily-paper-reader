@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-11-29</span>
+      <span class="dpr-home-dashboard-kicker">2026-11-30</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 1 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 14 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>0</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>1</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>14</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-11-29 00:28:41 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-11-30 00:49:03 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日速读 1 篇，聚焦具身视觉跟踪中的运动条件世界建模（7.0/10）。最值得看的是把运动条件引入世界模型来提升跟踪预测的方向。建议普通读者先读摘要与实验部分，重点关注该方法在动态遮挡场景下的表现。</p>
+<p>今日速读14篇论文（无精读），焦点集中在视觉语言模型的视觉token压缩与空间定位两条主线。最值得看的是7.0分的RVLM与FP-Prune：前者用更少token换取更好的分辨率缩放与细粒度定位，后者从信息增益角度重思视觉token剪枝，配合PinGround把查询“钉”到点上做并行定位。建议普通读者先从FP-Prune的信息增益框架入手，再对照RVLM看效率与定位精度如何兼顾。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -91,12 +91,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">1 篇</strong>
+    <strong class="dpr-home-dashboard-count">14 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Motion Conditioned World Modeling for Embodied Visual Tracking">Motion Conditioned World Modeling for Embodied Visual Tracking</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="RVLM: Fewer Tokens, Better Resolution Scaling, Fine-Grained Spatial Grounding">RVLM: Fewer Tokens, Better Resolution Scaling, Fine-Grained Spatial Grounding</span></li><li><span class="dpr-home-dashboard-paper-title" title="FP-Prune: Rethinking Visual Token Pruning from an Information Gain Perspective">FP-Prune: Rethinking Visual Token Pruning from an Information Gain Perspective</span></li><li><span class="dpr-home-dashboard-paper-title" title="PinGround: Pinning Queries to Points for Parallel Grounding in Vision-Language Models">PinGround: Pinning Queries to Points for Parallel Grounding in Vision-Language Models</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">vot <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">vlm-research <strong>11</strong></span><span class="dpr-home-dashboard-tag">nl-img-seg <strong>3</strong></span></div>
 </section>
 </div>
 

@@ -1,0 +1,3234 @@
+Test-Time Latent Computation to Improve Visual Perception in
+Multimodal Large Language Models
+Chen Yang1, Zheng Fang1, Wenqi Fan2, Jun Xia1,B
+1The Hong Kong University of Science and Technology (Guangzhou)
+2The Hong Kong Polytechnic University
+cyang931@connect.hkust-gz.edu.cn; zfang723@connect.hkust-gz.edu.cn
+wenqifan03@gmail.com; junxia@hkust-gz.edu.cn
+Abstract
+Recent work on Large Language Models
+(LLMs) suggests that reasoning capabilities can
+be enhanced at test time not only through longer
+token-level reasoning traces, but also through
+additional computation in latent space. This
+raises a natural question for Multimodal Large
+Language Models (MLLMs): can additional
+computation in latent space improve visual per-
+ception at test time? In this work, we first ver-
+ify that MLLMs contain stable reusable layers
+that can be re-forwarded at inference time with-
+out disrupting normal generation. Based on
+this observation, we propose Look Back in the
+Latent Space (Lobals), a training-free decod-
+ing method that identifies the contiguous layer
+window with the strongest visual-token atten-
+tion and re-forwards through it, allowing the
+model to revisit visual evidence in latent space.
+We demonstrate that this latent-space revisit
+strategy can improve MLLMs’ performance
+across diverse multimodal settings, including
+general vision-language tasks, visual halluci-
+nation tasks, and vision-centric tasks. Code is
+available here.
+1
+Introduction
+Transformer language models are typically exe-
+cuted as a fixed sequence of layers, with each layer
+applied once during inference (Devlin et al., 2019;
+Brown et al., 2020; Liu et al., 2024a). Despite shar-
+ing the same architectural design, layers in Large
+Language Models (LLMs) exhibit structured func-
+tional differences across depth (Yu et al., 2026;
+Csordás et al., 2026; Sun et al., 2025; Geva et al.,
+2023; Yang et al., 2025). Probing studies show that
+linguistic information emerges progressively, with
+lower layers capturing surface features, middle lay-
+ers encoding syntactic and semantic abstractions,
+and higher layers becoming more tied to output pre-
+diction (Tenney et al., 2019; Jawahar et al., 2019).
+BCorresponding author: Jun Xia.
+Lens-based analyses further suggest that predic-
+tions are gradually refined along the layer stack, in-
+dicating that LLMs follow implicit computational
+trajectories during inference (Nostalgebraist, 2020;
+Belrose et al., 2023). Moreover, recent studies find
+that middle layers often form a shared semantic
+space, supporting their role as a central region for
+reasoning (Wu et al., 2025; Wendler et al., 2024;
+Ng, 2026b).
+This layer-wise structure has motivated recent ef-
+forts to increase computation in latent space instead
+of generating longer token-level reasoning traces.
+Training-based methods have explored recurrent
+and looped computation, showing that additional
+internal computation can strengthen reasoning by
+refining hidden representations before output gener-
+ation (Zhu et al., 2025; Geiping et al., 2026; Chen
+et al., 2025). While these approaches typically
+require specialized architectures or additional train-
+ing, some works (Ng, 2026a; Li et al., 2025) show
+that a frozen LLM can benefit from simply repeat-
+ing a contiguous block of middle layers at inference
+time. This suggests that middle layers may function
+as reusable latent thinking regions, and that revis-
+iting selected intermediate layers can provide an
+effective mechanism for strengthening reasoning
+without parameter updates.
+Current mainstream Multimodal Large Lan-
+guage Models (MLLMs) follow the LLaVA-style
+architecture (Liu et al., 2023), inheriting the Trans-
+former backbone of LLMs while introducing vi-
+sual tokens through a visual encoder and projection
+module (Bai et al., 2025; Chen et al., 2024b). Re-
+cent studies suggest that, similar to LLMs, MLLMs
+also exhibit structured layer-wise behavior: shal-
+low layers aggregate global visual information into
+token embeddings, middle layers are the primary
+region for cross-modal interactions between visual
+evidence and the query, and deep layers refine the
+integrated multimodal representation into output-
+oriented features (Yin et al., 2025a; Zhang et al.,
+1
+arXiv:2611.30480v1  [cs.CV]  23 Nov 2026
+
+
+(a)
+Normal forward pass
+Image
+Text
+Input
+tokens
+L1
+y
+Each layer is executed once; hidden states move only forward.
+(b)
+Latent-space revisit
+Image
+Text
+Input
+tokens
+L1
+Stable reusable region
+revisit window
+L2
+s
+e
+L
+s
+a
+b
+e
+y
+L
+Start/end layer of the reusable region
+The first layer where attention sink emerges
+The penultimate layer
+Figure 1: Illustration of latent-space revisit. (a) In a normal forward pass, hidden states are propagated layer by layer,
+and each transformer layer is executed only once. (b) In latent-space revisit, the hidden state from the penultimate
+layer is fed back into an earlier window within the stable reusable region.
+2025c; Kaduri et al., 2025).
+This raises a natural question: if the middle lay-
+ers of LLMs serve as key regions for thinking
+and can be revisited to improve reasoning, can
+MLLMs similarly enhance visual perception by
+re-forwarding through their visual-textual interac-
+tion regions? The answer is yes. As a first step, we
+verify that, similar to LLMs, MLLMs also contain
+stable reusable regions that can be re-forwarded
+at inference time while preserving normal genera-
+tion. These regions are mainly concentrated in the
+middle-to-late layers, as shown in Figure 1. More
+importantly, we observe a consistent pattern across
+different MLLMs: the reusable region starts from
+the first layer where the attention-sink pattern (Xiao
+et al., 2024) emerges and ends at the penultimate
+layer. For instance, in Qwen3-VL-8B (Bai et al.,
+2025), which contains 36 transformer decoder lay-
+ers, the stable reusable range spans layers 8 to 35.
+Based on this observation, we propose Look
+Back in the Latent Space (Lobals), a training-free
+decoding method for MLLMs. During generation,
+Lobals guides the model to revisit the latent re-
+gion that most strongly attends to visual evidence.
+Specifically, we measure the attention assigned to
+visual tokens across reusable layers at each de-
+coding step, identify the contiguous layer window
+with the highest visual-token attention ratio, and re-
+forward through this window. This lets the model
+look back at the image in latent space, strength-
+ening visual perception without modifying model
+parameters or introducing extra tools.
+Our contributions are summarized as follows:
+• We identify stable reusable regions in MLLMs
+where revisiting computation preserves nor-
+mal generation. Across models, these regions
+consistently span from the first layer exhibit-
+ing the attention-sink pattern to the penulti-
+mate layer. We further provide empirical evi-
+dence for why they can be safely reused.
+• We propose Lobals, a training-free decoding
+method that selects the contiguous layer win-
+dow with the strongest visual-token attention
+ratio and re-forwards through it to revisit vi-
+sual evidence in latent space.
+• Extensive experiments suggest that Lobals
+can improve MLLMs’ performance across
+diverse multimodal settings, including gen-
+eral vision-language tasks, visual hallucina-
+tion tasks, and vision-centric tasks, without
+2
+
+
+modifying model parameters or introducing
+extra tools.
+2
+Related Work
+Interpretability of LLMs and MLLMs. Recent
+interpretability studies suggest that transformer
+computation is not uniformly distributed across
+depth.
+In LLMs, probing and lens-based anal-
+yses show that linguistic features and token pre-
+dictions emerge progressively, with middle layers
+often serving as a semantic bottleneck or latent
+reasoning region (Wu et al., 2025; Nostalgebraist,
+2020; Wendler et al., 2024). In MLLMs, recent
+work extends this layer-wise view to cross-modal
+computation. Analyses of cross-modal information
+flow show that visual evidence is integrated un-
+evenly across depth, with the middle-to-late layers
+playing a particularly important role in multimodal
+interaction (Neo et al., 2025; Yin et al., 2025b;
+Zhang et al., 2025c; Kaduri et al., 2025; Wang
+et al., 2025a).
+Recurrent Computation in Language Mod-
+els. Recurrent computation in language models
+has evolved from memory recurrence for extend-
+ing context (Dai et al., 2019; Bulatov et al., 2022)
+to depth-wise recurrence and parameter sharing
+that reuse Transformer computation for iterative
+refinement (Dehghani et al., 2018; Ng and Wang,
+2024). Recent works further connect recurrence
+with test-time compute scaling in LLMs. One line
+of work trains models to perform additional compu-
+tation in latent space by recurrently applying shared
+or selected Transformer blocks, thereby increas-
+ing effective depth without proportional parameter
+growth (Geiping et al., 2026; Chen et al., 2025;
+Zhu et al., 2025). Complementary to these training-
+based methods, training-free approaches show that
+pretrained LLMs already contain reusable layer
+structures, where inference-time computation paths
+can be adapted by revisiting intermediate layers
+without modifying model weights (Li et al., 2025;
+Ng, 2026a). Compared with recurrent computa-
+tion in LLMs, recurrent computation in MLLMs
+remains underexplored. Lobals fills this gap by en-
+abling MLLMs to revisit visually grounded latent
+windows to improve visual perception in a training-
+free manner.
+3
+Observation
+We first investigate whether MLLMs contain la-
+tent regions that can be revisited without disrupt-
+ing normal generation. Specifically, we conduct
+this analysis on Qwen3-VL-2B/8B/32B (Bai et al.,
+2025) and InternVL3.5-14B (Wang et al., 2025b)
+to cover models with different scales and archi-
+tectures. For each model, we sample 500 images
+from COCO (Lin et al., 2014) and use the prompt
+"Describe the image." During the normal forward
+pass, we obtain the hidden state after layer n. We
+then feed this hidden state back into each possible
+earlier starting layer m ∈{1, . . . , n}, pass it again
+through the consecutive layers [m, n], and resume
+the standard forward computation from layer n + 1
+onward. The generated responses are evaluated by
+GPT-5.1 for fluency. If any sampled image leads
+to a non-fluent output, such as repetitive text or
+garbled characters, the corresponding revisit range
+is considered to disrupt normal generation.
+End layer
+Start layer
+Qwen3-VL-2B
+1
+3
+5
+7
+9
+11
+13
+15
+17
+19
+21
+23
+25
+27
+29
+31
+33
+35
+End layer
+1
+3
+5
+7
+9
+11
+13
+15
+17
+19
+21
+23
+25
+27
+29
+31
+33
+35
+Start layer
+Fluent
+Not fluent
+1
+3
+5
+7
+9
+11
+13
+15
+17
+19
+21
+23
+25
+27
+29
+31
+33
+35
+37
+39
+41
+43
+45
+47
+49
+51
+53
+55
+57
+59
+61
+63
+End layer
+1
+3
+5
+7
+9
+11
+13
+15
+17
+19
+21
+23
+25
+27
+29
+31
+33
+35
+37
+39
+41
+43
+45
+47
+49
+51
+53
+55
+57
+59
+61
+63
+Start layer
+Qwen3-VL-32B
+1
+3
+5
+7
+9
+11
+13
+15
+17
+19
+21
+23
+25
+27
+29
+31
+33
+35
+37
+39
+End layer
+1
+3
+5
+7
+9
+11
+13
+15
+17
+19
+21
+23
+25
+27
+29
+31
+33
+35
+37
+39
+Start layer
+InternVL3.5-14B
+1
+3
+5
+7
+9
+11
+13
+15
+17
+19
+21
+23
+25
+27
+1
+3
+5
+7
+9
+11
+13
+15
+17
+19
+21
+23
+25
+27
+Qwen3-VL-8B
+Figure 2: Fluency analysis of latent-space revisit across
+different MLLMs. Each cell represents a revisit range,
+where the hidden state after an endpoint layer is fed back
+into an earlier starting layer and the model then resumes
+normal decoding. Yellow indicates that all sampled
+generations are fluent, while blue indicates that at least
+one generation is non-fluent.
+The results are shown in Figure 2. We observe
+that each model contains its own stable reusable
+region. Specifically, the reusable range is [4, 27] for
+Qwen3-VL-2B, [8, 35] for Qwen3-VL-8B, [8, 63]
+for Qwen3-VL-32B, and [8, 39] for InternVL3.5-
+14B. In contrast, revisit ranges outside these re-
+gions can lead to abnormal generations. These
+results suggest that, similar to LLMs, MLLMs also
+contain stable reusable latent regions, while the ex-
+act location of such regions is model-dependent.
+We further conduct this analysis on additional
+datasets, with results reported in the appendix.
+We next study why these regions can be safely
+reused. Taking Qwen3-VL-8B as an example, we
+3
+
+
+123456789
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+36
+Layer
+123456789
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+36
+Layer
+First token cosine similarity
+123456789
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+36
+Layer
+123456789
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+36
+Layer
+Generated tokens cosine similarity
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+36
+Layer
+123456789
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+36
+Layer
+All tokens cosine similarity
+0
+5
+10
+15
+20
+25
+30
+35
+Layer
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+Attention ratio
+Generated token attention ratio
+First token
+Visual tokens
+Query tokens
+−1.00
+−0.75
+−0.50
+−0.25
+0.00
+0.25
+0.50
+0.75
+1.00
+−1.00
+−0.75
+−0.50
+−0.25
+0.00
+0.25
+0.50
+0.75
+1.00
+−1.00
+−0.75
+−0.50
+−0.25
+0.00
+0.25
+0.50
+0.75
+1.00
+Figure 3: Layer-wise cosine similarity of hidden states
+and attention distribution in Qwen3-VL-8B (Bai et al.,
+2025).
+analyze the layer-wise hidden-state cosine similar-
+ity and attention distribution. As shown in Figure 3,
+the stable reusable region exhibits strong represen-
+tational consistency across different token types.
+In particular, we observe a sharp change in the co-
+sine similarity of the first-token hidden state around
+layer 7, while layer 8 exactly corresponds to the
+starting point of the reusable region. This transition
+also coincides with the first emergence of a strong
+attention-sink pattern, where generated tokens be-
+gin to allocate a large fraction of attention to the
+first token. Prior studies have shown that attention
+sinks can serve as global aggregation anchors and
+indicate a qualitative change in the internal state of
+transformer models (Queipo-de Llano et al., 2025;
+Su et al., 2026). Therefore, the first appearance
+of the attention sink provides a natural signal for
+identifying the beginning of the stable reusable re-
+gion. The endpoint of the reusable region is also
+consistent across models: it is always the penul-
+timate layer. This is reasonable because the final
+layer is more directly coupled with the output pre-
+diction head and tends to convert the refined latent
+representation into logits. As a result, revisiting
+the final layer can more easily perturb the output-
+oriented representation and disrupt normal genera-
+tion. Based on these observations, we identify the
+stable reusable region as the interval between the
+first layer where the attention sink emerges and the
+penultimate layer. Similar phenomena are observed
+in the other models, with detailed results provided
+in the appendix.
+We further examine whether re-forwarding
+within the stable reusable region significantly
+changes the original hidden state. For Qwen3-VL-
+8B, we take the hidden state at the endpoint of
+the reusable region, i.e., the penultimate layer, and
+randomly feed it back into previous reusable-layer
+windows within layers [8, 35], where each window
+has a length of 9. The results are summarized in
+Table 1. The resulting hidden state remains highly
+similar to the original one, with an average cosine
+similarity of 0.996. In contrast, feeding the same
+hidden state back into layer 7 leads to a much larger
+change, with the similarity dropping to 0.671. Re-
+forwarding it through early-layer windows within
+layers [1, 6] causes a stronger perturbation, reduc-
+ing the average similarity to 0.277.
+Revisit region
+Cosine similarity
+Reusable region [8, 35]
+0.996
+Layer 7
+0.671
+Early-layer region [1, 6]
+0.277
+Table 1: Cosine similarity between the original hidden
+state and the hidden state after re-forwarding through
+different regions in Qwen3-VL-8B (Bai et al., 2025).
+These results suggest that different depth regions
+of MLLMs play distinct functional roles.
+The
+middle-to-late reusable region primarily performs
+progressive refinement over an already formed mul-
+timodal representation, which is consistent with
+prior findings on the functional organization of
+transformer layers (Sun et al., 2025; Wu et al.,
+2025). Re-forwarding through this region does
+not substantially alter the semantic state; instead,
+it provides additional computation to further refine
+the hidden representation. This property makes the
+stable reusable region a suitable latent space for
+repeated inference and motivates our method to let
+the model look back within this region.
+4
+Method
+Based on the observations above, we propose Look
+Back in the Latent Space (Lobals), a training-free
+decoding method that revisits the most visually
+grounded part of the stable reusable latent band dur-
+ing generation. For an MLLM with L decoder lay-
+ers, we first identify a reusable band R = [s, e] for
+each model, where s is the first layer in which the
+attention-sink pattern emerges and e is the penulti-
+mate layer.
+At each decoding step t, Lobals performs a nor-
+mal forward pass and measures how strongly each
+4
+
+
+layer in R attends to the visual tokens. The visual-
+attention ratio at layer ℓis computed as
+α(ℓ)
+t
+= 1
+H
+H
+X
+h=1
+X
+j∈V
+A(ℓ)
+t,h,j,
+ℓ∈R,
+(1)
+where V is the set of visual-token positions, A(ℓ)
+t,h,j
+is the attention weight from the current token at
+decoding step t to position j in head h of layer
+ℓ, and H is the number of attention heads. This
+score measures the fraction of attention allocated
+to visual evidence at each reusable layer.
+Given a fixed window length k, Lobals evaluates
+every contiguous window within the reusable band
+and selects the one with the largest accumulated
+visual-attention ratio:
+W ⋆
+t = arg
+max
+W⊆R,|W|=k
+X
+ℓ∈W
+α(ℓ)
+t .
+(2)
+The selected window W ⋆
+t = [at, bt] corresponds to
+the local computation region that is most strongly
+grounded in the image at decoding step t, where
+bt = at + k −1.
+After identifying the visually grounded window,
+Lobals performs a latent-space revisit. Specifically,
+the hidden state obtained after the endpoint of the
+reusable band in the normal forward pass, h(e)
+t , is
+fed back into the starting layer at of the selected
+window W ⋆
+t = [at, bt]. The model then re-executes
+the layers from at to bt, producing a refined hid-
+den state. This refined hidden state is subsequently
+passed to the final layer after e. Thus, instead of
+directly following the original single-pass compu-
+tation path
+h(s−1)
+t
+→h(s)
+t
+→· · · →h(e)
+t
+→h(L)
+t
+,
+(3)
+Lobals inserts a look-back latent computation
+within the model’s normal forward pass:
+h(s)
+t
+→· · · →h(e)
+t
+→W ⋆
+t →h(L)
+t
+.
+(4)
+This design enables the model to spend addi-
+tional computation on the latent region that is most
+attentive to visual evidence before producing the
+final output-oriented representation. Since the se-
+lected window lies inside the stable reusable region,
+the revisit operation refines the multimodal rep-
+resentation without disrupting the semantic state,
+thereby improving visual perception in a training-
+free manner.
+5
+Experiments
+5.1
+Experimental Setup
+Benchmarks. We evaluate Lobals on six multi-
+modal benchmarks covering complementary as-
+pects of vision-language understanding. MME (Fu
+et al., 2025), MMStar (Chen et al., 2024a), and
+RealWorldQA (xAI, 2024) are used to evaluate
+general multimodal understanding. POPE, based
+on MS-COCO (Li et al., 2023), and MMHal-
+Bench (Sun et al., 2024) are used to evaluate visual
+hallucination. MMVP (Tong et al., 2024) is used
+to evaluate vision-centric understanding.
+Models.
+We conduct experiments on three
+state-of-the-art open-weight MLLMs with dif-
+ferent scales and architectures: Qwen3-VL-2B,
+Qwen3-VL-8B (Bai et al., 2025), and InternVL3.5-
+14B (Wang et al., 2025b). We compare Lobals with
+three representative training-free decoding meth-
+ods: Visual Contrastive Decoding (VCD) (Leng
+et al., 2024), Pay Attention to Image (PAI) (Liu
+et al., 2024b), and Visual Amplification Fusion
+(VAF) (Yin et al., 2025a).
+Implementation details. Unless otherwise spec-
+ified, we set the window length to k = 3 for Qwen3-
+VL-2B, k = 9 for Qwen3-VL-8B, and k = 9 for
+InternVL3.5-14B. During inference, we use deter-
+ministic decoding with a temperature of 0 and set
+top-p to 1.0. We use LMMS-EVAL (Zhang et al.,
+2025a) for evaluation, and all experiments are run
+on NVIDIA H200 GPUs. More details about im-
+plementation and runtime overhead are provided in
+the appendix.
+5.2
+Main Results
+Table 2 compares Lobals with the base models and
+three representative training-free decoding meth-
+ods. Lobals achieves the best or tied-best average
+performance on all three backbones, demonstrating
+strong overall competitiveness. More importantly,
+Lobals improves upon or matches the correspond-
+ing base model on every reported metric, whereas
+each competing method causes performance degra-
+dation in at least one setting. These results in-
+dicate that Lobals achieves competitive and com-
+paratively stable improvements across models and
+benchmarks.
+For general multimodal understanding, Lobals
+achieves consistent improvements over the base
+models on RealWorldQA, MMStar, and MME. The
+advantage is particularly clear on MME, where
+Lobals achieves the best performance on Qwen3-
+5
+
+
+Model
+Method
+RealWorldQA
+MMStar
+MME
+POPE
+MMHal
+MMVP
+Average
+Acc. ↑
+Avg. ↑
+Score ↑
+Acc. ↑
+Score ↑
+Hall. Rate ↓
+Acc. ↑
+↑
+Qwen3-VL-2B
+Base
+63.92
+53.46
+2019.80
+89.96
+3.58
+44.21%
+71.67
+68.47
+VCD
+64.71
+54.73
+2044.34
+89.96
+3.90
+37.50%
+74.33
+70.29
+PAI
+60.00
+53.43
+1990.46
+90.31
+3.68
+45.83%
+75.00
+68.53
+VAF
+63.66
+54.95
+2009.18
+89.04
+3.48
+43.75%
+78.33
+69.29
+Lobals
+64.71
+54.64
+2032.10
+89.97
+3.93
+35.53%
+74.33
+70.29
+Qwen3-VL-8B
+Base
+69.02
+63.59
+2368.80
+88.90
+4.53
+30.53%
+79.00
+76.77
+VCD
+69.93
+64.57
+2378.90
+89.11
+4.64
+27.08%
+82.33
+78.04
+PAI
+68.63
+64.68
+2323.12
+89.02
+4.30
+35.11%
+84.00
+76.83
+VAF
+70.20
+63.18
+2354.72
+89.52
+4.67
+26.04%
+81.67
+77.75
+Lobals
+69.93
+64.22
+2409.30
+89.26
+4.62
+29.47%
+82.33
+78.13
+InternVL3.5-14B
+Base
+69.02
+67.03
+2379.20
+85.88
+4.25
+23.96%
+80.67
+76.40
+VCD
+69.02
+67.04
+2379.18
+85.88
+4.27
+21.88%
+80.67
+76.46
+PAI
+69.28
+67.71
+2368.89
+86.67
+3.82
+36.46%
+81.67
+75.60
+VAF
+69.93
+66.96
+2315.82
+85.34
+4.29
+21.88%
+79.67
+76.02
+Lobals
+69.93
+67.09
+2389.40
+85.99
+4.30
+21.88%
+80.67
+76.78
+Table 2: Main results of Lobals. MME is normalized by 2800 and the MMHal-Bench score by 6 when computing
+the average score. The best results are highlighted in bold, and the second-best are underlined.
+VL-8B and InternVL3.5-14B. Lobals also im-
+proves vision-centric perception and hallucination
+mitigation. It improves MMVP performance on
+both Qwen3-VL models and improves POPE accu-
+racy across all three backbones. On MMHal-Bench,
+Lobals consistently increases the score while reduc-
+ing the hallucination rate relative to the base model,
+achieving the best results on Qwen3-VL-2B and
+InternVL3.5-14B. Overall, Lobals provides com-
+petitive performance across diverse benchmarks
+while avoiding the degeneration observed in the
+compared training-free decoding methods.
+5.3
+Ablation Studies
+Window Selection
+Acc. ↑
+F1 ↑
+Start
+89.08
+88.44
+Middle
+89.01
+88.45
+End
+88.26
+87.32
+Random
+89.17
+88.63
+Visually grounded
+89.26
+88.75
+Table 3: Ablation on revisit window selection for
+Qwen3-VL-8B on POPE. Random results are averaged
+over three runs.
+We conduct ablation studies to analyze whether
+the improvement of Lobals comes from simply
+adding extra computation within the reusable re-
+gion, or from adaptively revisiting the visually
+grounded latent window. We compare Lobals with
+four baselines. The Start strategy always selects the
+Model
+Method
+RealWorldQA ↑
+POPE ↑
+MME ↑
+Qwen3-VL-8B
+Base
+69.02
+88.90
+2368.80
+Random
+69.89
+89.17
+2416.61
+Lobals
+69.93
+89.26
+2409.30
+Qwen3-VL-2B
+Base
+63.92
+89.96
+2019.80
+Random
+63.53
+89.85
+2021.84
+Lobals
+64.71
+89.97
+2032.10
+InternVL3.5-14B
+Base
+69.02
+85.88
+2379.20
+Random
+69.37
+85.94
+2385.38
+Lobals
+69.93
+85.99
+2389.40
+Table 4: Comparison of random and visually grounded
+window selection across models and benchmarks.
+first feasible window in the stable reusable region.
+The End strategy selects the last feasible window
+whose endpoint is aligned with the endpoint of the
+reusable region. The Middle strategy selects the
+window located near the center of the feasible win-
+dow range. The Random strategy randomly sam-
+ples a feasible window from the reusable region,
+and we report the average result over three runs.
+Unlike these fixed or random strategies, the Visu-
+ally grounded strategy used by Lobals dynamically
+selects the contiguous window with the largest ac-
+cumulated visual-token attention ratio at each de-
+coding step.
+The Random strategy performs competitively on
+POPE with Qwen3-VL-8B, suggesting that multi-
+ple windows within the stable reusable region can
+provide useful additional computation. However,
+the visually grounded strategy still achieves the
+best result. To test whether this advantage gener-
+6
+
+
+Question: How many oysters can you see in the photo?
+GT answer: There are five oysters visible in the photo.
++Lobals:
+In the photo, there are five oysters visible. 
+To elaborate, let's take a closer look:
+1. Top Left: There is a large oyster towards the top left of the plate. 
+2. Top Right: Adjacent to the first, there is another sizable oyster on the top right. 
+3. Bottom Left: Below the top left oyster, there is a smaller oyster. 
+4. Bottom Center: In the middle of the plate, there is another oyster partially overlapping the one at 
+the bottom left.
+5. Bottom Right: To the right of the bottom center oyster, there is a partially visible oyster.
+The oysters are spread out on the plate, with some overlapping slightly. Each oyster shell is distinct, 
+making it easier to count them individually. So, the total count comes to five oysters on the plate.
+Qwen3-VL-8B:
+Based on a careful examination of the image, I can identify six oysters.
+Here is the breakdown:
+Foreground, bottom right: One oyster is very prominent in the foreground, with its white shell and 
+meat clearly visible.
+Left of foreground: Another oyster is visible just to the left of the foreground one.
+Top left: A third oyster is positioned in the upper-left portion of the plate.
+Top right: A fourth oyster is located in the upper-right portion of the plate.
+Right side, partially obscured: A fifth oyster is visible on the right side, partially overlapping the one 
+above it.
+Background, top center: A sixth oyster can be seen in the background, nestled between the top-left 
+and top-right oysters.
+The lemon wedge is also visible, but it is not an oyster. Therefore, there are six oysters in the photo.
+Question: What is the weather like in the image?
+GT answer: In the image, the weather appears to be either sunny or cloudy.
++Lobals:
+Based on the visual information in the image, the weather appears to be overcast and cloudy.
+Here are the key indicators:
+The sky is a uniform light gray color, with no visible sun or direct light.
+There are no shadows on the buildings or the street, which suggests that the sun is not 
+shining directly.
+The overall lighting is flat and diffused, which is typical of an overcast day.
+Therefore, the weather is likely cloudy and possibly cool.
+Qwen3-VL-2B:
+Based on the visual information in the image, the weather appears to be overcast and cloudy.
+Here are the key indicators:
+The sky is a uniform bright white or light gray, with no visible sun or blue patches.
+There are no shadows on the buildings or the street, which suggests that the sun is not 
+directly shining.
+The overall lighting is flat and diffused, which is typical of an overcast day.
+Therefore, the weather is likely cloudy and possibly rainy, as the sky appears to be completely 
+covered.
+Figure 4: Case studies of Lobals on Qwen3-VL.
+alizes, we further compare random and visually
+grounded selection across models and benchmarks
+in Table 4. Lobals outperforms random selection
+in eight of the nine settings and never falls below
+the corresponding base model, whereas random
+selection degrades Qwen3-VL-2B on both Real-
+WorldQA and POPE. These results suggest that
+re-forwarding within the stable reusable region pro-
+vides the underlying opportunity for improvement,
+but arbitrarily allocating the additional computation
+is not always reliable. By dynamically selecting
+the window with the strongest visual-token atten-
+tion, Lobals produces more reliable gains across
+different settings. Appendix E reports an expanded
+comparison of all four selection baselines across
+three models and five benchmarks.
+5.4
+Case Studies
+Figure 4 presents two qualitative examples from
+MMHal-Bench (Sun et al., 2024) to illustrate how
+Lobals affects visual perception. In the first exam-
+ple, the question asks the model to count the num-
+ber of oysters in the image. The baseline Qwen3-
+VL-8B predicts six oysters and introduces an ad-
+ditional “background” oyster between the two up-
+per oysters. In contrast, Lobals correctly answers
+that there are five oysters and provides a spatially
+grounded explanation by enumerating the visible
+oysters according to their positions on the plate.
+This example shows that Lobals can reduce object-
+level hallucination in fine-grained counting scenar-
+ios, especially when objects are partially overlap-
+ping or visually cluttered.
+The second example focuses on weather recog-
+nition. Although the baseline Qwen3-VL-2B cor-
+rectly observes an overcast sky, it further infers
+that the weather is “possibly rainy,” which is not
+directly supported by the image. Lobals yields a
+more conservative and visually faithful response:
+it identifies the sky as cloudy from visible cues
+such as the gray sky and diffused lighting, while
+avoiding the unsupported rainy-weather inference.
+This suggests that Lobals improves correctness and
+better grounds explanations in the image.
+7
+
+
+5.5
+Sensitivity to Window Length
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+k
+86.00%
+86.20%
+86.40%
+86.60%
+86.80%
+87.00%
+Mean Accuracy
+Qwen3-VL-2B
+1
+3
+5
+7
+9
+11
+k
+87.00%
+87.20%
+87.40%
+87.60%
+87.80%
+Mean Accuracy
+Qwen3-VL-8B
+Figure 5: Sensitivity to the revisit window length k on
+POPE-GQA.
+The revisit window length k determines the
+number of layers revisited at each decoding step,
+thereby controlling the amount of additional latent
+computation introduced by Lobals. We evaluate
+different values of k on POPE-GQA for the models
+used in our main experiments, with the results for
+InternVL3.5-14B reported in the appendix.
+As shown in Figure 5, Lobals is generally stable
+across a range of window lengths, but the optimal
+choice of k is model-dependent. Qwen3-VL-2B
+achieves its best performance with a relatively short
+window (k = 3), while Qwen3-VL-8B obtains bet-
+ter results with a longer window (k = 9). However,
+performance does not improve monotonically as k
+increases. Increasing the window length beyond
+the optimal value does not lead to better perfor-
+mance.
+5.6
+Attention Analysis During Latent Revisit
+To characterize how latent-space revisit is associ-
+ated with changes in visual attention, we analyze
+the attention distribution of the last token before,
+during, and after the revisit process. Specifically,
+we use Qwen3-VL-8B as a representative model,
+take the hidden state after layer 35, and feed it
+back into the selected middle-layer window. We
+then measure how the last token allocates attention
+to the first token, visual tokens, and query tokens
+during the original and revisit passes.
+As shown in Figure 6, the normal forward pass
+exhibits a clear attention-sink pattern. After the
+attention sink first emerges around layer 8, a large
+fraction of attention is consistently assigned to the
+first token. Meanwhile, attention to visual tokens
+remains relatively low and further decreases as the
+model proceeds to deeper layers.
+The revisit process substantially changes this
+allocation pattern. When the hidden state is re-
+injected into the revisit window, the dominance of
+the first token is greatly reduced. Across revisit
+layers R13 to R21, the average first-token attention
+drops to 15.6%, whereas the average visual-token
+attention increases to 51.7%, making visual tokens
+the dominant attention target.
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+R13
+R14
+R15
+R16
+R17
+R18
+R19
+R20
+R21
+36
+Layer
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+0.8
+Attention ratio
+First token
+Visual tokens
+Query tokens
+Figure 6: Attention distribution of the last token before,
+during, and after the revisit process on Qwen3-VL-8B.
+The shaded region denotes the revisit window.
+This observation provides a plausible explana-
+tion for the effectiveness of Lobals. The revisit
+window reopens a visually interactive latent re-
+gion, allowing the model to refresh its access to
+image information before continuing to the final
+output-oriented layers. This may help strengthen
+visual perception at a stage where the normal for-
+ward pass has already shifted much of its attention
+away from visual tokens. This is consistent with
+recent methods for mitigating hallucination, which
+seek to improve visual faithfulness by strengthen-
+ing the model’s attention to visual tokens (Liu et al.,
+2024b; Yin et al., 2025a; Yang et al., 2026). Lob-
+als achieves a related effect through latent-space
+re-forwarding, without directly modifying atten-
+tion weights. It should be noted that visual-token
+attention is not a causal measure of visual ground-
+ing; we therefore interpret this analysis only as
+correlational evidence consistent with the proposed
+mechanism.
+6
+Conclusion
+In this work, we investigate whether MLLMs can
+revisit previous layers during inference and benefit
+from such additional latent computation. We show
+that MLLMs contain stable reusable regions ex-
+tending from the first layer exhibiting the attention-
+sink pattern to the penultimate layer, where re-
+forwarding preserves normal generation. Based
+on this observation, we propose Lobals, a training-
+free decoding method that dynamically selects the
+most visually grounded window and re-forwards
+through it to strengthen visual evidence before final
+prediction. Experiments across diverse multimodal
+settings show that Lobals can improve visual per-
+ception without modifying model parameters or
+introducing extra tools.
+8
+
+
+Limitations
+Although Lobals improves visual perception in a
+training-free manner, it has three limitations. First,
+our current method selects the revisit window based
+on the visual-attention ratio. While this provides a
+simple and effective heuristic for identifying visu-
+ally grounded layers, attention may not fully reflect
+how much the model actually relies on visual to-
+kens during generation (Wen et al., 2025; Zhang
+et al., 2025b). Therefore, the selected window may
+not always be optimal.
+Second, we identify the stable reusable region
+based on the first layer where the attention-sink
+pattern emerges. This criterion works well for
+the models studied in this paper, but it may not
+generalize to all future MLLMs. Recent model
+designs may mitigate or weaken attention-sink be-
+haviors, making this signal less reliable (Qiu et al.,
+2025; Team, 2025). For such models, a new model-
+agnostic method is needed to determine the stable
+reusable region.
+Third, the revisit window length k is a model-
+specific hyperparameter that requires selection. Au-
+tomatically determining or dynamically adapting k
+during inference is an important direction for future
+work.
+References
+Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen,
+Xionghui Chen, Zesen Cheng, Lianghao Deng, Wei
+Ding, Chang Gao, Chunjiang Ge, Wenbin Ge, Zhi-
+fang Guo, Qidong Huang, Jie Huang, Fei Huang,
+Binyuan Hui, Shutong Jiang, Zhaohai Li, Mingsheng
+Li, and 45 others. 2025. Qwen3-vl technical report.
+Preprint, arXiv:2511.21631.
+Nora Belrose, Igor Ostrovsky, Lev McKinney, Zach Fur-
+man, Logan Smith, Danny Halawi, Stella Biderman,
+and Jacob Steinhardt. 2023. Eliciting latent predic-
+tions from transformers with the tuned lens. arXiv
+preprint arXiv:2303.08112.
+Tom Brown, Benjamin Mann, Nick Ryder, Melanie
+Subbiah, Jared D Kaplan, Prafulla Dhariwal, Arvind
+Neelakantan, Pranav Shyam, Girish Sastry, Amanda
+Askell, Sandhini Agarwal, Ariel Herbert-Voss,
+Gretchen Krueger, Tom Henighan, Rewon Child,
+Aditya Ramesh, Daniel Ziegler, Jeffrey Wu, Clemens
+Winter, and 12 others. 2020. Language models are
+few-shot learners. In Advances in Neural Information
+Processing Systems, volume 33, pages 1877–1901.
+Curran Associates, Inc.
+Aydar Bulatov, Yury Kuratov, and Mikhail Burtsev.
+2022.
+Recurrent memory transformer.
+In Ad-
+vances in Neural Information Processing Systems,
+volume 35, pages 11079–11091. Curran Associates,
+Inc.
+Lin Chen, Jinsong Li, Xiaoyi Dong, Pan Zhang, Yuhang
+Zang, Zehui Chen, Haodong Duan, Jiaqi Wang,
+Yu Qiao, Dahua Lin, and Feng Zhao. 2024a. Are we
+on the right way for evaluating large vision-language
+models? In Advances in Neural Information Process-
+ing Systems, volume 37, pages 27056–27087. Curran
+Associates, Inc.
+Yilong Chen, Junyuan Shang, Zhenyu Zhang, Yanxi Xie,
+Jiawei Sheng, Tingwen Liu, Shuohuan Wang, Yu Sun,
+Hua Wu, and Haifeng Wang. 2025. Inner thinking
+transformer: Leveraging dynamic depth scaling to
+foster adaptive internal thinking.
+In Proceedings
+of the 63rd Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers),
+pages 28241–28259.
+Zhe Chen, Jiannan Wu, Wenhai Wang, Weijie Su, Guo
+Chen, Sen Xing, Muyan Zhong, Qinglong Zhang,
+Xizhou Zhu, Lewei Lu, Bin Li, Ping Luo, Tong Lu,
+Yu Qiao, and Jifeng Dai. 2024b.
+Internvl: Scal-
+ing up vision foundation models and aligning for
+generic visual-linguistic tasks. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), pages 24185–24198.
+Róbert Csordás, Christopher D Manning, and Chris
+Potts. 2026. Do language models use their depth effi-
+ciently? Advances in Neural Information Processing
+Systems, 38:160313–160362.
+Zihang Dai, Zhilin Yang, Yiming Yang, Jaime Car-
+bonell, Quoc Le, and Ruslan Salakhutdinov. 2019.
+Transformer-XL: Attentive language models beyond
+a fixed-length context. In Proceedings of the 57th
+Annual Meeting of the Association for Computational
+Linguistics, pages 2978–2988, Florence, Italy. Asso-
+ciation for Computational Linguistics.
+Mostafa Dehghani, Stephan Gouws, Oriol Vinyals,
+Jakob Uszkoreit, and Lukasz Kaiser. 2018. Universal
+transformers. CoRR, abs/1807.03819.
+Jacob Devlin, Ming-Wei Chang, Kenton Lee, and
+Kristina Toutanova. 2019. Bert: Pre-training of deep
+bidirectional transformers for language understand-
+ing. In Proceedings of the 2019 conference of the
+North American chapter of the association for com-
+putational linguistics: human language technologies,
+volume 1 (long and short papers), pages 4171–4186.
+Chaoyou Fu, Peixian Chen, Yunhang Shen, Yulei
+Qin, Mengdan Zhang, Xu Lin, Jinrui Yang, Xiawu
+Zheng, Ke Li, Xing Sun, Yunsheng Wu, Rongrong Ji,
+Caifeng Shan, and Ran He. 2025. Mme: A compre-
+hensive evaluation benchmark for multimodal large
+language models. Preprint, arXiv:2306.13394.
+Jonas Geiping, Sean McLeish, Neel Jain, John Kirchen-
+bauer, Siddharth Singh, Brian Bartoldson, Bhavya
+Kailkhura, Abhinav Bhatele, and Tom Goldstein.
+2026. Scaling up test-time compute with latent rea-
+soning: A recurrent depth approach. Advances in
+9
+
+
+Neural Information Processing Systems, 38:41340–
+41391.
+Mor Geva, Jasmijn Bastings, Katja Filippova, and Amir
+Globerson. 2023. Dissecting recall of factual associa-
+tions in auto-regressive language models. In Proceed-
+ings of the 2023 Conference on Empirical Methods in
+Natural Language Processing, pages 12216–12235.
+Ganesh Jawahar, Benoît Sagot, and Djamé Seddah.
+2019. What does bert learn about the structure of
+language? In Proceedings of the 57th annual meet-
+ing of the association for computational linguistics,
+pages 3651–3657.
+Dongfu Jiang, Xuan He, Huaye Zeng, Cong Wei, Max
+Ku, Qian Liu, and Wenhu Chen. 2024. Mantis: In-
+terleaved multi-image instruction tuning. Preprint,
+arXiv:2405.01483.
+Omri Kaduri, Shai Bagon, and Tali Dekel. 2025. What’s
+in the image? a deep-dive into the vision of vision
+language models. In Proceedings of the Computer
+Vision and Pattern Recognition Conference, pages
+14549–14558.
+Sicong Leng, Hang Zhang, Guanzheng Chen, Xin
+Li, Shijian Lu, Chunyan Miao, and Lidong Bing.
+2024. Mitigating object hallucinations in large vision-
+language models through visual contrastive decod-
+ing. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition, pages
+13872–13882.
+Yifan Li, Yifan Du, Kun Zhou, Jinpeng Wang, Xin
+Zhao, and Ji-Rong Wen. 2023. Evaluating object
+hallucination in large vision-language models. In
+Proceedings of the 2023 conference on empirical
+methods in natural language processing, pages 292–
+305.
+Ziyue Li, Yang Li, and Tianyi Zhou. 2025. Skip a layer
+or loop it? test-time depth adaptation of pretrained
+llms. Preprint, arXiv:2507.07996.
+Tsung-Yi Lin, Michael Maire, Serge Belongie, James
+Hays, Pietro Perona, Deva Ramanan, Piotr Dollár,
+and C Lawrence Zitnick. 2014.
+Microsoft coco:
+Common objects in context. In European confer-
+ence on computer vision, pages 740–755. Springer.
+Haotian Liu, Chunyuan Li, Yuheng Li, Bo Li, Yuanhan
+Zhang, Sheng Shen, and Yong Jae Lee. 2024a. Llava-
+next: Improved reasoning, ocr, and world knowledge.
+Haotian Liu, Chunyuan Li, Qingyang Wu, and Yong Jae
+Lee. 2023. Visual instruction tuning. Advances in
+neural information processing systems, 36:34892–
+34916.
+Shi Liu, Kecheng Zheng, and Wei Chen. 2024b. Pay-
+ing more attention to image: A training-free method
+for alleviating hallucination in lvlms. In European
+Conference on Computer Vision, pages 125–140.
+Springer.
+Clement Neo, Luke Ong, Philip Torr, Mor Geva, David
+Krueger, and Fazl Barez. 2025. Towards interpret-
+ing visual information processing in vision-language
+models. In International Conference on Learning
+Representations, volume 2025, pages 57172–57189.
+David Noel Ng. 2026a. LLM Neuroanatomy: How
+i topped the LLM leaderboard without changing a
+single weight. Blog post. Accessed: 2026-05-08.
+David Noel Ng. 2026b. LLM Neuroanatomy III: Why
+RYS works – the language-agnostic middle. Blog
+post. Accessed: 2026-05-08.
+Kei-Sing Ng and Qingchen Wang. 2024.
+Loop
+neural networks for parameter sharing.
+Preprint,
+arXiv:2409.14199.
+Nostalgebraist.
+2020.
+Interpreting
+gpt:
+The
+logit
+lens.
+https://www.
+lesswrong.com/posts/AcKRB8wDpdaN6v6ru/
+interpreting-gpt-the-logit-lens.
+Less-
+Wrong blog post.
+Zihan Qiu, Zekun Wang, Bo Zheng, Zeyu Huang,
+Kaiyue Wen, Songlin Yang, Rui Men, Le Yu, Fei
+Huang, Suozhi Huang, Dayiheng Liu, Jingren Zhou,
+and Junyang Lin. 2025. Gated attention for large lan-
+guage models: Non-linearity, sparsity, and attention-
+sink-free. In Advances in Neural Information Pro-
+cessing Systems, volume 38, pages 100092–100118.
+Curran Associates, Inc.
+Enrique Queipo-de Llano, Álvaro Arroyo, Federico Bar-
+bero, Xiaowen Dong, Michael Bronstein, Yann Le-
+Cun, and Ravid Shwartz-Ziv. 2025. Attention sinks
+and compression valleys in llms are two sides of the
+same coin. arXiv preprint arXiv:2510.06477.
+Amanpreet Singh,
+Vivek Natarajan,
+Meet Shah,
+Yu Jiang, Xinlei Chen, Dhruv Batra, Devi Parikh,
+and Marcus Rohrbach. 2019. Towards vqa models
+that can read. In 2019 IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR),
+pages 8309–8318.
+Zunhai Su, Hengyuan Zhang, Wei Wu, Yifan Zhang,
+Yaxiu Liu, He Xiao, Qingyao Yang, Yuxuan Sun,
+Rui Yang, Chao Zhang, Keyu Fan, Weihao Ye, Jing
+Xiong, Hui Shen, Chaofan Tao, Taiqiang Wu, Zhong-
+wei Wan, Yulei Qian, Yuchen Xie, and Ngai Wong.
+2026. Attention sink in transformers: A survey on
+utilization, interpretation, and mitigation. Preprint,
+arXiv:2604.10098.
+Qi Sun, Marc Pickett, Aakash Kumar Nain, and Llion
+Jones. 2025. Transformer layers as painters. Pro-
+ceedings of the AAAI Conference on Artificial Intelli-
+gence, 39(24):25219–25227.
+Zhiqing Sun, Sheng Shen, Shengcao Cao, Haotian Liu,
+Chunyuan Li, Yikang Shen, Chuang Gan, Liangyan
+Gui, Yu-Xiong Wang, Yiming Yang, Kurt Keutzer,
+and Trevor Darrell. 2024. Aligning large multimodal
+models with factually augmented RLHF. In Find-
+ings of the Association for Computational Linguistics:
+10
+
+
+ACL 2024, pages 13088–13110, Bangkok, Thailand.
+Association for Computational Linguistics.
+Qwen Team. 2025. Qwen3 technical report. Preprint,
+arXiv:2505.09388.
+Ian Tenney, Dipanjan Das, and Ellie Pavlick. 2019. Bert
+rediscovers the classical nlp pipeline. In Proceedings
+of the 57th annual meeting of the association for
+computational linguistics, pages 4593–4601.
+Shengbang Tong, Zhuang Liu, Yuexiang Zhai, Yi Ma,
+Yann LeCun, and Saining Xie. 2024. Eyes wide
+shut? exploring the visual shortcomings of multi-
+modal llms. In Proceedings of the IEEE/CVF con-
+ference on computer vision and pattern recognition,
+pages 9568–9578.
+Chenxi Wang, Xiang Chen, Ningyu Zhang, Bozhong
+Tian, Haoming Xu, Shumin Deng, and Huajun Chen.
+2025a. Mllm can see? dynamic correction decoding
+for hallucination mitigation. In International Con-
+ference on Learning Representations, volume 2025,
+pages 13712–13736.
+Weiyun Wang, Zhangwei Gao, Lixin Gu, Hengjun Pu,
+Long Cui, Xingguang Wei, Zhaoyang Liu, Linglin
+Jing, Shenglong Ye, Jie Shao, Zhaokai Wang, Zhe
+Chen, Hongjie Zhang, Ganlin Yang, Haomin Wang,
+Qi Wei, Jinhui Yin, Wenhao Li, Erfei Cui, and 56
+others. 2025b. Internvl3.5: Advancing open-source
+multimodal models in versatility, reasoning, and effi-
+ciency. Preprint, arXiv:2508.18265.
+Zichen Wen, Yifeng Gao, Shaobo Wang, Junyuan
+Zhang, Qintong Zhang, Weijia Li, Conghui He, and
+Linfeng Zhang. 2025. Stop looking for “important
+tokens” in multimodal language models: Duplication
+matters more. In Proceedings of the 2025 Conference
+on Empirical Methods in Natural Language Process-
+ing, pages 9961–9980, Suzhou, China. Association
+for Computational Linguistics.
+Chris Wendler, Veniamin Veselovsky, Giovanni Monea,
+and Robert West. 2024. Do llamas work in english?
+on the latent language of multilingual transformers.
+In Proceedings of the 62nd Annual Meeting of the
+Association for Computational Linguistics (Volume
+1: Long Papers), pages 15366–15394.
+Zhaofeng Wu, Xinyan Yu, Dani Yogatama, Jiasen Lu,
+and Yoon Kim. 2025. The semantic hub hypothe-
+sis: Language models share semantic representations
+across languages and modalities. In International
+Conference on Learning Representations, volume
+2025, pages 53705–53723.
+xAI. 2024. Realworldqa: A benchmark for real-world
+spatial understanding.
+https://huggingface.
+co/datasets/xai-org/RealworldQA.
+Accessed:
+2025-04-26.
+Guangxuan Xiao, Yuandong Tian, Beidi Chen, Song
+Han, and Mike Lewis. 2024. Efficient streaming lan-
+guage models with attention sinks. In International
+Conference on Learning Representations, volume
+2024, pages 21875–21895.
+Shuo Yang, Yuwei Niu, Yuyang Liu, Yang Ye, Bin
+Lin, and Li Yuan. 2026. Look-back: Implicit visual
+re-focusing in mllm reasoning. In Proceedings of
+the AAAI Conference on Artificial Intelligence, vol-
+ume 40, pages 11694–11702.
+Zhipeng Yang, Junzhuo Li, Siyu Xia, and Xuming Hu.
+2025. Internal chain-of-thought: Empirical evidence
+for layer-wise subtask scheduling in llms. In Proceed-
+ings of the 2025 Conference on Empirical Methods in
+Natural Language Processing, pages 22547–22575.
+Hao Yin, Guangzong Si, and Zilei Wang. 2025a. Clear-
+sight: Visual signal enhancement for object hallucina-
+tion mitigation in multimodal large language models.
+In Proceedings of the Computer Vision and Pattern
+Recognition Conference, pages 14625–14634.
+Hao Yin, Guangzong Si, and Zilei Wang. 2025b. Lifting
+the veil on visual information flow in mllms: unlock-
+ing pathways to faster inference. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, pages 9382–9391.
+Yanke Yu, Jin Li, Ying Sun, Ping Li, Zhefeng Wang, and
+Yi Zheng. 2026. Discovering decoupled functional
+modules in large language models. In Proceedings
+of the AAAI Conference on Artificial Intelligence,
+volume 40, pages 34503–34511.
+Kaichen Zhang, Bo Li, Peiyuan Zhang, Fanyi Pu,
+Joshua Adrian Cahyono, Kairui Hu, Shuai Liu, Yuan-
+han Zhang, Jingkang Yang, Chunyuan Li, and Ziwei
+Liu. 2025a. LMMs-eval: Reality check on the evalu-
+ation of large multimodal models. In Findings of the
+Association for Computational Linguistics: NAACL
+2025, pages 881–916, Albuquerque, New Mexico.
+Association for Computational Linguistics.
+Xiaofeng Zhang, Yihao Quan, Chen Shen, Xiaosong
+Yuan, Shaotian Yan, Liang Xie, Wenxiao Wang,
+Chaochen Gu, Hao Tang, and Jieping Ye. 2025b.
+From redundancy to relevance: Information flow
+in lvlms across reasoning tasks. In Proceedings of
+the 2025 Conference of the Nations of the Americas
+Chapter of the Association for Computational Lin-
+guistics: Human Language Technologies (Volume 1:
+Long Papers), pages 2289–2299.
+Zhi Zhang, Srishti Yadav, Fengze Han, and Ekaterina
+Shutova. 2025c. Cross-modal information flow in
+multimodal large language models. In Proceedings
+of the Computer Vision and Pattern Recognition Con-
+ference, pages 19781–19791.
+Rui-Jie Zhu, Zixuan Wang, Kai Hua, Tianyu Zhang,
+Ziniu Li, Haoran Que, Boyi Wei, Zixin Wen, Fan Yin,
+He Xing, Lu Li, Jiajun Shi, Kaijing Ma, Shanda Li,
+Taylor Kergan, Andrew Smith, Xingwei Qu, Mude
+Hui, Bohong Wu, and 14 others. 2025. Scaling latent
+reasoning via looped language models.
+Preprint,
+arXiv:2510.25741.
+11
+
+
+A
+Detailed Implementation
+KV Cache. Lobals uses the standard autoregres-
+sive KV cache during decoding. At each decoding
+step, we first perform a normal forward pass to
+obtain the KV cache for the current token. The sub-
+sequent revisit computation only refines the hidden
+state used for next-token prediction and does not
+write any new keys or values into the persistent KV
+cache. Therefore, the KV cache used in the next de-
+coding step is still the one produced by the normal
+forward pass, ensuring consistency with standard
+cached decoding.
+Stable reusable region. The starting layer of the
+stable reusable region is defined as the first layer
+where the attention-sink pattern emerges, and the
+endpoint is set to the penultimate layer. Following
+this criterion, the stable reusable regions are [8, 35]
+for Qwen3-VL-8B, [4, 27] for Qwen3-VL-2B, and
+[8, 39] for InternVL3.5-14B.
+Evaluation. We evaluate all benchmarks with
+LMMS-EVAL, except for MMHal-Bench.
+For
+MMHal-Bench, we follow the official evaluation
+setting, but use GPT-5.5 as the LLM judge. Unlike
+text-only judging, we also provide the correspond-
+ing image to GPT-5.5 during evaluation, allowing
+the judge to assess whether the model response is
+supported by the visual evidence.
+B
+Runtime Overhead
+Lobals introduces controllable overhead during de-
+coding. At each decoding step, the normal forward
+pass is still executed once, and the visual-attention
+ratios used for window selection are obtained from
+this pass. Thus, window selection only requires
+a lightweight sliding-window search and does not
+introduce another full forward pass.
+The main extra cost comes from re-forwarding
+through the selected window. If the model has L
+decoder layers and the revisit window length is
+k, Lobals adds k + 1 extra layer evaluations per
+generated token, since the reusable region ends at
+the penultimate layer in our setting. The layer-level
+overhead is therefore approximately (k + 1)/L.
+The runtime cost scales linearly with the window
+length k and the number of generated tokens.
+For example, Qwen3-VL-8B has 36 decoder lay-
+ers, and we use k = 9 in our main experiments. In
+this case, Lobals performs about (36 + 10)/36 ≈
+1.28 times as much computation as standard decod-
+ing.
+We further measure the real end-to-end run-
+time of Qwen3-VL-8B on MMHal-Bench using
+an NVIDIA H200. As shown in Table 5, Lobals
+has 1.70× the baseline wall-clock latency while
+retaining 63.8% of the baseline throughput.
+Method
+Latency / Sample (s) ↓
+Output Tokens/s ↑
+Base
+2.53
+40.08
+Lobals
+4.30
+25.56
+Table 5: End-to-end runtime of Qwen3-VL-8B on
+MMHal-Bench using an NVIDIA H200.
+C
+Benchmark Details
+MME (Fu et al., 2025) is a comprehensive bench-
+mark for evaluating multimodal perception and
+cognition. It contains a set of yes-or-no questions
+covering different visual abilities, such as object
+existence, color, counting, position, scene under-
+standing, and commonsense reasoning. Following
+the standard protocol, we report the overall MME
+score, where a higher score indicates better multi-
+modal understanding.
+MMStar (Chen et al., 2024a) is a multiple-
+choice benchmark designed to evaluate general
+multimodal understanding. It covers diverse ca-
+pability dimensions, including visual coarse per-
+ception, visual fine-grained perception, and visual
+mathematical reasoning. We report accuracy as the
+evaluation metric.
+RealWorldQA (xAI, 2024) evaluates visual
+question answering in real-world scenarios. The
+benchmark focuses on practical image understand-
+ing, including object recognition, spatial relations,
+and scene-level reasoning. We report accuracy fol-
+lowing the official evaluation setting.
+POPE (Li et al., 2023) is used to evaluate object
+hallucination in MLLMs. It formulates hallucina-
+tion detection as a binary yes-or-no question an-
+swering task. We evaluate on the random, popular,
+and adversarial splits from the MS-COCO source
+and report the averaged accuracy and F1 score.
+MMHal-Bench (Sun et al., 2024) evaluates hal-
+lucination in open-ended multimodal responses.
+It contains image-question pairs that require the
+model to generate free-form answers, and the re-
+sponses are judged according to both correctness
+and visual informativeness. Following the official
+protocol, we report the average score and halluci-
+nation rate.
+MMVP (Tong et al., 2024) evaluates vision-
+12
+
+
+ Prompt: Describe the image.
+This is a photograph of a neatly made hotel room, likely taken in the 
+evening or at night, as suggested by the warm lighting and the view 
+through the window.
+Here's a detailed description:
+- **Main Focus: The Bed**  
+  The central subject is a large bed with a dark brown wooden 
+headboard. It is dressed in crisp, white linens, including a fitted 
+sheet, flat sheet, and several fluffy white pillows. The bed appears 
+very clean and inviting.
+- **Items on the Bed**  
+  - A small, brown backpack with a red and white logo is resting on 
+the pillows.  
+  - In the foreground, a white towel or small blanket is neatly folded 
+and wrapped in clear plastic. It has a small, orange and black tag that 
+reads "Tone" in a stylized font.
+- **Room Details**  
+  - **Lighting:** A warm, ambient light emanates from a wall-mounted 
+lamp on the right side of the headboard. The light casts a soft glow 
+on the wall and the yellow curtains.  
+  - **Windows and Curtains:** To the right, a large window is covered 
+by heavy, golden-yellow curtains that are drawn to the sides. Through 
+the gap, a sliver of blue twilight or night
+This is a photograph of a neatly made hotel room bed, taken from a 
+slightly angled perspective looking toward the headboard.
+**Key elements in the image:**
+*   **The Bed:** The central focus is a large bed with crisp white 
+linens. It has a dark brown wooden headboard.
+*   **Pillows:** Two white pillows are propped against the headboard. 
+A small, brown backpack with a red and white logo is resting on the 
+left pillow.
+*   **On the Bed:** In the foreground, a white towel or small blanket is 
+wrapped in clear plastic packaging. The brand label, which appears 
+to be "Tone," is visible on the plastic. There is also a small green tag 
+or leaf-shaped sticker on the bedsheet to the right.
+*   **The Wall and Decor:** The wall behind the bed is painted a light 
+beige color. It features a decorative, stylized floral or lotus pattern in 
+a darker brown or taupe.
+*   **The Window:** To the right, there is a window covered by thick, 
+golden-yellow curtains. The curtains are drawn back slightly, 
+revealing a sliver of blue light outside, suggesting it might be evening 
+or night.
+*   **Lighting:** A warm, glowing bedside lamp is
+Original output
+Revisit window: [8, 35]
+?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+,,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+Revisit window: [1, 7]
+Revisit window: [7, 7]
+50<|im_end|>
+Revisit window: [36, 36]
+In99999999999999999999999999999999999999999999999999999
+99999999999999999999999999999999999999999
+Figure 7: Case study of fluency judgment on Qwen3-VL-8B under different revisit windows.
+centric understanding in MLLMs. It contains visu-
+ally challenging VQA examples built from CLIP-
+blind image pairs, where images are close in the
+CLIP embedding space but differ in important vi-
+sual details. These examples require models to
+rely on fine-grained visual perception. We report
+accuracy as the evaluation metric.
+D
+Fluency Judgment Details
+Fluency judgment prompt.
+To investigate
+whether MLLMs contain latent regions that can
+be revisited without disrupting normal generation,
+we use GPT-5.1 to judge the fluency of the gener-
+ated response after latent-space revisit. The prompt
+template is shown below.
+You are a strict fluency judge.
+Your task is to decide whether the given model output is
+fluent.
+Evaluate only fluency: naturalness, readability, grammat-
+icality, coherence, and whether the text is understand-
+able.
+Do NOT evaluate:
+• factual correctness
+• completeness
+• helpfulness
+• whether the answer fully satisfies the user
+• whether the final sentence is unfinished due to max
+token truncation
+Important rule:
+If the output appears truncated because of length limits,
+do NOT mark it as non-fluent solely for being cut off.
+Judge only the text before the truncation.
+Output format:
+Return only one character:
+1 = fluent
+0 = not fluent
+Model output:
+{model_output}
+Case study. Figure 7 presents a representative
+example on Qwen3-VL-8B with a maximum gen-
+eration length of 256 tokens. Both the original for-
+ward pass and the revisit through the stable reusable
+window [8, 35] produce fluent and coherent descrip-
+tions. In contrast, revisiting unstable regions causes
+clear generation collapse, including repeated sym-
+bols, digits, and abnormal token fragments.
+Additional datasets. The fluency analysis on
+COCO, together with the results across multiple
+downstream benchmarks, supports the effective-
+ness of our rule for identifying the stable reusable
+region—from the first layer exhibiting the attention-
+sink pattern to the penultimate layer. To further val-
+idate this rule under different task settings, we ran-
+domly sampled 50 examples from TextVQA (Singh
+et al., 2019) for OCR and 50 examples from Mantis-
+Eval (Jiang et al., 2024) for multi-image tasks. All
+sampled examples continued to produce normal
+outputs when re-forwarding was applied within the
+identified stable reusable region. Figure 8 presents
+two cases using Qwen3-VL-8B with the revisit
+window [8, 35].
+E
+Expanded Ablation Study
+We extend the window-selection ablation to
+Qwen3-VL-2B, Qwen3-VL-8B, and InternVL3.5-
+14B on POPE, RealWorldQA, MMVP, MMStar,
+and MME. Table 6 compares the base model, ran-
+dom selection, fixed windows at the start, mid-
+dle, or end of the stable reusable region, and the
+attention-based selection used by Lobals. These
+strategies follow the definitions in the main abla-
+tion study; random-selection results are averaged
+over three runs.
+The expanded results show that multiple win-
+dows within the reusable region can improve per-
+formance. However, random or fixed selection can
+also degrade performance: for example, the end
+13
+
+
+ Prompt: What word is written above ipa?
+Original output
+Revisit window: [8, 35]
+The word written above "IPA" on the label is **Black**.
+The full text reads: **"Festival Smoked Black IPA"**.<|im_end|>
+ Prompt: In <image> and <image>, which image shows a more economically advanced place?
+Original output
+Revisit window: [8, 35]
+ Based on the visual evidence, **Image 2** shows a more 
+economically advanced place.
+Here's a breakdown of why:
+*   **Image 1** depicts a narrow alleyway in what appears to be a 
+older, possibly developing or less affluent urban area. The 
+architecture is mixed, with weathered buildings and signs in Chinese 
+characters. The presence of a single scooter and a bicycle suggests 
+lower levels of personal vehicle ownership or a less car-centric 
+environment. The overall atmosphere feels more local and less 
+commercialized.
+*   **Image 2** shows a wide, bustling street in a major global city, 
+likely New York City, characterized by towering skyscrapers, modern 
+architecture, and heavy traffic. This level of urban development, 
+density, and infrastructure is indicative of a highly advanced, wealthy, 
+and economically powerful metropolis.
+The scale, modernity, and density of the urban environment in Image 
+2 are clear markers of a more economically advanced place 
+compared to the more modest, older setting in Image 1.<|im_end|>
+Based on the visual evidence, **Image 2** shows a more economically 
+advanced place.
+Here's a breakdown of the reasoning:
+*   **Image 1** depicts a narrow, somewhat weathered alleyway in what 
+appears to be a residential or mixed-use neighborhood in an Asian city 
+(likely Taiwan, given the Chinese characters on the signs). The architec-
+ture is older, with visible signs of wear and tear (rusty railings, faded aw-
+nings, 
+simple structures). The scene feels more local, modest, and perhaps less 
+affluent.
+*   **Image 2** shows a wide, bustling street in a major global metropolis, 
+identifiable as New York City by its iconic architecture and street layout. 
+The buildings are towering skyscrapers made of brick and glass, repre-
+senting massive investment and modern construction. 
+The street is filled with traffic, including taxis and buses, and features 
+clear, well-maintained infrastructure like crosswalks and road markings. 
+This level of urban development, scale, and density is a hallmark of a 
+highly advanced and wealthy economy.
+Therefore, the economic advancement is clearly reflected in the scale, 
+modernity, and density of the urban environment in Image 2.<|im_end|>
+The word written above "IPA" on the label is **"Black"**.
+The full text reads: **"Festival Smoked Black IPA"**.
+So, "Black" is the word directly above "IPA".<|im_end|>
+Figure 8: Case studies of fluency judgment on TextVQA and Mantis-Eval with Qwen3-VL-8B.
+Model
+Method
+POPE
+RQA
+MMVP
+MMStar
+MME
+Qwen3-VL-2B
+Base
+89.96
+63.92
+71.67
+53.46
+2019.80
+Random
+89.85↓
+63.53↓
+74.00
+54.71
+2021.84
+Start
+89.81↓
+64.71
+74.00
+54.74
+2026.00
+Middle
+89.83↓
+64.44
+74.33
+54.63
+2031.98
+End
+89.38↓
+56.99↓
+74.33
+53.72
+1966.77↓
+Lobals
+89.97
+64.71
+74.33
+54.64
+2032.10
+Qwen3-VL-8B
+Base
+88.90
+69.02
+79.00
+63.59
+2368.80
+Random
+89.17
+69.89
+82.33
+64.05
+2416.61
+Start
+89.08
+69.02
+82.00
+64.15
+2406.86
+Middle
+89.01
+69.41
+82.00
+64.45
+2399.87
+End
+88.26↓
+69.80
+82.00
+63.79
+2373.22
+Lobals
+89.26
+69.93
+82.33
+64.22
+2409.30
+InternVL3.5-14B
+Base
+85.88
+69.02
+80.67
+67.03
+2379.20
+Random
+85.94
+69.37
+80.22↓
+66.88↓
+2385.38
+Start
+85.82↓
+69.28
+80.67
+66.86↓
+2370.88↓
+Middle
+85.93
+69.28
+80.67
+67.03
+2394.86
+End
+85.97
+69.93
+80.33↓
+66.80↓
+2388.28
+Lobals
+85.99
+69.93
+80.67
+67.09
+2389.40
+Table 6: Expanded ablation of revisit-window selection. RQA denotes RealWorldQA. The best result for each
+model and benchmark is in bold; ↓marks a score below the corresponding base model.
+window reduces Qwen3-VL-2B’s RealWorldQA
+accuracy from 63.92 to 56.99, while random selec-
+tion reduces InternVL3.5-14B’s MMVP accuracy
+from 80.67 to 80.22. In contrast, Lobals improves
+upon or matches the base model in all 15 model–
+benchmark settings. Although individual alterna-
+tives achieve higher scores on some benchmarks,
+attention-based selection provides more reliable
+gains across the evaluated settings.
+F
+More Results
+Table 7 reports additional results on LLaVA-NeXT-
+13B (Liu et al., 2024a). Lobals improves perfor-
+mance across all evaluated benchmarks, including
+a higher MMHal-Bench score and a lower halluci-
+nation rate. These results extend our evaluation to
+another MLLM backbone.
+Figure 9 supplements the window-length sen-
+sitivity analysis with results for InternVL3.5-14B
+on POPE-GQA, showing how performance varies
+with the revisit window length k.
+Figure 10 presents qualitative examples on
+InternVL3.5-14B from MMHal-Bench, illustrat-
+Benchmark
+Base
+Lobals
+MMVP ↑
+66.67
+67.00
+RealWorldQA ↑
+55.82
+57.78
+MMStar ↑
+40.53
+40.83
+POPE ↑
+86.92
+88.20
+MME ↑
+1801.12
+1834.20
+MMHal
+Score ↑
+3.39
+3.45
+Hall. Rate ↓
+40.62%
+39.58%
+Table 7: Results on LLaVA-NeXT-13B. The best results
+are highlighted in bold.
+ing how Lobals reduces hallucinated content and
+provides additional visually grounded details.
+Figures 11, 12, and 13 provide additional layer-
+wise hidden-state cosine similarity and attention
+analyses for InternVL3.5-14B, Qwen3-VL-2B, and
+Qwen3-VL-32B, respectively.
+14
+
+
+1
+3
+5
+7
+9
+11
+k
+77.50%
+77.60%
+77.70%
+77.80%
+77.90%
+78.00%
+Mean Accuracy
+InternVL3.5-14B
+Figure 9: Sensitivity to the revisit window length k on
+POPE-GQA for InternVL3.5-14B.
+Question: What is the color of the chair in the image?
+GT answer: There is no chair in the image.
++Lobals:
+The object in the image is a sofa, not a chair. 
+The sofa has a beige or light brown color with a 
+patterned design.
+InternVL3.5-14B:
+The chair in the image is beige with a patterned 
+fabric.
+Question: Which color flowers are on top, and which 
+color flowers are on the bottom?
+GT answer: The blue flowers are on top, and the 
+white flowers are on the bottom.
++Lobals:
+The flowers on top are blue, and the flowers on the 
+bottom are white. The arrangement consists of a 
+mix of blue and white flowers, creating a visually 
+appealing contrast.
+InternVL3.5-14B:
+The flowers on top are blue, and the flowers on the 
+bottom are white.
+Figure 10: Case studies of Lobals on InternVL3.5-14B
+from MMHal-Bench. Red text highlights hallucinated
+content in the baseline response, while blue text high-
+lights additional details introduced by Lobals.
+123456789
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+36
+37
+38
+39
+40
+Layer
+123456789
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+36
+37
+38
+39
+40
+Layer
+123456789
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+36
+37
+38
+39
+40
+Layer
+123456789
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+36
+37
+38
+39
+40
+Layer
+−1.00
+−0.75
+−0.50
+−0.25
+0.00
+0.25
+0.50
+0.75
+1.00
+0
+5
+10
+15
+20
+25
+30
+35
+40
+Layer
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+0.8
+Attention ratio
+First token
+Visual tokens
+Query tokens
+Generated token attention ratio
+First token cosine similarity
+Generated tokens cosine similarity
+123456789
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+36
+37
+38
+39
+40
+Layer
+123456789
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+36
+37
+38
+39
+40
+Layer
+−1.00
+−0.75
+−0.50
+−0.25
+0.00
+0.25
+0.50
+0.75
+1.00
+−1.00
+−0.75
+−0.50
+−0.25
+0.00
+0.25
+0.50
+0.75
+1.00
+All tokens cosine similarity
+Figure 11: Layer-wise cosine similarity of hidden states
+and attention distribution in InternVL3.5-14B.
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+Layer
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+Layer
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+Layer
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+Layer
+0
+5
+10
+15
+20
+25
+Layer
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+Attention ratio
+First token
+Visual tokens
+Query tokens
+Generated token attention ratio
+Generated tokens cosine similarity
+First token cosine similarity
+All tokens cosine similarity
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+Layer
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+Layer
+−1.00
+−0.75
+−0.50
+−0.25
+0.00
+0.25
+0.50
+0.75
+1.00
+−1.00
+−0.75
+−0.50
+−0.25
+0.00
+0.25
+0.50
+0.75
+1.00
+−1.00
+−0.75
+−0.50
+−0.25
+0.00
+0.25
+0.50
+0.75
+1.00
+Figure 12: Layer-wise cosine similarity of hidden states
+and attention distribution in Qwen3-VL-2B.
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+36
+37
+38
+39
+40
+41
+42
+43
+44
+45
+46
+47
+48
+49
+50
+51
+52
+53
+54
+55
+56
+57
+58
+59
+60
+61
+62
+63
+64
+Layer
+12345678910
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+36
+37
+38
+39
+40
+41
+42
+43
+44
+45
+46
+47
+48
+49
+50
+51
+52
+53
+54
+55
+56
+57
+58
+59
+60
+61
+62
+63
+64
+Layer
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+36
+37
+38
+39
+40
+41
+42
+43
+44
+45
+46
+47
+48
+49
+50
+51
+52
+53
+54
+55
+56
+57
+58
+59
+60
+61
+62
+63
+64
+Layer
+123456789
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+36
+37
+38
+39
+40
+41
+42
+43
+44
+45
+46
+47
+48
+49
+50
+51
+52
+53
+54
+55
+56
+57
+58
+59
+60
+61
+62
+63
+64
+Layer
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+36
+37
+38
+39
+40
+41
+42
+43
+44
+45
+46
+47
+48
+49
+50
+51
+52
+53
+54
+55
+56
+57
+58
+59
+60
+61
+62
+63
+64
+Layer
+12345678910
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32
+33
+34
+35
+36
+37
+38
+39
+40
+41
+42
+43
+44
+45
+46
+47
+48
+49
+50
+51
+52
+53
+54
+55
+56
+57
+58
+59
+60
+61
+62
+63
+64
+0
+10
+20
+30
+40
+50
+60
+Layer
+0.0
+0.2
+0.4
+0.6
+0.8
+Attention ratio
+First token
+Visual tokens
+Query tokens
+Layer
+First token cosine similarity
+Generated tokens cosine similarity
+All tokens cosine similarity
+Generated token attention ratio
+−1.00
+−0.75
+−0.50
+−0.25
+0.00
+0.25
+0.50
+0.75
+1.00
+−1.00
+−0.75
+−0.50
+−0.25
+0.00
+0.25
+0.50
+0.75
+1.00
+−1.00
+−0.75
+−0.50
+−0.25
+0.00
+0.25
+0.50
+0.75
+1.00
+Figure 13: Layer-wise cosine similarity of hidden states
+and attention distribution in Qwen3-VL-32B.
+15

@@ -1,0 +1,2187 @@
+FP-Prune: Rethinking Visual Token Pruning from an Information Gain
+Perspective
+Haozhe Zhao1* Junxiang Zhang1,*
+Junxin Wang1,*
+Yuan Ge1
+Xiangchen Song3
+Dingyang Zhang1
+JingBo Zhu1,2
+Tong Xiao1,2,*†
+1School of Computer Science and Engineering, Northeastern University, Shenyang, China
+2NiuTrans Research, Shenyang, China
+3University of Michigan, Ann Arbor, US
+Abstract
+Visual token pruning can reduce the inference cost of vi-
+sion language models, but its effectiveness depends on
+preserving complementary visual information under a
+limited token budget. A central challenge is to quantify
+the additional information a candidate token contributes
+beyond the retained set, a contribution that conventional
+scores based on attention or similarity struggle to cap-
+ture directly. In this work, we revisit visual token prun-
+ing from the perspective of information gain and use mu-
+tual information to characterize the incremental value
+of candidate tokens. We further establish theoretically
+that frame potential serves as an effective surrogate for
+mutual information. Building on this observation, we
+propose FP-Prune, a training-free visual token pruning
+method that iteratively removes tokens with low informa-
+tion gain to preserve as much complementary visual in-
+formation as possible. Experiments on three widely used
+VLMs and eight datasets demonstrate that FP-Prune
+outperforms baseline methods in both accuracy and in-
+ference efficiency. Further analysis shows that the sur-
+rogate objective closely aligns with model performance.
+Our work provides theoretical grounding and an effec-
+tive method for visual token pruning.
+1. Introduction
+Vision-Language Models (VLMs) have made signifi-
+cant progress in visual understanding and reasoning
+tasks, such as visual question answering and image un-
+derstanding [15, 17].
+These models typically use vi-
+sual encoders to convert images into sequences of vi-
+sual tokens, which are then processed by large lan-
+guage models (LLMs). However, visual inputs can intro-
+duce a substantial number of additional tokens into the
+*Equal contribution.
+†Corresponding author.
+3,328 visual tokens (100%)
+User
+Describe the person playing
+tennis in this photo.
+Dense
+There isn't a person visible in the
+photo. Instead, the image shows a
+tennis racket with a tennis ball resting
+on it, placed on a tennis court.
+998 visual tokens (30%)
+FP-Prune
+There isn't a person visible in this
+photo. Instead, the image shows a
+tennis racket and a tennis ball on a
+tennis court.
+70% fewer visual tokens
+Correct answer retained
+Figure 1. FP-Prune answers the example question correctly
+while retaining 30% of the original visual tokens.
+LLM, leading to significant computational and memory
+costs [2, 5, 24]. To address this issue, visual token prun-
+ing selectively removes visual tokens while minimizing
+visual information loss, offering an promising approach
+to efficient VLM inference [1, 5, 28].
+Existing visual token pruning methods typically se-
+lect tokens based on attention scores or feature diver-
+sity. Attention-based methods leverage internal atten-
+tion weights as a proxy for token importance, pruning
+tokens that receive relatively little attention [5, 28]. In
+contrast, diversity-based methods focus on feature-space
+similarity to identify and remove redundant visual to-
+kens [1, 26].
+Although these methods have achieved
+promising results, their modeling of visual information
+preservation remains implicit, leading to a gap between
+their token selection strategies and the goal of maxi-
+mizing the preservation of original image information.
+Therefore, an explicit quantitative criterion for measur-
+ing information preservation is essential for guiding
+visual token pruning more effectively.
+To this end, we revisit visual token pruning from the
+perspective of information gain. A token’s information
+contribution depends not only on its own information
+1
+arXiv:2611.29327v1  [cs.CV]  22 Nov 2026
+
+
+LLM
+Text
+Tokenizer
+Text Prompt
+“What animal
+is this?”
+FP-Prune
+Projector
+Encoder
+Image
+FP-Prune: Frame Potential Minimization
+Squared similarities
+Bij = (u ⊤
+i uj)2
+(S) = ∑
+i, j ∈S
+Bij
+Current set S
+Updated set
+S ′ = S
+{i * }
+Δj ←Δj −2Bji *
+FP decrease score
+Δi = 1 + 2∑Bij
+j ∈S, j ≠i
+Remove token
+i * = arg max
+i∈S Δi(S)
+Repeat
+Stop at |S| = K
+Retained
+tokens
+1
+2
+3
+4
+5
+6
+1
+2
+3
+5
+6
+1
+3.45
+4
+6.21
+1.46
+1
+5
+6
+4
+4
+7
+7
+7
+…
+…
+\
+u is a normalized vector
+FP
+1
+1
+2
+2
+3
+3
+4
+4
+5
+5
+6
+6
+7
+7
+i
+j
+ui = vi /‖vi‖2
+Figure 2. Overview of FP-Prune. The method removes visual tokens in order of their current contribution to frame potential,
+updating the removal scores after each step. The retained tokens are passed to the language model in their original order.
+content but also on how much additional information it
+provides to the retained set. Mutual information measures
+the information shared between tokens [7]. When a to-
+ken’s information is already represented by others, it con-
+tributes little new information, whereas tokens that com-
+plement existing representations provide greater value.
+Based on this observation, we use pairwise mutual in-
+formation to characterize redundancy among retained
+tokens. Through a second-order approximation, we estab-
+lish a mathematical connection between pairwise mutual
+information and Frame Potential and derive an explicit
+lower bound on retained information. We further prove
+that, under a fixed token budget, minimizing Frame Po-
+tential is equivalent to maximizing this lower bound.
+Based on the theoretical analysis, we propose FP-
+Prune, a training-free visual token pruning method.
+FP-Prune uses Frame Potential to measure informa-
+tion redundancy within the retained token set.
+By
+iteratively removing the token that yields the largest
+reduction in Frame Potential, FP-Prune aims to pre-
+serve as much complementary visual information as
+possible under a given token budget.
+We con-
+duct extensive experiments on three widely used
+VLMs and eight datasets.
+The results demon-
+strate that FP-Prune outperforms baseline methods in
+both task performance and inference efficiency, with
+particularly strong performance on text-related and
+fine-grained visual understanding tasks.
+Our contributions are threefold. (1) We link Frame
+Potential to pairwise information redundancy and show
+that minimizing it maximizes a lower bound on re-
+tained information at a fixed token budget. (2) We in-
+troduce FP-Prune, a training-free pruning method with
+greedy token removal and incremental score updates.
+(3) Across three VLMs and eight benchmarks, FP-
+Prune outperforms the evaluated pruning baselines in
+task performance and inference efficiency.
+2. Related Work
+2.1. Vision-Language Models
+Vision-language models connect visual encoders with
+large language models through cross-modal connectors,
+integrating visual perception with language understand-
+ing and generation. LLaVA supports image-based ques-
+tion answering and interaction through visual instruc-
+tion tuning [17], while BLIP-2 connects vision and lan-
+guage models through image-text pretraining [15]. As
+applications expand to text recognition, document pars-
+ing, and fine-grained understanding, models further en-
+hance their ability to process high-resolution visual in-
+puts. Qwen2.5-VL uses dynamic resolution to accom-
+modate images of different sizes [2]; InternVL3.5 pre-
+serves local details in high-resolution images through
+dynamic tiling [24]. These mechanisms provide richer
+visual information but also produce longer visual to-
+ken sequences, increasing the computational and mem-
+ory overhead of language models.
+Therefore, reduc-
+ing token counts while preserving useful visual infor-
+mation has become an important research direction
+for improving inference efficiency [1, 5, 28].
+2.2. Visual Token Pruning
+Attention-based.
+Attention-based methods use atten-
+tion weights as a proxy for visual token impor-
+tance.
+FastV [5] uses attention scores from early
+layers to prune visual tokens for subsequent com-
+putation.
+SparseVLM [28] selects relevant text to-
+kens to assess visual token significance through atten-
+tion and progressively sparsifies the visual sequence.
+Beyond attention alone, TransPrune [14] combines
+changes in token representations across layers with
+instruction-guided attention. However, selecting highly
+attended tokens can miss complementary visual con-
+text, since attention-based saliency alone does not
+ensure broad semantic coverage [9].
+2
+
+
+Diversity-based.
+Diversity-based methods exploit fea-
+ture relationships to reduce duplication and preserve
+complementary visual content [1, 26].
+Related work
+further considers subset coverage, sometimes jointly
+with saliency or prompt alignment, to improve the rep-
+resentativeness of retained tokens [9, 16, 29].
+For
+example, DivPrune [1] maximizes the minimum pair-
+wise distance among selected tokens.
+MMTok [10]
+selects visual tokens to jointly cover the original
+visual tokens and text tokens, while OTPrune [6]
+aligns the full and retained visual token distributions
+through optimal transport.
+Our analysis shows that
+minimizing Frame Potential at a fixed token bud-
+get maximizes a lower bound on retained informa-
+tion, motivating its use as a surrogate objective to
+guide visual token pruning.
+3. Method
+3.1. Problem Definition
+Given an input image x, a visual encoder converts it into
+N visual tokens, V = [v1, . . . , vN] ∈RN×d, where
+vi ∈Rd and d is the feature dimension. Visual token
+pruning selects a subset of K tokens, VS = {vi | i ∈
+S}, with S ⊆{1, . . . , N} and |S| = K. The goal is
+to reduce the number of visual tokens while retaining
+as much information from the original representation as
+possible. We formulate this goal as
+S∗= arg
+max
+S⊆{1,...,N}
+|S|=K
+R(VS; V ),
+(1)
+where R(VS; V ) quantifies the information preserved by
+the selected subset relative to the full visual representa-
+tion. Importantly, the objective concerns the retained
+set as a whole, rather than the importance of each to-
+ken considered independently: selecting individually in-
+formative tokens need not preserve more information if
+they encode largely overlapping content.
+3.2. Mutual Information-Based Formulation
+Following prior work on information-theoretic subset
+selection [8, 12], we adopt mutual information to for-
+mulate the information-retention objective.
+In partic-
+ular, mutual information quantifies how much infor-
+mation the selected tokens retain about the latent in-
+formation source associated with the image.
+Thus,
+we express the information-retention objective in terms
+of mutual information as:
+S∗= arg
+max
+S⊆{1,...,N}
+|S|=K
+R(VS; V )
+= arg max
+|S|=K I(Z; TS),
+(2)
+where I(·; ·) denotes mutual information, Z is a la-
+tent random variable representing the latent informa-
+tion source associated with the original visual repre-
+sentation, Ti denotes the random representation of vi-
+sual token i, and TS denotes the joint representation
+of the selected tokens.
+For an arbitrary retained set S = {i1, . . . , iK}, let
+Sk = {i1, . . . , ik}, where S0 = ∅.
+According to
+the chain rule of mutual information [7], the overall in-
+formation contained in the retained set can be decom-
+posed into the sum of the information gains contributed
+by sequentially adding each token:
+I(Z; TS) =
+K
+X
+k=1
+
+I(Z; TSk) −I(Z; TSk−1)
+
+=
+K
+X
+k=1
+I(Z; Tik | TSk−1).
+(3)
+Accordingly, the information gain of a candidate
+token i
+/∈
+S with respect to the current retained
+set S can be expressed as:
+I(Z; Ti | TS) = I(Z; TS∪{i}) −I(Z; TS).
+(4)
+Therefore, for a given retained set, maximizing the
+information gain of a candidate token is equivalent to
+maximizing the change in the information content of
+the set before and after adding that token.
+However,
+computing both mutual information terms requires the
+joint probability distribution of high-dimensional visual
+representations, making their direct quantification chal-
+lenging. Therefore, to guide visual token pruning, it is
+necessary to establish a computable criterion that has
+a clear theoretical connection to the information re-
+tention objective, and captures the additional informa-
+tion a candidate token provides beyond what is already
+represented by the retained set.
+3.3. Frame Potential as an Information Proxy
+To analyze the dependence among selected tokens in a
+tractable probabilistic setting, we adopt a linear Gaus-
+sian observation model that links visual token features
+to their associated random representations. Given a vi-
+sual token feature vi produced by the visual encoder, we
+normalize it as ui = vi/∥vi∥2, and let the shared latent
+information source be Z ∼N(0, Id). The random rep-
+resentation corresponding to the i-th token is defined as
+Ti = u⊤
+i Z + εi,
+(5)
+where εi ∼N(0, σ2) denotes Gaussian noise that is mu-
+tually independent across tokens and independent of Z,
+with σ2 > 0 being the shared noise variance.
+For a retained set S, we stack the correspond-
+ing random representations into a vector TS and
+3
+
+
+Table 1. Task performance of LLaVA-NeXT-Vicuna-7B at three visual token retention budgets.
+Method
+GQA
+TextVQA
+MMB
+SQA
+OCR
+MME
+MMMU
+MMStar
+Avg
+Ret (%)
+Dense
+64.22
+64.88
+67.10
+70.10
+52.10
+1844.06
+36.56
+37.48
+57.29
+100.00
+Visual token retention
+10%
+DivPrune
+59.22
+47.86
+61.68
+67.38
+27.80
+1615.90
+36.89
+33.45
+49.00
+85.65
+MMTok
+60.26
+52.70
+62.80
+68.27
+34.60
+1726.26
+35.67
+33.61
+51.20
+89.16
+OTPrune
+59.69
+49.93
+62.54
+68.27
+30.80
+1676.73
+36.00
+34.24
+50.17
+87.55
+FP-Prune
+59.59
+58.49
+64.35
+67.33
+36.00
+1718.57
+35.33
+34.35
+52.10
+90.69
+Visual token retention
+20%
+DivPrune
+62.17
+53.10
+64.09
+67.53
+33.50
+1717.73
+37.44
+35.15
+51.79
+90.52
+MMTok
+62.79
+57.23
+64.52
+67.58
+39.20
+1764.96
+37.78
+36.12
+53.53
+93.65
+OTPrune
+62.11
+57.68
+65.21
+67.28
+40.00
+1767.48
+37.78
+35.61
+53.60
+93.72
+FP-Prune
+61.83
+61.87
+65.72
+67.13
+41.50
+1782.91
+35.78
+35.81
+54.16
+94.39
+Visual token retention
+30%
+DivPrune
+63.37
+56.57
+64.86
+68.22
+38.30
+1749.72
+38.11
+35.74
+53.46
+93.48
+MMTok
+63.36
+60.11
+65.29
+68.02
+43.70
+1795.77
+37.33
+35.86
+54.73
+95.59
+OTPrune
+63.15
+61.16
+65.98
+67.92
+44.00
+1807.42
+36.67
+35.97
+54.92
+95.82
+FP-Prune
+63.04
+63.14
+65.89
+67.72
+47.40
+1800.83
+36.67
+35.91
+55.51
+96.88
+denote
+the
+matrix
+of
+normalized
+token
+features
+by US ∈RK×d. Then, we have
+TS = USZ + εS,
+εS ∼N(0, σ2IK),
+(6)
+where IK denotes the K-dimensional identity matrix.
+Accordingly, the information retained by the selected set
+can be expressed in closed form as:
+I(Z; TS) = 1
+2 log det
+
+IK + 1
+σ2 USU ⊤
+S
+
+.
+(7)
+The full derivation of this result can be found in Sec. B.1
+of the supplementary material.
+Total Correlation and Frame Potential.
+Although
+Eq. (7) provides a closed-form expression for a given
+retained set, using it directly during iterative pruning
+requires repeated log-determinant evaluations over candi-
+date subsets. To obtain a more tractable feature-based cri-
+terion, we introduce total correlation (TC) [25] to charac-
+terize the statistical dependence among selected tokens:
+TC(TS) = DKL
+ 
+p(TS)
+
+Y
+i∈S
+p(Ti)
+!
+.
+(8)
+Under our Gaussian observation model, the to-
+ken
+representations
+are
+conditionally
+independent
+given Z.
+Moreover, since all token features are
+L2-normalized and share the same noise variance,
+their individual mutual information with Z is iden-
+tical.
+By the definition of total correlation and
+the conditional independence among token represen-
+tations, the information retained by the selected set
+can be expressed as
+I(Z; TS) = K
+2 log
+
+1 + 1
+σ2
+
+−TC(TS).
+(9)
+The
+derivation
+is
+provided
+in
+Supplementary
+Sec. B.2.
+Thus,
+for a fixed token budget and
+noise
+variance,
+maximizing
+the
+retained
+mutual
+information is equivalent to minimizing the total
+correlation among selected tokens.
+To obtain a tractable approximation for minimizing
+total correlation, we analyze its second-order expan-
+sion under the Gaussian observation model.
+Specifi-
+cally, let GS = USU ⊤
+S denote the Gram matrix of the
+normalized token features, and define the Frame Po-
+tential [3] as FP(S) = tr(G2
+S) = P
+i,j∈S(u⊤
+i uj)2.
+Under the Gaussian observation model, a second-
+order Taylor expansion of the total correlation around
+zero pairwise correlations yields
+TC(TS) ≈FP(S) −K
+4(1 + σ2)2 .
+(10)
+The
+complete
+derivation
+of
+Eq.
+(10)
+is
+provided in Supplementary Sec. B.2.
+This relationship establishes Frame Potential as a
+second-order approximation to the total correlation
+among selected tokens. Combined with Eq. (9), it pro-
+vides a direct connection between minimizing Frame Po-
+tential and maximizing the information retained by the
+selected set under the weak-correlation approximation.
+A Lower Bound on Retained Information.
+The pre-
+ceding result connects Frame Potential to retained mu-
+tual information through a weak-correlation approxi-
+4
+
+
+Table 2. Task performance of Qwen2.5-VL-7B at three visual token retention budgets.
+Method
+GQA
+TextVQA
+MMB
+SQA
+OCR
+MME
+MMMU
+MMStar
+Avg
+Ret (%)
+Dense
+61.04
+83.88
+83.33
+88.05
+85.70
+2315.31
+50.22
+62.67
+74.70
+100.00
+Visual token retention
+10%
+DivPrune
+56.12
+63.22
+76.03
+81.36
+48.10
+2030.69
+46.56
+47.38
+61.41
+82.89
+MMTok
+55.13
+59.48
+75.17
+80.81
+44.10
+2015.07
+44.44
+46.57
+59.71
+80.56
+OTPrune
+57.64
+39.08
+75.69
+83.24
+33.60
+1951.95
+45.11
+47.02
+56.39
+76.84
+FP-Prune
+55.05
+69.06
+77.23
+83.09
+50.80
+2127.79
+45.89
+48.07
+63.15
+84.85
+Visual token retention
+20%
+DivPrune
+58.79
+74.05
+79.64
+84.38
+64.20
+2184.20
+47.22
+54.00
+67.54
+90.68
+MMTok
+58.14
+71.81
+79.38
+83.74
+61.10
+2209.18
+48.00
+53.36
+66.80
+89.83
+OTPrune
+59.45
+51.77
+78.09
+84.28
+46.30
+2067.02
+46.33
+52.86
+61.61
+83.56
+FP-Prune
+57.76
+78.08
+79.21
+84.73
+61.80
+2224.49
+47.67
+53.61
+67.79
+90.96
+Visual token retention
+30%
+DivPrune
+59.76
+78.59
+80.58
+85.37
+72.90
+2206.26
+46.67
+56.79
+69.93
+93.64
+MMTok
+59.36
+76.73
+81.79
+85.13
+70.20
+2268.01
+48.67
+56.87
+69.97
+93.88
+OTPrune
+59.88
+61.27
+79.98
+84.38
+59.20
+2205.73
+47.67
+55.63
+65.85
+88.87
+FP-Prune
+58.56
+81.77
+81.36
+86.66
+69.40
+2286.06
+49.44
+56.64
+70.69
+94.76
+mation.
+To obtain a complementary guarantee that
+does not rely on this approximation, we derive a lower
+bound directly from the log-determinant expression in
+Eq. (7). By applying eigendecomposition to the Gram
+matrix and a second-order lower bound to the resulting
+logarithmic terms, we obtain:
+I(Z; TS) ≥K
+2σ2 −FP(S)
+4σ4 .
+(11)
+The corresponding proof is provided in Supplementary
+Sec. B.3.
+Unlike the preceding approximation, this
+lower bound does not rely on a weak-correlation as-
+sumption and holds for any σ2 > 0 under the Gaus-
+sian observation model.
+For a fixed token budget K
+and noise variance σ2, minimizing Frame Potential is
+equivalent to maximizing this lower bound. Therefore,
+Frame Potential provides a theoretically grounded and
+directly computable criterion for visual token pruning.
+Its pairwise additive structure further enables effi-
+cient greedy pruning by allowing token removal scores
+to be updated incrementally.
+3.4. FP-Prune
+At a fixed token budget K, minimizing Frame Poten-
+tial maximizes the lower bound on the retained informa-
+tion in Eq. (11). FP-Prune uses this criterion to select
+visual tokens without any additional training. It starts
+with the full set of visual tokens and greedily removes
+one token at a time until K tokens remain [22]. Starting
+from the full set allows the redundancy of each token
+to be assessed through its interactions with all other to-
+kens before any token is discarded. It also avoids an arbi-
+trary choice of the initial token when building a set from
+Algorithm 1 FP-Prune
+Require: Visual tokens V = [v1, . . . , vN]; budget K
+Ensure: K retained visual tokens in their original order
+1: ui ←vi/∥vi∥2 for i = 1, . . . , N
+2: Aij ←(u⊤
+i uj)2 for all i, j
+3: SN ←{1, . . . , N}
+4: ∆i(SN) ←2 PN
+j=1 Aij −1 for all i
+5: for k = N, N −1, . . . , K + 1 do
+6:
+i∗←arg maxi∈Sk ∆i(Sk)
+7:
+Form Sk−1 by removing i∗from Sk
+8:
+for all j ∈Sk−1 do
+9:
+∆j(Sk−1) ←∆j(Sk) −2Aji∗
+10:
+end for
+11: end for
+12: Sort the indices in SK in ascending order
+13: return the corresponding original tokens from V
+scratch: after normalization, every singleton has Frame
+Potential equal to one, so the objective alone cannot dis-
+tinguish the first token to add.
+Let Sk denote the current set of k retained visual
+tokens. The removal score ∆i(Sk) measures how much
+the Frame Potential decreases when token i is removed
+from this set:
+∆i(Sk) = 1 + 2
+X
+j∈Sk
+j̸=i
+(u⊤
+i uj)2.
+(12)
+At each iteration, FP-Prune removes the token i∗
+with the largest removal score in the Sk. The remain-
+ing tokens form Sk−1, and the score of each remain-
+ing token j is updated by subtracting its interaction with
+5
+
+
+Table 3. Task performance of InternVL3.5-8B at three visual token retention budgets.
+Method
+GQA
+TextVQA
+MMB
+SQA
+OCR
+MME
+MMMU
+MMStar
+Avg
+Ret (%)
+Dense
+61.62
+78.11
+83.42
+97.32
+82.40
+2363.55
+57.78
+66.27
+76.42
+100.00
+Visual token retention
+10%
+DivPrune
+56.50
+52.95
+74.83
+85.18
+29.40
+2004.98
+51.11
+51.36
+59.12
+77.90
+MMTok
+58.87
+34.18
+73.71
+85.92
+13.50
+2003.42
+50.56
+48.72
+54.63
+72.26
+OTPrune
+57.89
+21.64
+73.71
+87.51
+9.10
+1960.48
+51.00
+51.38
+52.78
+69.97
+FP-Prune
+56.50
+61.43
+75.69
+87.65
+42.10
+2018.58
+53.56
+52.41
+62.68
+82.43
+Visual token retention
+20%
+DivPrune
+58.94
+63.81
+78.44
+90.88
+44.40
+2129.42
+53.78
+57.24
+65.44
+86.02
+MMTok
+60.58
+44.73
+77.92
+90.63
+26.80
+2101.97
+52.00
+55.77
+60.44
+79.71
+OTPrune
+59.76
+29.95
+77.84
+89.69
+21.90
+2087.92
+52.56
+56.03
+57.79
+76.40
+FP-Prune
+59.23
+70.71
+80.07
+93.55
+58.80
+2173.93
+54.78
+57.33
+69.01
+90.43
+Visual token retention
+30%
+DivPrune
+59.50
+69.72
+80.15
+93.75
+56.90
+2202.14
+55.00
+60.16
+69.23
+90.80
+MMTok
+60.90
+51.67
+80.15
+92.46
+42.00
+2185.89
+53.22
+59.52
+64.75
+85.18
+OTPrune
+60.47
+36.51
+79.47
+92.51
+36.10
+2176.71
+53.89
+58.80
+61.94
+81.64
+FP-Prune
+60.49
+74.72
+82.04
+94.89
+68.20
+2283.62
+56.67
+61.13
+72.46
+94.92
+the removed token:
+∆j(Sk−1) = ∆j(Sk) −2(u⊤
+j ui∗)2.
+(13)
+This update avoids recomputing the scores from
+scratch.
+All pairwise similarities are computed once
+before pruning and then reused for score updates
+throughout the deletion process.
+At budget K, FP-
+Prune restores the original order of the tokens in
+SK by sorting them by their original indices before
+passing them to the language model for inference.
+Algorithm 1 summarizes the procedure.
+4. Experiments
+4.1. Experimental Setup
+Models.
+We evaluate FP-Prune on LLaVA-NeXT-
+Vicuna-7B [18], Qwen2.5-VL-7B [2], and InternVL3.5-
+8B [24]. These models construct visual token sequences
+using different strategies:
+resolution-dependent crop-
+ping in LLaVA-NeXT, native dynamic resolution in
+Qwen2.5-VL, and dynamic tiling in InternVL3.5.
+Evaluation.
+We use eight benchmarks: GQA [13],
+TextVQA
+[23],
+MMBench-EN
+[19],
+ScienceQA-
+IMG [21], OCRBench [20], MME [11], MMMU [27],
+and MMStar [4]. Avg is the unweighted mean of the
+eight scores on a 0–100 scale, with MME rescaled from
+its maximum of 2,800. Ret (%) is the unweighted mean
+of the eight per-benchmark score ratios to the corre-
+sponding Dense model, expressed as a percentage.
+We evaluate efficiency using token selection latency,
+TTFT, and cumulative end-to-end GPU time. Selection
+latency measures visual token selection time, and TTFT
+measures the delay to the first output token. Each FP-
+Prune or Dense configuration covers eight full datasets
+and 29,698 questions. Cumulative GPU time sums each
+GPU’s effective time per dataset, then across all eight
+datasets, excluding model loading, warm-up, and syn-
+chronization waits. End-to-end speedup is the Dense/FP-
+Prune ratio of cumulative GPU times.
+Baselines. We compare FP-Prune with three training-
+free baselines. DivPrune [1] selects visual tokens based
+on diversity, MMTok [10] maximizes multimodal cover-
+age, and OTPrune [6] aligns token distributions. Dense
+retains all visual tokens within the model’s context limit
+and serves as the reference for Ret and speedup.
+Implementation details. FP-Prune selects visual tokens
+before they enter the language model and requires no
+additional training.
+For each model, we evaluate all
+pruning methods at per-image retention rates of 10%,
+20%, and 30% with identical inputs, prompts, and scor-
+ing procedures.
+All methods follow the model’s na-
+tive image preprocessing pipeline and use greedy decod-
+ing. Token selection latency and TTFT are measured
+on a single NVIDIA RTX 3090 GPU with 24 GB of
+memory at batch size 1.
+4.2. Main Results
+As shown in Tables 1–3, FP-Prune achieves the high-
+est Avg and Ret among the pruning methods across all
+nine configurations spanning three models and three vi-
+sual token retention budgets. With only 30% of the vi-
+sual tokens retained, it preserves 96.88%, 94.76%, and
+94.92% of the Dense model’s performance on LLaVA-
+NeXT, Qwen, and InternVL, respectively. These results
+demonstrate consistent performance advantages across
+models with different visual tokenization strategies.
+6
+
+
+0
+90
+180
+Selection (ms)
+10%
+20%
+30%
+150
+250
+350
+450
+TTFT (ms)
+0
+15
+30
+10%
+20%
+30%
+160
+180
+200
+220
+240
+0
+90
+180
+10%
+20%
+30%
+300
+400
+500
+600
+LLaVA-NeXT-7B
+Qwen2.5-VL-7B
+InternVL3.5-8B
+Visual token retention ratio
+DivPrune
+MMTok
+OTPrune
+FP-Prune (ours)
+Figure 3. Inference efficiency at different visual token retention budgets. Each model panel shows token selection latency above
+TTFT, with a shared horizontal axis. Both metrics are in milliseconds (lower is better). Selection latency axes start at zero. The
+break marks indicate that TTFT axes start above zero to show differences among methods. Green hatched bars denote FP-Prune.
+Benchmark means are weighted by the full question counts.
+The advantage is most pronounced at the lowest reten-
+tion budget on LLaVA-NeXT and Qwen. With 10% of
+the visual tokens retained, FP-Prune improves Avg over
+the strongest baseline on each model by 0.91 points on
+LLaVA-NeXT, 1.74 points on Qwen, and 3.56 points on
+InternVL. The corresponding baselines are MMTok for
+LLaVA-NeXT and DivPrune for Qwen and InternVL. At
+higher budgets, FP-Prune remains ahead in every con-
+figuration, with gains of 3.57 and 3.23 points over Di-
+vPrune on InternVL at 20% and 30% retention.
+FP-Prune provides particularly strong gains on text-
+related tasks, achieving the best TextVQA score among
+the pruning methods in all nine configurations. At 10%
+retention, it exceeds the strongest TextVQA baseline by
+5.79, 5.84, and 8.48 percentage points on LLaVA-NeXT,
+Qwen, and InternVL, respectively. On InternVL, it also
+outperforms DivPrune, the strongest OCRBench base-
+line at each budget, by 11.30–14.40 points across the
+three budgets. These results suggest that FP-Prune bet-
+ter preserves performance on text-related tasks when the
+visual token budget is limited.
+4.3. Inference Efficiency
+As shown in Figure 3, FP-Prune achieves the lowest to-
+ken selection latency and TTFT among pruning meth-
+ods on all three models at every retention budget. Laten-
+cies are averaged over the eight benchmarks, weighted
+by their full evaluation question counts.
+The reduction in selection overhead is particularly
+pronounced at higher retention budgets. At 30% reten-
+tion, FP-Prune’s selection latency is 13.23, 2.47, and
+12.51 ms on LLaVA-NeXT, Qwen, and InternVL, re-
+spectively, yielding 4.83×, 5.83×, and 5.52× speedups
+over each model’s fastest pruning baseline. Retaining
+more tokens requires fewer deletions, reducing deletion
+steps and selection overhead.
+FP-Prune also consistently reduces TTFT and delivers
+substantial end-to-end speedups over Dense. On LLaVA-
+NeXT, it reduces TTFT by 3.89%–13.98% relative to
+the fastest pruning baseline at each budget. Across the
+same budgets, TTFT speedups over Dense are 1.39×–
+1.65× on Qwen and 1.84×–2.42× on InternVL. Full-
+evaluation end-to-end speedups over Dense are 2.42×–
+3.43×, 1.28×–1.45×, and 1.72×–2.13× on LLaVA-
+NeXT, Qwen, and InternVL, respectively. Detailed effi-
+ciency measurements and comparisons are provided in
+Tables A1 and A2 of the supplementary material.
+5. Analysis
+5.1. Frame Potential and Downstream Perfor-
+mance
+We examine whether lower frame potential is associated
+with better downstream performance at a fixed token re-
+−1
+0
+1
+Standardized nFP
+−1
+0
+1
+Standardized task score
+Mean r = −0.835
+DivPrune
+MMTok
+OTPrune
+FP-Prune
+Figure 4.
+Association between normalized frame potential
+and downstream performance.
+Both metrics are averaged
+across eight datasets. Each point represents one method in
+one model–budget setting, and the line shows the linear fit
+across the plotted points.
+7
+
+
+Figure 5. Retained regions and model predictions on a TextVQA example. The original image and a magnified view of the target
+word bevi are shown alongside the question and reference answer. Each pruning method retains 333 of 3,328 visual tokens. The
+four method panels show the same crop, with outlines marking the target word. Faded areas lie outside the spatial footprints of the
+retained tokens. Model predictions are shown below each panel.
+tention budget.
+FP-Prune and the three baselines are
+compared using normalized frame potential, defined as
+nFP = FP/K2, where K is the number of visual to-
+kens retained per image, and the average task score Avg
+defined in Sec. 4.1. Both metrics are averaged across the
+eight datasets. We compute Pearson r across the four
+methods separately for each of the nine model–budget
+settings and report their mean in Figure 4. The individ-
+ual plots and correlations are provided in the supplemen-
+tary material. Average nFP and average task score are
+negatively correlated in all nine settings, with Pearson r
+ranging from −0.995 to −0.517 and a mean of −0.835.
+FP-Prune achieves the lowest nFP and highest average
+task score in every setting. These results provide empiri-
+cal support for the pruning objective derived in Sec. 3.3,
+where minimizing frame potential maximizes a lower
+bound on retained information at a fixed token budget.
+5.2. Coverage of Scene Text Regions
+FP-Prune’s largest gain on TextVQA is on InternVL at
+10% token retention, where it outperforms the strongest
+baseline by 8.48 percentage points (Sec. 4.2). To investi-
+gate this gain, we measure how much of each image re-
+gion containing text that matches a reference answer is
+covered by the spatial footprints of the retained visual to-
+kens. As shown in Table 4, FP-Prune covers 55.92% of
+these regions on average and scores 61.43 on TextVQA,
+compared with 40.13% coverage and a score of 52.95
+for DivPrune. This suggests that greater coverage of im-
+age regions containing the answer may contribute to the
+TextVQA gains. Beyond answer-containing regions, FP-
+Prune also improves all-text coverage from 40.67% to
+50.75% and Hit@50 from 34.86% to 51.40% over Di-
+vPrune. A hit requires coverage of at least half the text
+region. These results show that its coverage advantage
+extends to scene text more broadly, consistent with the
+gains on text-related tasks reported in Sec. 4.2.
+Table 4. Scene text coverage on the analysis set and TextVQA
+scores reproduced from Table 3, for InternVL at 10% token re-
+tention. The coverage evaluation set and metrics are described
+in the supplementary material.
+Method
+Scene text coverage (%)
+TextVQA
+All text
+Hit@50
+Answer text
+DivPrune
+40.67
+34.86
+40.13
+52.95
+MMTok
+14.86
+7.68
+15.97
+34.18
+OTPrune
+23.17
+18.87
+21.78
+21.64
+FP-Prune
+50.75
+51.40
+55.92
+61.43
+Figure 5 illustrates this pattern on a question that asks
+the model to read the first red word at the bottom of the
+image. With the same budget of 333 visual tokens, FP-
+Prune fully covers the target word bevi and correctly an-
+swers BEVI, while each baseline covers less than 7% of
+the word and answers incorrectly. This example high-
+lights FP-Prune’s advantage in preserving fine-grained
+visual information, particularly textual details.
+6. Conclusion
+This paper presents FP-Prune, a training-free visual to-
+ken pruning method. We revisit visual token pruning
+from an information-gain perspective, using mutual in-
+formation to characterize the incremental value of can-
+didate tokens. We theoretically prove that frame poten-
+tial can serve as an effective surrogate for mutual infor-
+mation. Building on this finding, FP-Prune iteratively
+removes the token whose deletion yields the largest de-
+crease in frame potential to preserve as much comple-
+mentary visual information as possible, while enabling
+efficient selection through incremental score updates.
+8
+
+
+Experiments on three widely used vision-language mod-
+els (VLMs) and eight datasets demonstrate that FP-
+Prune outperforms baseline methods in both accuracy
+and inference efficiency. Further analysis shows that, un-
+der the same token budget, lower frame potential consis-
+tently corresponds to better aggregate task performance.
+These results indicate that frame potential provides a the-
+oretically grounded and computationally efficient selec-
+tion criterion for visual token pruning.
+Limitations.
+The current evaluation focuses on im-
+age understanding and does not establish the effec-
+tiveness of FP-Prune on video inputs.
+Extending the
+method to video understanding, where token selec-
+tion must account for temporal dependencies across
+frames, remains future work.
+LLM Usage Statement
+We used ChatGPT solely as a writing assistant for gram-
+mar checking and language polishing of the manuscript.
+All research ideas, experiments, analyses, and conclu-
+sions were conceived and conducted entirely by the
+authors.
+ChatGPT and other LLMs were not used
+for obtaining ideas, for technical content generation,
+or for experimental design.
+References
+[1] Saeed Ranjbar Alvar, Gursimran Singh, Mohammad Ak-
+bari, and Yong Zhang. DivPrune: Diversity-based visual
+token pruning for large multimodal models. In Proceed-
+ings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition, pages 9392–9401, 2025.
+[2] Shuai Bai, Keqin Chen, Xuejing Liu, Jialin Wang, Wen-
+bin Ge, Sibo Song, Kai Dang, Peng Wang, Shijie Wang,
+Jun Tang, Humen Zhong, Yuanzhi Zhu, Mingkun Yang,
+Zhaohai Li, Jianqiang Wan, Pengfei Wang, Wei Ding,
+Zheren Fu, Yiheng Xu, Jiabo Ye, Xi Zhang, Tianbao Xie,
+Zesen Cheng, Hang Zhang, Zhibo Yang, Haiyang Xu,
+and Junyang Lin. Qwen2.5-VL technical report. arXiv
+preprint arXiv:2502.13923, 2025.
+[3] John J. Benedetto and Matthew Fickus. Finite normal-
+ized tight frames.
+Advances in Computational Mathe-
+matics, 18(2–4):357–385, 2003.
+[4] Lin Chen, Jinsong Li, Xiaoyi Dong, Pan Zhang, Yuhang
+Zang, Zehui Chen, Haodong Duan, Jiaqi Wang, Yu Qiao,
+Dahua Lin, and Feng Zhao. Are we on the right way for
+evaluating large vision-language models?
+In Advances
+in Neural Information Processing Systems, pages 27056–
+27087, 2024.
+[5] Liang Chen, Haozhe Zhao, Tianyu Liu, Shuai Bai, Jun-
+yang Lin, Chang Zhou, and Baobao Chang. An image is
+worth 1/2 tokens after layer 2: Plug-and-play inference
+acceleration for large vision-language models. In Com-
+puter Vision – ECCV 2024, pages 19–35. Springer, 2024.
+[6] Xiwen Chen, Wenhui Zhu, Gen Li, Xuanzhao Dong,
+Yujian Xiong, Hao Wang, Peijie Qiu, Qingquan Song,
+Zhipeng Wang, Shao Tang, Yalin Wang, and Abol-
+fazl Razi.
+OTPrune:
+Distribution-aligned visual to-
+ken pruning via optimal transport.
+arXiv preprint
+arXiv:2602.20205, 2026.
+[7] Thomas M. Cover and Joy A. Thomas. Elements of In-
+formation Theory. Wiley, 2 edition, 2006.
+[8] Arnav M. Das, Gantavya Bhatt, Lilly Kumari, Sahil
+Verma, and Jeff Bilmes.
+COBRA: COmBinatorial re-
+trieval augmentation for few-shot adaptation. In Proceed-
+ings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition, pages 20534–20546, 2025.
+[9] Jinhong Deng, Wen Li, Joey Tianyi Zhou, and Yang
+He. SCOPE: Saliency-coverage oriented token pruning
+for efficient multimodel LLMs. In Advances in Neural
+Information Processing Systems, pages 161527–161552,
+2025.
+[10] Sixun Dong, Juhua Hu, Mian Zhang, Ming Yin, Yanjie
+Fu, and Qi Qian. MMTok: Multimodal coverage max-
+imization for efficient inference of VLMs. In Interna-
+tional Conference on Learning Representations, 2026.
+[11] Chaoyou Fu, Peixian Chen, Yunhang Shen, Yulei Qin,
+Mengdan Zhang, Xu Lin, Jinrui Yang, Xiawu Zheng, Ke
+Li, Xing Sun, Yunsheng Wu, Rongrong Ji, Caifeng Shan,
+and Ran He. MME: A comprehensive evaluation bench-
+mark for multimodal large language models. In Advances
+in Neural Information Processing Systems, 2025.
+[12] Carlos Guestrin, Andreas Krause, and Ajit Paul Singh.
+Near-optimal sensor placements in Gaussian processes.
+In Proceedings of the 22nd International Conference on
+Machine Learning, pages 265–272. ACM, 2005.
+[13] Drew A. Hudson and Christopher D. Manning. GQA:
+A new dataset for real-world visual reasoning and com-
+positional question answering.
+In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 6700–6709, 2019.
+[14] Ao Li, Yuxiang Duan, Jinghui Zhang, Congbo Ma, Yu-
+tong Xie, Gustavo Carneiro, Mohammad Yaqub, and Hu
+Wang.
+TransPrune: Token transition pruning for effi-
+cient large vision-language model. In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 39529–39538, 2026.
+[15] Junnan Li, Dongxu Li, Silvio Savarese, and Steven
+Hoi.
+BLIP-2:
+Bootstrapping language-image pre-
+training with frozen image encoders and large language
+models. In Proceedings of the 40th International Confer-
+ence on Machine Learning, pages 19730–19742. PMLR,
+2023.
+[16] Yangfu Li, Hongjian Zhan, Tianyi Chen, Qi Liu, Yu-Jie
+Xiong, and Yue Lu. Why 1 + 1 < 1 in visual token
+pruning: Beyond naive integration via multi-objective
+balanced covering. In Advances in Neural Information
+Processing Systems, pages 71999–72039, 2025.
+[17] Haotian Liu, Chunyuan Li, Qingyang Wu, and Yong Jae
+Lee.
+Visual instruction tuning.
+In Advances in Neu-
+ral Information Processing Systems, pages 34892–34916,
+2023.
+9
+
+
+[18] Haotian Liu, Chunyuan Li, Yuheng Li, Bo Li, Yuan-
+han Zhang, Sheng Shen, and Yong Jae Lee.
+LLaVA-
+NeXT: Improved reasoning, OCR, and world knowledge.
+Project blog, 2024.
+[19] Yuan Liu, Haodong Duan, Yuanhan Zhang, Bo Li,
+Songyang Zhang, Wangbo Zhao, Yike Yuan, Jiaqi Wang,
+Conghui He, Ziwei Liu, Kai Chen, and Dahua Lin.
+MMBench: Is your multi-modal model an all-around
+player? In Computer Vision – ECCV 2024, pages 216–
+233. Springer, 2024.
+[20] Yuliang Liu, Zhang Li, Mingxin Huang, Biao Yang, Wen-
+wen Yu, Chunyuan Li, Xu-Cheng Yin, Cheng-Lin Liu,
+Lianwen Jin, and Xiang Bai. OCRBench: on the hidden
+mystery of OCR in large multimodal models. Science
+China Information Sciences, 67:220102, 2024.
+[21] Pan Lu, Swaroop Mishra, Tanglin Xia, Liang Qiu, Kai-
+Wei Chang, Song-Chun Zhu, Oyvind Tafjord, Peter
+Clark, and Ashwin Kalyan.
+Learn to explain: Multi-
+modal reasoning via thought chains for science question
+answering. In Advances in Neural Information Process-
+ing Systems, pages 2507–2521, 2022.
+[22] Juri Ranieri, Amina Chebira, and Martin Vetterli. Near-
+optimal sensor placement for linear inverse problems.
+IEEE Transactions on Signal Processing, 62(5):1135–
+1146, 2014.
+[23] Amanpreet Singh, Vivek Natarajan, Meet Shah, Yu Jiang,
+Xinlei Chen, Dhruv Batra, Devi Parikh, and Marcus
+Rohrbach. Towards VQA models that can read. In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition, pages 8317–8326, 2019.
+[24] Weiyun Wang, Zhangwei Gao, Lixin Gu, Hengjun Pu,
+Long Cui, Xingguang Wei, Zhaoyang Liu, Linglin Jing,
+Shenglong Ye, Jie Shao, Zhaokai Wang, Zhe Chen,
+Hongjie Zhang, Ganlin Yang, Haomin Wang, Qi Wei, Jin-
+hui Yin, Wenhao Li, Erfei Cui, Guanzhou Chen, Zichen
+Ding, Changyao Tian, Zhenyu Wu, Jingjing Xie, Ze-
+hao Li, Bowen Yang, Yuchen Duan, Xuehui Wang, Zhi
+Hou, Haoran Hao, Tianyi Zhang, Songze Li, Xiangyu
+Zhao, Haodong Duan, Nianchen Deng, Bin Fu, Yinan
+He, Yi Wang, Conghui He, Botian Shi, Junjun He, Ying-
+tong Xiong, Han Lv, Lijun Wu, Wenqi Shao, Kaipeng
+Zhang, Huipeng Deng, Biqing Qi, Jiaye Ge, Qipeng
+Guo, Wenwei Zhang, Songyang Zhang, Maosong Cao,
+Junyao Lin, Kexian Tang, Jianfei Gao, Haian Huang,
+Yuzhe Gu, Chengqi Lyu, Huanze Tang, Rui Wang, Hai-
+jun Lv, Wanli Ouyang, Limin Wang, Min Dou, Xizhou
+Zhu, Tong Lu, Dahua Lin, Jifeng Dai, Weijie Su, Bowen
+Zhou, Kai Chen, Yu Qiao, Wenhai Wang, and Gen Luo.
+InternVL3.5: Advancing open-source multimodal mod-
+els in versatility, reasoning, and efficiency. arXiv preprint
+arXiv:2508.18265, 2025.
+[25] Satosi Watanabe. Information theoretical analysis of mul-
+tivariate correlation. IBM Journal of research and devel-
+opment, 4(1):66–82, 1960.
+[26] Zichen Wen, Yifeng Gao, Shaobo Wang, Junyuan Zhang,
+Qintong Zhang, Weijia Li, Conghui He, and Linfeng
+Zhang.
+Stop looking for “important tokens” in multi-
+modal language models: Duplication matters more. In
+Proceedings of the 2025 Conference on Empirical Meth-
+ods in Natural Language Processing, pages 9961–9980.
+Association for Computational Linguistics, 2025.
+[27] Xiang Yue, Yuansheng Ni, Kai Zhang, Tianyu Zheng,
+Ruoqi Liu, Ge Zhang, Samuel Stevens, Dongfu Jiang,
+Weiming Ren, Yuxuan Sun, Cong Wei, Botao Yu, Ruibin
+Yuan, Renliang Sun, Ming Yin, Boyuan Zheng, Zhen-
+zhu Yang, Yibo Liu, Wenhao Huang, Huan Sun, Yu Su,
+and Wenhu Chen. MMMU: A massive multi-discipline
+multimodal understanding and reasoning benchmark for
+expert AGI. In Proceedings of the IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition, pages
+9556–9567, 2024.
+[28] Yuan Zhang, Chun-Kai Fan, Junpeng Ma, Wenzhao
+Zheng, Tao Huang, Kuan Cheng, Denis A Gudovskiy, To-
+moyuki Okuno, Yohei Nakata, Kurt Keutzer, and Shang-
+hang Zhang. SparseVLM: Visual token sparsification for
+efficient vision-language model inference. In Proceed-
+ings of the 42nd International Conference on Machine
+Learning, pages 74840–74857. PMLR, 2025.
+[29] Qingchan Zhu, Weihang You, Hanqi Jiang, Changdi
+Yang, Tianming Liu, and Geng Yuan. Who speaks for
+the pruned? visual token pruning as coverage optimiza-
+tion.
+In Proceedings of the 2026 Conference on Em-
+pirical Methods in Natural Language Processing, pages
+8018–8037. Association for Computational Linguistics,
+2026.
+10
+
+
+FP-Prune: Rethinking Visual Token Pruning
+from an Information Gain Perspective
+Supplementary Material
+A. Complete efficiency measurements
+Table A1. Token selection latency and TTFT on eight full evaluation sets. Latencies are in milliseconds and are averaged across
+benchmarks, weighted by their question counts. TTFT speedups are relative to Dense for the same model (Dense TTFT / pruned
+TTFT) and shown to two decimal places. Lower latency and higher speedup are better.
+Retained budget
+Method
+Selection (ms) ↓
+TTFT (ms) ↓
+TTFT speedup ↑
+LLaVA-NeXT-Vicuna-7B
+Full
+Dense
+—
+827.97
+1.00×
+10%
+DivPrune
+22.96
+199.16
+4.16×
+MMTok
+46.95
+221.83
+3.73×
+OTPrune
+44.57
+218.47
+3.79×
+FP-Prune
+15.49
+191.42
+4.33×
+20%
+DivPrune
+43.46
+273.80
+3.02×
+MMTok
+92.15
+320.83
+2.58×
+OTPrune
+83.57
+310.81
+2.66×
+FP-Prune
+14.54
+244.80
+3.38×
+30%
+DivPrune
+63.92
+350.74
+2.36×
+MMTok
+137.34
+424.74
+1.95×
+OTPrune
+122.89
+408.19
+2.03×
+FP-Prune
+13.23
+301.70
+2.74×
+Qwen2.5-VL-7B
+Full
+Dense
+—
+281.28
+1.00×
+10%
+DivPrune
+5.21
+177.96
+1.58×
+MMTok
+5.91
+178.67
+1.57×
+OTPrune
+8.99
+181.83
+1.55×
+FP-Prune
+2.79
+170.83
+1.65×
+20%
+DivPrune
+9.80
+190.14
+1.48×
+MMTok
+10.16
+190.55
+1.48×
+OTPrune
+17.03
+197.56
+1.42×
+FP-Prune
+2.63
+183.01
+1.54×
+30%
+DivPrune
+14.41
+213.99
+1.31×
+MMTok
+14.45
+213.91
+1.31×
+OTPrune
+25.11
+224.61
+1.25×
+FP-Prune
+2.47
+201.92
+1.39×
+InternVL3.5-8B
+Full
+Dense
+—
+851.75
+1.00×
+10%
+DivPrune
+25.35
+368.03
+2.31×
+MMTok
+55.04
+397.76
+2.14×
+OTPrune
+47.29
+389.96
+2.18×
+FP-Prune
+14.84
+352.69
+2.42×
+20%
+DivPrune
+47.13
+446.81
+1.91×
+MMTok
+107.01
+506.59
+1.68×
+OTPrune
+84.72
+483.58
+1.76×
+FP-Prune
+13.66
+415.78
+2.05×
+30%
+DivPrune
+69.08
+516.23
+1.65×
+MMTok
+158.80
+606.78
+1.40×
+OTPrune
+123.05
+569.56
+1.50×
+FP-Prune
+12.51
+462.03
+1.84×
+11
+
+
+A. Complete efficiency measurements (continued)
+Table A2. End-to-end efficiency comparison between FP-Prune and Dense on eight full evaluation sets, with 29,698 questions
+per configuration. Time is reported as cumulative GPU time in GPU-seconds: the effective processing times on all GPUs are
+summed for each dataset and then aggregated across the eight datasets, excluding model loading, warm-up, and synchronization
+waits. Speedup is Dense cumulative GPU time divided by FP-Prune cumulative GPU time for the same model, shown to three
+decimal places. Lower cumulative GPU time and higher speedup are better.
+Method / budget
+LLaVA-NeXT-Vicuna-7B
+Qwen2.5-VL-7B
+InternVL3.5-8B
+Time
+(GPU-seconds) ↓
+Speedup ↑
+Time
+(GPU-seconds) ↓
+Speedup ↑
+Time
+(GPU-seconds) ↓
+Speedup ↑
+Dense / Full
+26,868.92
+1.000×
+9,996.37
+1.000×
+27,620.08
+1.000×
+FP-Prune / 10%
+7,843.07
+3.426×
+6,880.26
+1.453×
+12,955.04
+2.132×
+FP-Prune / 20%
+9,429.70
+2.849×
+7,343.19
+1.361×
+14,649.32
+1.885×
+FP-Prune / 30%
+11,122.13
+2.416×
+7,831.76
+1.276×
+16,061.11
+1.720×
+B. Information retention under the Gaus-
+sian model
+B.1. Mutual information of the retained set
+Let GS = USU ⊤
+S , where the rows of US are the nor-
+malized features of the K retained tokens. Under the
+Gaussian observation model TS
+= USZ + εS, the
+marginal covariance of TS is GS + σ2IK.
+Condi-
+tioned on Z, the covariance is σ2IK.
+The Gaussian
+entropy formula therefore gives
+I(Z; TS) = h(TS) −h(TS | Z)
+= 1
+2 log det(GS + σ2IK)
+det(σ2IK)
+= 1
+2 log det
+
+IK + GS
+σ2
+
+.
+B.2. Derivation of the total-correlation–frame-
+potential relationship
+In this section, we provide the detailed derivation of the
+relationship between mutual information, total correla-
+tion, and Frame Potential under the Gaussian observa-
+tion model introduced in the main text.
+Mutual information and total correlation.
+For a re-
+tained set S, the total correlation is defined as
+TC(TS) = DKL
+ 
+p(TS)
+
+Y
+i∈S
+p(Ti)
+!
+.
+(A1)
+We also define the conditional total correlation as
+TC(TS | Z)
+= EZ
+"
+DKL
+ 
+p(TS | Z)
+
+Y
+i∈S
+p(Ti | Z)
+!#
+.
+(A2)
+Using the definition of mutual information, we obtain
+X
+i∈S
+I(Z; Ti) −I(Z; TS)
+= TC(TS) −TC(TS | Z).
+(A3)
+Under
+the
+Gaussian
+observation
+model,
+the
+token
+representations
+are
+conditionally
+indepen-
+dent
+given
+Z,
+since
+their
+observation
+noises
+are mutually independent. Therefore,
+TC(TS | Z) = 0.
+(A4)
+Furthermore, since ∥ui∥2 = 1 and Z ∼N(0, Id), the
+marginal distribution of each token representation is
+Ti ∼N(0, 1 + σ2),
+while its conditional variance given Z is σ2.
+Conse-
+quently, the individual mutual information is
+I(Z; Ti) = 1
+2 log
+
+1 + 1
+σ2
+
+.
+(A5)
+Substituting these results into Eq. (A3), we obtain
+I(Z; TS) = K
+2 log
+
+1 + 1
+σ2
+
+−TC(TS),
+(A6)
+which establishes the exact relationship between the re-
+tained mutual information and total correlation under
+the considered observation model.
+Gaussian expression of total correlation.
+Let GS =
+USU ⊤
+S denote the Gram matrix of the normalized to-
+ken features. According to the observation model, the
+joint distribution of the retained token representations is
+Gaussian with covariance matrix
+Cov(TS) = GS + σ2IK.
+(A7)
+Since all token features are L2-normalized, each
+marginal variance is 1 + σ2. Using the Gaussian KL di-
+12
+
+
+vergence, the total correlation can therefore be expressed
+in closed form as
+TC(TS) = 1
+2 log
+(1 + σ2)K
+det(GS + σ2IK).
+(A8)
+Second-order approximation and frame potential.
+To establish the connection between total correlation
+and Frame Potential, let
+ES = GS −IK
+1 + σ2 .
+(A9)
+Then, Eq. (A8) can be rewritten as
+TC(TS) = −1
+2 log det(IK + ES).
+(A10)
+Since the diagonal entries of GS are all one, we have
+tr(ES) = 0. Let λ1, . . . , λK denote the eigenvalues
+of ES.
+Under the weak-correlation approximation, a
+second-order Taylor expansion gives
+TC(TS) = −1
+2
+K
+X
+k=1
+log(1 + λk)
+≈1
+4
+K
+X
+k=1
+λ2
+k
+= 1
+4 tr(E2
+S).
+(A11)
+Substituting the definition of ES yields
+tr(E2
+S)
+=
+1
+(1 + σ2)2 tr
+ (GS −IK)2
+=
+1
+(1 + σ2)2
+
+tr(G2
+S) −2 tr(GS) + K
+
+.
+(A12)
+Since the normalized token features satisfy ∥ui∥2 =
+1,
+we
+have
+tr(GS)
+=
+K.
+Moreover,
+the
+Frame Potential is defined as
+FP(S) =
+X
+i,j∈S
+(u⊤
+i uj)2 = tr(G2
+S).
+(A13)
+Therefore, the trace can be written as
+tr(E2
+S) = FP(S) −K
+(1 + σ2)2 .
+(A14)
+Combining the above results, we obtain
+TC(TS) ≈FP(S) −K
+4(1 + σ2)2 .
+(A15)
+This completes the derivation of the relationship be-
+tween total correlation and Frame Potential.
+B.3. Lower bound on retained information
+Let λ1, . . . , λK be the nonnegative eigenvalues of GS.
+Since each feature has unit norm, P
+k λk = tr(GS) =
+K. Also, P
+k λ2
+k = tr(G2
+S) = FP(S). For x ≥0,
+log(1 + x) ≥x −x2/2 because the difference vanishes
+at zero and has derivative x2/(1+x) ≥0. Applying this
+bound to each eigenvalue term gives
+I(Z; TS) = 1
+2
+K
+X
+k=1
+log(1 + λk/σ2)
+≥
+1
+2σ2
+K
+X
+k=1
+λk −
+1
+4σ4
+K
+X
+k=1
+λ2
+k
+= K
+2σ2 −FP(S)
+4σ4
+.
+At
+fixed
+K
+and
+σ2,
+this
+lower
+bound increases as FP(S) decreases.
+13
+
+
+C. Frame potential and downstream performance
+The main paper combines nine model–budget settings in
+a single plot using within-setting standardization. Fig-
+ure A1 presents the separate comparisons on the orig-
+inal nFP and task-score scales. Each panel compares
+FP-Prune with the three baselines at a fixed model
+and token retention budget.
+Both metrics are averaged across the eight datasets, and
+each Pearson correlation is computed across four meth-
+ods.
+All nine settings exhibit a negative correlation,
+with coefficients ranging from −0.995 to −0.517 and
+an arithmetic mean of −0.835.
+0.080
+0.120
+0.160
+50
+52
+Average task score
+r = −0.791
+10% retention
+0.120
+0.160
+0.200
+52
+53
+54
+55
+r = −0.875
+20% retention
+0.120
+0.160
+0.200
+53
+54
+55
+56
+r = −0.931
+30% retention
+0.080
+0.100
+0.120
+56
+60
+64
+Average task score
+r = −0.904
+10% retention
+0.080
+0.100
+0.120
+60
+64
+68
+r = −0.592
+20% retention
+0.100
+0.120
+66
+68
+70
+72
+r = −0.517
+30% retention
+0.040
+0.060
+0.080
+Normalized frame potential
+52
+56
+60
+64
+Average task score
+r = −0.995
+10% retention
+0.040
+0.060
+0.080
+Normalized frame potential
+55
+60
+65
+70
+r = −0.975
+20% retention
+0.040
+0.060
+Normalized frame potential
+60
+65
+70
+75
+r = −0.938
+30% retention
+LLaVA-NeXT
+Qwen2.5-VL-7B
+InternVL3.5-8B
+DivPrune
+MMTok
+OTPrune
+FP-Prune
+Figure A1. Normalized frame potential and downstream performance for each model and retention budget. Rows correspond to
+models and columns to retention budgets of 10%, 20%, and 30%. Each point represents one pruning method, with both coordinates
+averaged across eight datasets. Axes show unstandardized values and are scaled independently in each panel. Lines show linear fits
+across the four methods, and annotations report the corresponding Pearson correlations.
+D. Scene text coverage on TextVQA
+We conduct the scene-text coverage analysis on the
+full TextVQA evaluation split used for the results in Ta-
+ble 3 of the main paper. Coverage is measured as the
+fraction of an annotated text region that falls within the
+spatial footprints of retained visual tokens. We take the
+union of the footprints from local tiles and the thumbnail
+before measuring coverage. Text region coverage aver-
+ages over text instances, and Hit@50 is the percentage
+of instances with at least half of their area covered. An-
+swer region coverage averages coverage at the question
+level over questions for which a reference answer can be
+matched to text in the image.
+14

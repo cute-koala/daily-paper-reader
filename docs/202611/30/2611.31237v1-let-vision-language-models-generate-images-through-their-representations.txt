@@ -1,0 +1,2465 @@
+Let Vision-Language Models Generate Images
+through Their Representations
+JB Kim1,2,∗, Byungwoo Jeon2, Kyungmin Lee2, Hyeonmo Kang2, Cheonbok Park1,2, Shinyoung Joo1,
+Jinwoo Shin2†, Jeonghoon Kim1,2†
+1NAVER Cloud, 2Korea Advanced Institute of Science and Technology
+∗Work done during the NAVER Cloud Residency Program, †Corresponding authors
+Recent unified multimodal models aim to combine visual understanding and generation within a single model,
+yet effectively integrating the two capabilities remains challenging. Leveraging pretrained vision-language
+models offers a way to build on already learned multimodal knowledge, but making this knowledge effectively
+accessible to visual generation remains nontrivial. We find that a central challenge lies in the heterogeneous
+visual representations used for understanding and generation. To address this challenge, we introduce Integral,
+which converts a pretrained vision-language model into a unified multimodal model by constructing a shared
+visual representation space across the two capabilities. Integral implements this design through two comple-
+mentary components. Abstraction Fusion constructs shared visual tokens by aggregating hierarchical repre-
+sentations from the frozen vision encoder, while Block-wise MoT introduces a lightweight generative stream
+that interacts with the vision-language model only at block boundaries. Our approach effectively preserves
+the pretrained understanding capability while extending it to strong visual generation. Controlled comparisons
+further demonstrate that sharing visual representations between understanding and generation substantially
+improves generative learning compared with using a separate visual representation space, despite compara-
+ble reconstruction fidelity. These results suggest that representations learned by pretrained vision-language
+models already provide an effective foundation for visual generation.
+Date: November 24, 2026
+Correspondence: jb@thejb.net, jinwoo@kaist.ac.kr, jeonghoon.samuel@gmail.com
+Project Page: https://thejb.ai/integral
+Vision-Language Model
+language
+vision
+language
+vision
+vision encoder
+Abstraction 
+Fusion
+Block-wise 
+MoT
+image
+understanding
+generation
+20
+22
+24
+26
+Reconstruction (PSNR)
+0.88
+0.92
+0.96
+Semantics (cos)
+AF (Ours)
+Joint
+Joint
+(w/ stronger sem.)
+Frozen
+Improve reconstruction
+10k
+20k
+30k
+40k
+50k
+training steps
+0.0
+0.1
+0.2
+0.3
+0.4
+GenEval
+AF (Ours)
+FLUX.1 VAE
+Better generation
+Figure 1
+Overview. Integral extends pretrained vision-language models (VLMs) with visual generation through shared visual
+representations. Abstraction Fusion (AF) enables fine-grained reconstruction without compromising semantic quality, while Block-
+wise MoT introduces a lightweight generative pathway conditioned on the VLM. This shared representation facilitates effective
+generative learning by leveraging pretrained multimodal knowledge.
+1
+Introduction
+Unifying multimodal understanding and generation within a single model has received growing attention in multimodal
+learning (OpenAI, 2024; Team, 2024; Chen et al., 2025b; Wang et al., 2024). Such unification offers the potential
+for visual generation to leverage knowledge acquired through multimodal understanding (OpenAI, 2024). However,
+jointly optimizing for understanding and generation remains challenging, as the two objectives can interfere with each
+other, potentially compromising understanding performance (Hao et al., 2026; Ye et al., 2026; Liu et al., 2026a). To
+mitigate such interference, recent unified multimodal models (UMMs) introduce generation-specific capacity to create
+1
+arXiv:2611.31237v1  [cs.CV]  23 Nov 2026
+
+
+Image generation
+“A cat in a T-shirt with
+the word ‘Integral’”
+“The planet best
+known for its rings”
+(Saturn)
+“A cold soda can left
+outside on a humid day”
+(Condensation)
+“A cat under the light display
+caused by solar wind”
+(Aurora)
+“The mountain of the country
+where Tokyo is located”
+(Mount Fuji)
+“The prehistoric circle of
+standing stones in England”
+(Stonehenge)
+“The shrine path in Kyoto under
+thousands of orange gates”
+(Fushimi Inari)
+“Potassium permanganate
+dissolving in water”
+(Purple solution)
+Image editing
+“Replace it with the ornate mask worn at the Venetian Carnival”
+“Change to the appearance of well-done”
+Figure 2 Qualitative examples of generation and editing. Prompts are abbreviated; bold text marks the part requiring diverse world
+knowledge, with its meaning in parentheses. Examples include WISE (Niu et al., 2026) and KRIS-Bench (Wu et al., 2025d) prompts.
+a separate pathway for visual generation (Pan et al., 2025; Shi et al., 2025; Deng et al., 2025). Such specialization
+poses a challenge for the generation pathway to effectively leverage knowledge encoded in the understanding pathway.
+Prior work has explored architectural designs that connect pretrained vision-language models (VLMs) to generative
+pathways through learnable queries (Pan et al., 2025), feature conditioning (Wu et al., 2026), or shared attention (Wang
+et al., 2026c; Shen et al., 2026). While these approaches allow generative pathways to access pretrained VLM repre-
+sentations, they typically model generation in a separate, heterogeneous visual representation space, often defined by
+reconstruction-oriented VAEs (Esser et al., 2024; Labs, 2024; Wu et al., 2025a). Recent studies have highlighted the
+role of sharing visual representations in leveraging pretrained multimodal knowledge for generation (Wu et al., 2025b;
+Kang et al., 2026). However, directly using VLM representations for generation remains challenging, as their high-
+level features often lack the fine-grained information required for image reconstruction (Chen et al., 2025a; Zhang et al.,
+2025a). Adapting the vision encoder for reconstruction, in turn, can degrade its pretrained semantic capabilities (Wu
+et al., 2025c; Lin et al., 2025c; Yue et al., 2026). This raises the question of whether rich representations learned
+by pretrained VLMs for multimodal understanding can also be leveraged for visual generation without compromising
+their understanding capabilities.
+In this work, we propose Integral, a unified multimodal modeling approach that extends a pretrained vision-language
+model with visual generation in a shared visual representation space while preserving its understanding capabilities.
+Our analysis suggests that a key bottleneck in adapting pretrained vision encoders for reconstruction while preserv-
+ing their semantic quality may lie in the retention of low-level features in deeper layers, potentially interfering with
+2
+
+
+low-level
+low-level
+high-level
+⟷
+Joint training
+low-level
+high-level
+⊕
+low-level
+Abstraction Fusion
+ViT Layer
+ViT Layer
+ViT Layer
+ViT Layer
+ViT Layer
+ViT Layer
+ViT Layer
+ViT Layer
+ViT Layer
+ViT Layer
+(a) Joint vs. AF (Ours)
+0
+5
+10
+15
+20
+25
+Layer Index
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+CKA w/ Initial Layer
+AF (Ours, frozen)
+Joint
+Joint (w/ stronger sem.)
+(b) Layer-wise similarity
+0
+5k
+10k
+15k
+20k
+training steps
+0.800
+0.825
+0.850
+0.875
+0.900
+0.925
+0.950
+0.975
+Cosine Similarity
+0
+5k
+10k
+15k
+20k
+training steps
+14
+16
+18
+20
+22
+24
+26
+PSNR (dB)
+AF
+Frozen
+Joint training
+Joint training (w/ stronger sem.)
+(c) Semantics and reconstruction during training
+Figure 3 Propagation bottleneck and Abstraction Fusion (AF). (a) Joint training of the encoder requires low-level visual information
+to propagate to the final layer, whereas AF directly fuses features across the frozen encoder hierarchy. (b) Layer-wise CKA analysis
+shows that joint training increases the similarity between deeper layers and the initial-layer. (c) Joint training exhibits a trade-off
+between semantic preservation and reconstruction fidelity during training, whereas AF largely avoids this trade-off.
+progressive semantic abstraction (Sec. 2.1). Based on this observation, we introduce Abstraction Fusion (AF), which
+aggregates representations across multiple abstraction levels of the frozen vision encoder into shared visual tokens z
+for understanding and generation without altering the pretrained hierarchy. To efficiently leverage the understanding
+pathway for generation in this token space, we further introduce Block-wise Mixture-of-Transformers (Block-wise
+MoT), a lightweight generative architecture that conditions on the VLM’s internal representations at block boundaries.
+Contributions. We introduce Integral, which extends a pretrained vision-language model with strong visual generation
+using only 0.89B generation-specific parameters while preserving its understanding capability. Integral achieves strong
+performance across compositional generation, knowledge-intensive generation, and image editing that requires multi-
+modal understanding. Controlled comparisons show that sharing the visual representation space improves generative
+learning beyond what can be explained by reconstruction quality alone.
+2
+Method
+We introduce Integral, a unified multimodal modeling approach that extends a pretrained vision-language model with
+visual generation through a shared visual token space while preserving its understanding capabilities. Integral consists
+of two key components. Abstraction Fusion (AF) constructs visual tokens z that are used for both multimodal under-
+standing and high-fidelity image reconstruction (Sec. 2.2). Block-wise MoT is a lightweight generative architecture
+that learns a conditional velocity field over z using VLM representations at block boundaries (Sec. 2.3).
+2.1
+Propagation Bottleneck
+Our goal is to extend the representations learned by a pretrained vision encoder to support image reconstruction while
+preserving their semantic quality, serving as a shared space in both understanding and generation. A key challenge
+is that representations become increasingly abstract across encoder depth, making fine-grained visual details diffi-
+cult to recover from the final representation (Mahendran and Vedaldi, 2015; Li et al., 2024c). Adapting the vision
+encoder for reconstruction improves reconstruction fidelity but can degrade semantic quality, reflecting the semantics–
+reconstruction trade-off shown in Fig. 3c and observed in prior unified representation learning (Wu et al., 2025c; Ma
+et al., 2025; Yang et al., 2026; Yue et al., 2026).
+Prior work has primarily attributed the semantics–reconstruction trade-off to optimization difficulties or limited rep-
+resentation capacity (Ma et al., 2025; Yang et al., 2026; Fan et al., 2025). We investigate a complementary explana-
+tion based on how information is transformed across the depth of the vision encoder. Vision encoders progressively
+transform local visual information into more abstract semantic representations (Yosinski et al., 2014; Mahendran and
+Vedaldi, 2015), while intermediate layers retain fine-grained visual details that are increasingly attenuated in deeper
+representations (Li et al., 2024c; Zhang et al., 2024). When reconstruction relies only on the final representation, train-
+ing may encourage deeper layers to preserve information characteristic of earlier representations, potentially limiting
+progressive semantic abstraction (Fig. 3a). We refer to this hypothesis as a propagation bottleneck.
+To examine this hypothesis, we analyze how joint training alters the representation hierarchy of the vision encoder. This
+view anticipates that deeper representations would become more similar to the initial-layer representation under joint
+3
+
+
+Vision
+Encoder
+Abstraction 
+Fusion
+Semantic 
+projector
+Pixel decoder
+VAE
+z
+Per-Layer Norm. & Projection
+Self-attention
+Linear pooler
+Figure 4 Abstraction Fusion. AF aggregates multi-level rep-
+resentations from a frozen vision encoder via per-layer nor-
+malization and projection, self-attention, and a linear pooler.
+Table 1
+Image reconstruction quality.
+Reconstruction on
+ImageNet-1k at 256×256 resolution.
+Visual Tokenizer
+rFID↓PSNR↑SSIM↑
+Unified tokenizers
+RAE w/ Dinov2 (Zheng et al., 2026)
+0.49
+18.1
+0.478
+RAE w/ SigLIP2 (Zheng et al., 2026)
+0.44
+21.3
+0.593
+VTP (Yao et al., 2026)
+0.36
+25.8
+0.741
+PS-VAE (Zhang et al., 2025a)
+0.20
+28.8
+0.817
+Reconstruction-only tokenizers
+SD-VAE (Rombach et al., 2022)
+0.90
+24.2
+–
+VA-VAE (Yao et al., 2025)
+0.28
+28.0
+0.790
+FLUX.1-VAE (Labs, 2024)
+0.17
+31.1
+–
+Qwen3.5-9B w/ AF (ours)
+0.15
+32.2
+0.942
+Table 2 Visual understanding w/ AF. Key performances before and after applying AF on Qwen3.5-9B. Avg. Retention20 averages
+retention over 20 benchmarks provided in Appendix B.1.
+Model
+POPE↑MME↑MMB↑SEED↑SEED2+↑MMStar↑MMMU↑RWQA↑OCRBench↑Avg. Retention20 ↑
+Qwen3.5-9B
+89.6
+2400
+86.3
+78.9
+73.1
+75.9
+73.2
+78.2
+88.1
+100.0%
+Qwen3.5-9B w/ AF
+89.6
+2412
+85.4
+78.8
+73.2
+76.0
+73.5
+78.7
+87.3
+99.8%
+training. We therefore measure the CKA similarity between each encoder layer and the initial-layer representation. As
+shown in Fig. 3b, joint training of the vision encoder substantially increases this similarity in deeper layers relative to
+the pretrained encoder. Increasing semantic supervision reduces this similarity, consistent with greater representational
+differentiation across depth. Fig. 3c shows a trade-off between semantic preservation and reconstruction fidelity during
+training, with stronger semantic supervision degrading reconstruction fidelity. Together, these results are consistent
+with our propagation bottleneck hypothesis.
+These observations suggest avoiding exclusive reliance on the final encoder representation for reconstruction. This
+motivates us to propose Abstraction Fusion (AF), which constructs visual tokens by aggregating representations across
+multiple abstraction levels of the frozen vision encoder without altering its encoder hierarchy (Fig. 3a). AF substantially
+improves reconstruction fidelity while maintaining semantics close to those of the frozen encoder (Fig. 3c).
+2.2
+Visual Tokenization with Abstraction Fusion
+We introduce Abstraction Fusion (AF), a visual tokenization method that integrates representations from multiple
+abstraction levels of a frozen vision encoder to construct unified visual tokens z.
+Abstraction Fusion. Given an image x, we extract hierarchical representations {h(ℓ)}L
+ℓ=0 from the encoder. AF
+aggregates these representations into a fused representation f while preserving the spatial token structure:
+f = AF
+
+{h(ℓ)}L
+ℓ=0
+
+,
+h(ℓ) ∈RN×dh,
+f ∈RN×df ,
+(1)
+where N denotes the number of spatial tokens, dh and df the feature dimensions, L the number of encoder layers, and
+h(0) the patch embedding.
+We implement the feature fusion in AF with three key components, as illustrated in Fig. 4. Per-layer normalization
+and projection first map representations from different encoder layers into a common feature space. For each spatial
+position, we then apply self-attention across the layer dimension to aggregate information from different abstraction
+levels. A linear pooler reduces the resulting layer-wise features into a single fused token at each spatial position. The
+fused representation is finally compressed through a variational bottleneck into visual tokens z ∈RN×dz, where dz
+denotes the latent dimension.
+The resulting visual tokens z serve as a shared representation for multimodal understanding and image generation.
+For understanding, an MLP projector gsem maps z to ˆs in the visual input space of the pretrained VLM, while a pixel
+4
+
+
+VLM Layer
+VLM Layer
+VLM Layer
+VLM Layer
+VLM Layer
+VLM Layer
+MoT Layer
+MoT Layer
+MoT Layer
+MoT Layer
+MoT Layer
+MoT Layer
+…
+Flow head
+condition c
+noise zt
+(a) Full MoT
+VLM Layer
+VLM Layer
+VLM Layer
+MoT Layer
+…
+Flow head
+VLM Layer
+VLM Layer
+VLM Layer
+MoT Layer
+condition c
+noise zt
+AdaLN
+AdaLN
+(b) Block-wise MoT
+10k
+20k
+30k
+40k
+50k
+training steps
+0.0
+0.1
+0.2
+0.3
+0.4
+GenEval
+Full MoT
+Block-wise MoT
+(c) Full vs. Block-wise MoT
+10k
+20k
+30k
+40k
+50k
+training steps
+0.0
+0.1
+0.2
+0.3
+0.4
+GenEval
+w/ timestep emb.
+w/ adaLN
+(d) Timestep conditioning
+Figure 5 Block-wise MoT. (a) Full MoT pairs every VLM layer with a generation-specific MoT layer. (b) Block-wise MoT instead
+groups consecutive VLM layers and performs generative interaction only at block boundaries, with timestep conditioning through
+adaLN-single. (c) GenEval during text-to-image pretraining for full MoT and Block-wise MoT using AF visual tokens. (d) Injecting
+timestep through adaLN-single versus adding the timestep embedding to the generative stream input.
+decoder gpix reconstructs the input image from the same z.
+ˆs = gsem(z),
+ˆx = gpix(z).
+(2)
+Training objective. Let s denote the visual embeddings fed into the language backbone of the pretrained VLM. We
+supervise z with semantic alignment loss Lsem and pixel reconstruction loss Lrec. The semantic loss Lsem combines
+MSE and cosine-distance losses between ˆs and s, while the reconstruction loss is defined as Lrec = ∥ˆx −x∥1 +
+LPIPS(ˆx, x). The overall tokenizer objective is
+LAF = Lrec + λsemLsem + βKLLKL,
+(3)
+where LKL regularizes the variational posterior toward a standard Gaussian. We keep the pretrained vision encoder
+frozen and optimize only the AF module, variational bottleneck, semantic projector, and pixel decoder. After tokenizer
+training, we further fine-tune the pixel decoder gpix with an additional adversarial loss (Goodfellow et al., 2014).
+As shown in Tab. 1, AF applied to Qwen3.5-9B (Qwen Team, 2026) achieves reconstruction quality comparable to or
+better than that of reconstruction-oriented VAEs. At the same time, AF retains 99.8% of the pretrained VLM’s under-
+standing performance (Tab. 2), demonstrating that high-fidelity reconstruction and visual understanding can coexist in
+a compact latent space (dz = 256). These unified visual token space z also allows generated visual tokens to be directly
+reused as input context in multi-turn generation systems, avoiding information loss from repeated pixel decoding and
+vision re-encoding.
+2.3
+Conditional Generation with Block-wise MoT
+Given the AF visual tokens z, we model conditional image generation through flow matching. Let c denote the multi-
+modal conditioning input including text and images, processed by the pretrained VLM with parameters θ. To predict
+the velocity field for noisy visual latents zt conditioned on the VLM representations of c, we employ Block-wise MoT,
+a parameter-efficient variant of Mixture-of-Transformers (MoT; Liang et al. 2025).
+Block-wise MoT. Conventional MoT couples each VLM layer with a generation-specific expert, enabling fine-grained
+interaction throughout the transformer hierarchy but introducing substantial parameter overhead (Fig. 5a). However,
+such large generation-specific capacity may be unnecessary if visual generation can share and leverage the VLM’s
+multimodal knowledge through the shared visual tokens z. Motivated by this, we introduce Block-wise MoT, which
+groups consecutive VLM layers into blocks and performs generative interaction only at block boundaries (Fig. 5b).
+As shown in Fig. 5c, Block-wise MoT achieves downstream generation comparable to full MoT with only about one-
+quarter as many generation-specific layers.
+Given a noisy visual latent zt, we initialize the generative stream as g0 = MLP(zt) ∈RN×dg, where dg is the width of
+the generative stream. Let ℓ1 < · · · < ℓB denote the boundaries of B VLM blocks. The generative stream is updated
+5
+
+
+once at each block boundary:
+gb = Gb
+
+gb−1, u(ℓb)
+θ
+(c), t
+
+,
+b = 1, . . . , B,
+(4)
+where u(ℓb)
+θ
+(c) denotes the attention keys and values directly reused from the VLM at layer ℓb, and Gb is the corre-
+sponding generation block.
+Each generation block uses queries from the generative stream to attend to keys and values from both streams. In this
+sparse interaction setting, we find that the choice of timestep conditioning has a substantial impact on performance.
+As shown in Fig. 5d, modulating each generation block with adaLN-single (Chen et al., 2023) substantially improves
+performance over simply adding timestep embeddings to the generative stream input, as in conventional MoT.
+After the final generation block, gB provides multimodal conditioning for a flow prediction head, which estimates the
+velocity field from the noisy latent zt and timestep t:
+vϕ(zt, t, c) = Predϕ(zt, t, gB),
+(5)
+where gB is the final generative representation conditioned on the multimodal input c through the VLM, and ϕ denotes
+the generation-specific parameters.
+We optimize the standard flow matching objective LFM = E[∥vϕ(zt, t, c) −(ϵ −z)∥2], where zt = (1 −t)z + tϵ and
+ϵ ∼N(0, I). For the prediction head, we adopt the wide-head DDT architecture (Wang et al., 2026a; Zheng et al.,
+2026). For timestep sampling, we apply the shifting strategy of Esser et al. (2024).
+3
+Experiments
+We evaluate the effectiveness of Integral as a unified multimodal modeling approach that leverages pretrained VLM
+knowledge for visual generation. First, we show that Integral achieves strong multimodal understanding, text-to-
+image generation and image editing performance with only 0.89B generation-specific parameters (Sec. 3.2). Moreover,
+Integral achieves strong performance on knowledge-intensive generation tasks, suggesting that pretrained multimodal
+knowledge can be effectively leveraged for visual generation (Sec. 3.3). We further provide controlled comparisons to
+show that representation sharing enables visual generation to leverage pretrained multimodal knowledge (Sec. 3.4).
+3.1
+Setup
+We instantiate Integral with Qwen3.5-9B (Qwen Team, 2026), keeping the pretrained VLM frozen throughout training.
+Training consists of two phases: visual tokenizer training and conditional visual generation training. For visual tok-
+enization, we first train AF at 256 × 256 resolution, followed by dynamic-resolution training up to 512 × 512. We then
+fine-tune the pixel decoder with adversarial supervision to improve perceptual reconstruction quality while keeping the
+learned visual token space fixed. For visual generation, we train Block-wise MoT on the learned AF visual tokens in
+three stages. We begin with text-to-image pretraining at 256×256 resolution, followed by higher-resolution interleaved
+pretraining to support image-conditioned generation. Finally, we perform supervised fine-tuning on diverse generation
+tasks, including text-to-image generation, image editing, multi-reference generation, and interleaved reasoning. Full
+training details, including datasets and hyperparameters, are provided in Appendix A.2.
+3.2
+Multimodal Understanding and Generation
+We first evaluate the effectiveness of Integral as a unified multimodal modeling approach by comparing its multimodal
+understanding, text-to-image generation, and image editing performance with existing UMMs.
+Evaluation. Our evaluation covers a diverse set of benchmarks for multimodal understanding and generation. For
+multimodal understanding, we use POPE (Li et al., 2023b), MME-P and MME-C (Fu et al., 2023), MMBench (Liu
+et al., 2024a), SEED-Bench (Li et al., 2023a), SEED-Bench-2-Plus (Li et al., 2024b), MMStar (Chen et al., 2024),
+MMMU (Yue et al., 2024), and OCRBench (Liu et al., 2024b). For text-to-image generation, we use GenEval (Ghosh
+et al., 2023), DPG-Bench (Hu et al., 2024), GenEval2 (Kamath et al., 2025), and GenEval++ (Ye et al., 2025a). To
+assess multimodal conditional generation, we further evaluate instruction-based image editing on ImgEdit-Bench (Ye
+et al., 2025b).
+6
+
+
+Table 3 Multimodal understanding and generation. † a score obtained with rewritten prompts, and § a score obtained with chain-of-
+thought reasoning. ‡ Emu3-Chat and Emu3-Gen are reported in one row for convenience.
+Visual Understanding
+Image Generation
+Model
+Params POPE MME-P MME-C MMB SEED SEED2+ MMStar MMMU OCRBench GenEval GenEval2 GenEval++
+DPG
+Understanding only
+LLaVA-v1.5 (Liu et al., 2023)
+7B
+85.9
+1511
+–
+64.3
+65.8
+–
+33.1
+35.7
+31.8
+–
+–
+–
+–
+LLaVA-OV (Li et al., 2024a)
+7B
+–
+1580
+418
+80.8
+75.4
+62.2
+61.7
+48.8
+62.2
+–
+–
+–
+–
+Qwen2.5-VL (Bai et al., 2025)
+7B
+–
+–
+–
+83.5
+–
+70.5
+–
+58.6
+83.7
+–
+–
+–
+–
+GPT-5.2 (OpenAI, 2025a)
+–
+–
+–
+–
+88.2
+–
+–
+77.1
+86.7
+80.7
+–
+–
+–
+–
+Gemini-3 Pro (Google DeepMind, 2025a)
+–
+–
+–
+–
+93.7
+–
+–
+83.1
+87.2
+90.4
+–
+–
+–
+–
+Qwen3.5-9B (Qwen Team, 2026)
+9B
+89.6
+1716
+685
+86.3
+78.9
+73.1
+75.9
+73.2
+88.1
+–
+–
+–
+–
+Generation only
+SD3-Medium (Esser et al., 2024)
+7.7B
+–
+–
+–
+–
+–
+–
+–
+–
+–
+0.74
+–
+0.296
+84.08
+FLUX.1-dev† (Labs, 2024)
+17B
+–
+–
+–
+–
+–
+–
+–
+–
+–
+0.82
+–
+0.314
+83.84
+FLUX-Kontext (Labs, 2025b)
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+0.343
+–
+HiDream-I1-Full (Cai et al., 2025)
+31B
+–
+–
+–
+–
+–
+–
+–
+–
+–
+0.83
+–
+–
+85.89
+GPT-4o-Image (OpenAI, 2024)
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+0.84
+–
+0.739
+85.15
+Seedream 3.0 (Gao et al., 2025)
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+0.84
+–
+–
+88.27
+Qwen-Image (Wu et al., 2025a)
+29B
+–
+–
+–
+–
+–
+–
+–
+–
+–
+0.87
+33.8
+–
+88.32
+Unified understanding and generation
+Emu3‡ (Wang et al., 2024)
+8.5B
+85.2
+1244
+–
+58.5
+68.2
+44.6
+–
+31.6
+68.7
+0.54
+–
+–
+80.60
+Transfusion (Zhou et al., 2025)
+7.3B
+–
+–
+–
+–
+–
+–
+–
+–
+–
+0.63
+–
+–
+–
+Harmon (Wu et al., 2025b)
+2.7B
+87.6
+1155
+321
+65.5
+67.1
+41.6
+35.3
+38.9
+11.2
+0.79
+–
+–
+–
+Show-o2 (Xie et al., 2025)
+8.9B
+–
+1621
+–
+–
+69.8
+61.3
+56.6
+48.9
+32.4
+0.76
+–
+–
+86.14
+UniTok (Ma et al., 2025)
+7B
+83.2
+1448
+–
+–
+–
+–
+–
+–
+–
+0.59
+–
+–
+–
+Janus-Pro (Chen et al., 2025b)
+7B
+87.4
+1567
+260
+79.2
+72.1
+56.3
+48.3
+41.0
+59.0
+0.80
+–
+0.246
+84.19
+MetaQuery-XL (Pan et al., 2025)
+14B
+–
+1685
+–
+83.5
+76.9
+–
+–
+58.6
+–
+0.80†
+–
+–
+82.05
+BAGEL (Deng et al., 2025)
+14B
+–
+1687
+701
+85.0
+78.5
+71.9
+–
+55.3
+73.3
+0.82
+23.1§
+0.371
+–
+BLIP3-o 8B (Chen et al., 2025a)
+8B
+–
+1683
+647
+83.5
+77.5
+–
+–
+50.6
+–
+0.84
+–
+–
+81.60
+Ming-UniVision (Huang et al., 2025)
+18B
+–
+–
+–
+–
+–
+56.8
+–
+40.3
+72.4
+0.85
+–
+–
+82.12
+UniAR (Peng et al., 2026)
+11B
+–
+–
+–
+–
+–
+–
+–
+44.3
+83.3
+0.85
+–
+–
+–
+HYDRA (Qiu et al., 2026)
+7.8B
+–
+–
+–
+82.4
+75.5
+–
+62.3
+49.4
+57.7
+0.86†
+–
+–
+86.40†
+Tuna-2 (Liu et al., 2026b)
+12B
+–
+–
+–
+–
+–
+61.1
+–
+50.7
+79.7
+0.87
+–
+–
+86.54
+Integral (ours)
+9.8B
+89.6
+1716
+695
+85.4
+78.8
+73.2
+76.0
+73.5
+87.3
+0.88
+39.56§
+0.743
+84.76
+Baselines. We compare Integral with representative approaches to unified multimodal modeling across diverse ar-
+chitectural paradigms, including discrete-token autoregressive models (Emu3, UniTok; Wang et al., 2024; Ma et al.,
+2025), decoupled visual encoding (Janus-Pro; Wu et al., 2024; Chen et al., 2025b), combined autoregressive and dif-
+fusion modeling (Transfusion, Show-o2; Zhou et al., 2025; Xie et al., 2025), unified, continuous visual representations
+(Harmon, Ming-UniVision; Wu et al., 2025b; Huang et al., 2025), Mixture-of-Transformers (BAGEL; Deng et al.,
+2025), and pretrained VLMs with diffusion-based generation (MetaQuery, BLIP3-o; Pan et al., 2025; Chen et al.,
+2025a). To further assess performance at comparable model scales, we include recent UMMs with approximately 8–
+12B parameters that report both visual understanding and generation results: UniAR (Peng et al., 2026), HYDRA (Qiu
+et al., 2026), and TUNA-2 (Liu et al., 2026b).
+Multimodal understanding. As shown in Tab. 3, Integral outperforms existing UMMs of comparable or larger scales
+on most evaluated understanding benchmarks, including larger models such as BAGEL (Deng et al., 2025), Ming-
+UniVision (Huang et al., 2025), and TUNA-2 (Liu et al., 2026c). These results highlight the advantage of building
+upon pretrained VLMs, with Integral retaining 99.8% of the pretrained model’s understanding performance.
+Text-to-image generation. Building upon these strong understanding capabilities, Integral achieves competitive text-
+to-image generation performance with only 0.89B generation-specific parameters.
+As shown in Tab. 3, Integral
+achieves a GenEval score of 0.88, outperforming larger UMMs such as BAGEL (0.82) and TUNA-2 (0.87). More-
+over, Integral substantially outperforms BAGEL on GenEval2 and GenEval++. Notably, BAGEL also adopts a MoT
+architecture but relies on a separate VAE latent space (FLUX.1-VAE; Labs, 2024) and approximately 7B generation-
+specific parameters. In contrast, Integral combines shared visual representations with a lightweight Block-wise MoT,
+sharing most of its model capacity across understanding and generation. We further investigate the generative benefits
+of representation sharing in Sec. 3.4.
+Image editing. Beyond text-to-image generation, Integral demonstrates strong multimodal conditional generation ca-
+pabilities on ImgEdit-Bench (Ye et al., 2025b), achieving an overall score of 3.50 and outperforming existing UMMs
+such as BAGEL (3.20) and OmniGen2 (3.43). These results show that Integral effectively supports generation condi-
+tioned on both visual and textual inputs.
+Taken together, these results show that Integral achieves strong multimodal understanding and visual generation by
+7
+
+
+Table 4 Instruction-based image editing on ImgEdit-Bench. We use GPT-4.1 for evaluation.
+Model
+Add
+Adjust
+Extract
+Replace
+Remove
+Background
+Style
+Hybrid
+Action
+Overall↑
+GPT-4o (OpenAI, 2024)
+4.61
+4.33
+2.90
+4.35
+3.66
+4.57
+4.93
+3.96
+4.89
+4.20
+Instruct-Pix2Pix (Brooks et al., 2022)
+2.45
+1.83
+1.41
+2.01
+1.44
+1.44
+3.55
+1.20
+1.46
+1.88
+MagicBrush (Zhang et al., 2023)
+2.84
+1.58
+1.51
+1.97
+1.58
+1.75
+2.38
+1.62
+1.22
+1.90
+AnyEdit (Yu et al., 2024)
+3.18
+2.95
+1.14
+2.49
+2.21
+2.88
+3.82
+1.56
+2.65
+2.45
+UltraEdit (Zhao et al., 2024)
+3.44
+2.81
+2.00
+2.96
+2.45
+2.83
+3.76
+1.91
+2.98
+2.70
+ICEdit (Zhang et al., 2025b)
+3.58
+3.39
+1.73
+3.15
+2.93
+3.08
+3.84
+2.04
+3.68
+3.05
+Step1X-Edit (Liu et al., 2025)
+3.88
+3.14
+1.76
+3.40
+2.41
+3.16
+4.63
+2.64
+2.52
+3.06
+BAGEL (Deng et al., 2025)
+3.56
+3.31
+1.88
+2.62
+2.88
+3.44
+4.49
+2.38
+4.17
+3.20
+UniWorld-V1 (Lin et al., 2025a)
+3.82
+3.64
+2.27
+3.47
+3.24
+2.99
+4.21
+2.96
+2.74
+3.26
+OmniGen2 (Wu et al., 2026)
+3.74
+3.54
+1.77
+3.21
+2.77
+3.57
+4.81
+2.30
+4.14
+3.43
+Integral (ours)
+3.96
+3.22
+2.16
+4.33
+3.84
+3.53
+4.60
+2.42
+3.41
+3.50
+Table 5 Knowledge-intensive text-to-image generation on WISE-Verified. Rows marked + CoT explicitly reason before generation.
+Bold marks the best overall score among the unified models.
+Model
+Params
+Culture
+Time
+Space
+Biology
+Physics
+Chemistry
+Overall↑
+Closed-source
+NanoBanana-Pro (Google DeepMind, 2025b)
+–
+0.8975
+0.8167
+0.9333
+0.8167
+0.8667
+0.8750
+0.8760
+GPT Image 1.5 (OpenAI, 2025b)
+–
+0.8900
+0.6917
+0.8833
+0.8000
+0.7583
+0.7750
+0.8250
+Qwen-Image-2.0 (Zhao et al., 2026)
+–
+0.8219
+0.6500
+0.8992
+0.7917
+0.8000
+0.7479
+0.7954
+Open-source generation-only
+SD-3.5-large (Stability AI, 2024)
+14B
+0.4900
+0.4083
+0.4417
+0.3000
+0.3750
+0.2083
+0.4040
+Qwen-Image (Wu et al., 2025a)
+29B
+0.6275
+0.5250
+0.5583
+0.3417
+0.4833
+0.2500
+0.5100
+HunyuanImage-3.0 (Cao et al., 2025)
+83B
+0.5250
+0.3917
+0.4833
+0.3083
+0.4500
+0.2417
+0.4350
+FLUX.2-dev (Labs, 2025a)
+56B
+0.6650
+0.5667
+0.6583
+0.3667
+0.5250
+0.3750
+0.5650
+Unified understanding and generation
+Janus-Pro-7B (Chen et al., 2025b)
+7B
+0.3700
+0.3500
+0.2833
+0.2833
+0.4000
+0.2333
+0.3340
+BAGEL (Deng et al., 2025)
+14B
+0.4125
+0.3500
+0.3083
+0.2000
+0.4417
+0.2583
+0.3520
+Integral (ours)
+9.8B
+0.6217
+0.5778
+0.5250
+0.4778
+0.6083
+0.3722
+0.5560
+Chain-of-thought reasoning
+BAGEL + CoT
+14B
+0.7800
+0.6333
+0.5667
+0.3750
+0.5500
+0.5083
+0.6280
+Integral (ours) + CoT
+9.8B
+0.8750
+0.7111
+0.8056
+0.7333
+0.7278
+0.6694
+0.7877
+sharing most of its model capacity across both capabilities. Fig. 2 further illustrates these capabilities with qualitative
+examples of image generation and editing.
+3.3
+Knowledge-Intensive Generation
+Table 6
+Knowledge-intensive image editing on KRIS-Bench.
+Baseline scores are taken from the official leaderboard. We use
+GPT-4o for evaluation.
+Model
+Fact.
+Concept.
+Proc.
+Overall↑
+GPT-4o (OpenAI, 2024)
+79.80
+81.37
+78.32
+80.09
+Gemini 2.0
+65.26
+59.65
+62.90
+62.41
+InsPix2Pix (Brooks et al., 2022)
+23.33
+25.59
+17.28
+22.82
+OmniGen (Xiao et al., 2025)
+33.11
+28.02
+23.89
+28.85
+MagicBrush (Zhang et al., 2023) 41.84
+39.24
+26.54
+37.15
+AnyEdit (Yu et al., 2024)
+39.26
+41.88
+31.74
+38.55
+Emu2
+45.40
+37.54
+34.91
+39.70
+Step1X-Edit (Liu et al., 2025)
+45.52
+48.01
+31.82
+43.29
+BAGEL (Deng et al., 2025)
+60.26
+55.86
+51.55
+56.40
+Integral (ours)
+65.35
+59.27
+56.58
+60.79
+Beyond general image generation and editing, we further
+evaluate Integral on knowledge-intensive tasks to examine
+how effectively it leverages diverse world knowledge en-
+coded in pretrained VLMs for visual generation.
+Evaluation.
+We evaluate knowledge-intensive text-to-
+image generation on WISE-Verified, the verified version
+of WISE-Bench (Niu et al., 2026), which assesses gener-
+ation requiring world knowledge across diverse domains.
+For knowledge-intensive image editing, we use KRIS-
+Bench (Wu et al., 2025d), which evaluates editing tasks re-
+quiring factual, conceptual, and procedural knowledge.
+Results.
+Integral demonstrates strong performance on
+knowledge-intensive generation and editing tasks, high-
+lighting the benefits of leveraging pretrained multimodal knowledge for visual generation.
+As shown in Tab. 5,
+Integral achieves an overall score of 0.556 without explicit chain-of-thought reasoning, consistently outperforming
+8
+
+
+10k
+20k
+30k
+40k
+50k
+training steps
+0.0
+0.1
+0.2
+0.3
+0.4
+GenEval
+AF (ours)
+SigLIP2-AF
+FLUX.1-VAE
+(a) Visual tokenizer comparison
+10k
+20k
+30k
+40k
+50k
+training steps
+0.0
+0.1
+0.2
+0.3
+0.4
+GenEval
+VLM + AF
+LLM + AF
+VLM + FLUX.1-VAE
+LLM + FLUX.1-VAE
+(b) VLM vs. LLM conditioning
+Figure 6
+Effect of representation sharing for visual generation. (a) Comparison of
+visual tokenizers under identical VLM conditioning. (b) Effect of VLM conditioning
+compared with LLM conditioning, using AF and FLUX.1-VAE.
+10k
+20k
+30k
+40k
+50k
+training steps
+0.0
+0.1
+0.2
+0.3
+0.4
+GenEval
+AF (9B)
+AF (2B)
+FLUX.1-VAE (9B)
+Figure 7 Scalability across model sizes.
+Comparison of Qwen3.5-2B and 9B
+backbones using AF and FLUX.1-VAE.
+BAGEL (0.352) across all knowledge domains and approaching the much larger FLUX.2-dev (0.565, 56B). With ex-
+plicit chain-of-thought reasoning, Integral further improves to 0.788, compared with 0.628 for BAGEL under the same
+setting. Moreover, as shown in Tab. 6, Integral outperforms BAGEL across all three knowledge categories—factual,
+conceptual, and procedural—achieving a higher overall score (60.79 vs. 56.40) and surpassing specialized image edit-
+ing models. These results suggest that Integral effectively leverages multimodal knowledge encoded in pretrained
+VLMs for visual generation.
+3.4
+Analysis of Representation Sharing
+To investigate the role of representation sharing in leveraging pretrained multimodal knowledge for visual generation,
+we compare AF with alternative visual tokenizers under controlled settings. Following our text-to-image pretraining
+setup, we train each variant for 50K steps with matched generative architectures and training settings.
+Shared visual representations improve generative learning. We first compare AF with FLUX.1-VAE (Labs, 2024),
+a reconstruction-oriented VAE adopted in BAGEL (Deng et al., 2025) as a generative latent. As shown in Figs. 1 and 6a,
+AF substantially improves generative learning over FLUX.1-VAE, achieving a GenEval score of 0.41 compared with
+0.18 under the same training steps (50K). Given their comparable reconstruction quality (32.2 vs. 31.1 dB PSNR),
+this gap suggests that sharing visual representations with the pretrained VLM benefits generative learning beyond
+reconstruction fidelity alone.
+VLM-native alignment improves generation beyond semantic alignment alone. To examine whether the generative
+benefits of AF arise simply from semantic representations, we compare AF with SigLIP2-AF, which applies the same
+AF architecture to an external semantic encoder (Tschannen et al., 2025). As shown in Fig. 6a, AF outperforms
+SigLIP2-AF (0.41 vs. 0.31 on GenEval), suggesting that sharing visual representations with the conditioning VLM
+provides additional generative benefits beyond benefits of semantic space.
+Shared representations better leverage pretrained VLM conditioning. To further examine whether representation
+sharing facilitates the use of pretrained multimodal knowledge, we compare VLM and text-only LLM conditioning for
+AF and FLUX.1-VAE. As shown in Fig. 6b, AF gains substantially more from VLM conditioning than FLUX.1-VAE
+(+0.13 vs. +0.01 on GenEval).
+Taken together, our results highlight the importance of sharing visual representations with the pretrained VLM to
+effectively leverage its multimodal knowledge for generation.
+3.5
+Scalability of Integral
+To examine the scalability of Integral, we extend our approach to the smaller Qwen3.5-2B backbone. With this 2B
+backbone, AF provides a reconstruction PSNR of 32.33 dB while retaining 99.2% of the pretrained VLM’s under-
+standing performance (Tab. 8). For visual generation, Integral achieves a GenEval score of 0.26 after 50K training
+steps, outperforming the 9B baseline using FLUX.1-VAE (0.18) under the same training budget. These results demon-
+strate that Integral can be applied across different VLM scales, preserving pretrained understanding capabilities while
+9
+
+
+5k
+10k
+15k
+20k
+training steps
+0.91
+0.92
+0.93
+0.94
+0.95
+0.96
+0.97
+Cosine Similarity
+5k
+10k
+15k
+20k
+training steps
+18
+20
+22
+24
+26
+PSNR (dB)
+AF
+Frozen
+MLS
+Attention pooling
+Figure 8 Comparison of feature fusion methods. Reconstruction PSNR and seman-
+tic similarity during tokenizer training.
+10k
+20k
+30k
+40k
+50k
+training steps
+0.0
+0.1
+0.2
+0.3
+0.4
+GenEval
+Block-wise MoT (891M)
+MMDiT (962M)
+Figure 9
+Block-wise MoT vs. MMDiT.
+GenEval performance during training.
+enabling visual generation.
+3.6
+Component Analysis
+We further evaluate the effectiveness of the two key components of Integral, AF and Block-wise MoT, through com-
+parisons with alternative architectures.
+Abstraction Fusion. To evaluate the effectiveness of AF’s hierarchical feature fusion, we compare it with multi-layer
+summation (MLS; Singh et al. 2026) and attention pooling under 20K-step tokenizer training. As shown in Fig. 8, AF
+substantially improves reconstruction (+6.27 dB PSNR over MLS) while maintaining semantic similarity to the frozen
+baseline. In contrast, simpler aggregation methods exhibit a trade-off between reconstruction quality and semantic
+fidelity, highlighting the effectiveness of AF’s fusion architecture.
+Block-wise MoT. To evaluate the effectiveness of Block-wise MoT, we compare it with an MMDiT-based flow head
+architecture (Xie et al., 2025) under the same AF tokenizer, DDT-based predictor, and text-to-image pretraining set-
+tings. As shown in Fig. 9, Block-wise MoT achieves higher GenEval scores than MMDiT throughout training, despite
+using fewer generation-specific parameters (891M vs. 962M). These results suggest that Block-wise MoT effectively
+leverages pretrained VLM representations for visual generation with smaller additional capacity.
+4
+Related Work
+Unified multimodal models. Unified multimodal models (UMMs) aim to integrate visual understanding and gener-
+ation within a single framework. Early approaches pursued native unification by representing different modalities as
+discrete tokens and modeling them with a common autoregressive objective (Lu et al., 2024; Team, 2024; Wang et al.,
+2024). Recent work has increasingly incorporated continuous visual representations with diffusion- or flow-based gen-
+eration objectives alongside autoregressive language modeling (Zhou et al., 2025; Xie et al., 2025). To accommodate
+the resulting heterogeneity between understanding and generation, several approaches introduce task- or modality-
+specific pathways while retaining varying degrees of shared computation. For example, Janus decouples the visual
+encoding pathways for understanding and generation (Wu et al., 2024; Chen et al., 2025b), while some approaches
+introduce specialized transformer experts while retaining shared cross-modal interaction (Liang et al., 2025; Deng
+et al., 2025; Shi et al., 2025). Other approaches couple pretrained visual language models with dedicated generative
+pathways (Pan et al., 2025; Shen et al., 2026; Lin et al., 2025b; Pan et al., 2026), but these approaches rely on separate
+generative representations. In contrast, Integral constructs a shared visual representation aligned with the pretrained
+VLM’s native features, enabling its existing multimodal knowledge to contribute to image generation.
+Visual representations for understanding and generation. Visual understanding and generation have traditionally
+relied on different types of visual representations. Semantic encoders learn transferable, high-level visual features,
+whereas generative tokenizers are primarily trained to retain information needed for image reconstruction (Radford
+et al., 2021; Oquab et al., 2023; Esser et al., 2021). Recent work has explored pretrained semantic representations
+for generation (Zheng et al., 2026; Singh et al., 2026; Wang et al., 2026b), as well as visual tokenizers that combine
+or separate semantic and reconstructive information (Ma et al., 2025; Yao et al., 2026; Zhang et al., 2025a; Yang
+10
+
+
+et al., 2026; Fan et al., 2025; Song et al., 2026; Peng et al., 2026). These approaches often address the trade-off
+between semantic preservation and reconstruction quality (Ma et al., 2025; Yang et al., 2026; Yue et al., 2026). In
+contrast, Integral constructs a shared visual representation aligned with the pretrained VLM’s native features, enabling
+its multimodal knowledge to support visual generation.
+5
+Conclusion
+We introduced Integral, a unified multimodal model that extends a pretrained vision-language model with strong visual
+generation while preserving multimodal understanding. Despite using only 0.89B generation-specific parameters, In-
+tegral achieves strong performance across compositional generation, knowledge-intensive generation, and multimodal
+image editing. Our results show that sharing the visual representation space between understanding and generation is
+key to transferring multimodal knowledge to visual generation.
+Acknowledgments
+We thank Woomin Song and Junhoo Lee for their helpful discussions and feedback.
+References
+Shuai Bai, Keqin Chen, Xuejing Liu, Jialin Wang, Wenbin Ge, Sibo Song, Kai Dang, Peng Wang, Shijie Wang, Jun Tang, Humen
+Zhong, Yuanzhi Zhu, Mingkun Yang, Zhaohai Li, Jianqiang Wan, Pengfei Wang, Wei Ding, Zheren Fu, Yiheng Xu, Jiabo Ye,
+Xi Zhang, Tianbao Xie, Zesen Cheng, Hang Zhang, Zhibo Yang, Haiyang Xu, and Junyang Lin. Qwen2.5-vl technical report.
+arXiv preprint arXiv:2502.13923, 2025.
+Tim Brooks, Aleksander Holynski, and Alexei A Efros. Instructpix2pix: Learning to follow image editing instructions. arXiv
+preprint arXiv:2211.09800, 2022.
+Qi Cai, Jingwen Chen, Yang Chen, Yehao Li, Fuchen Long, Yingwei Pan, Zhaofan Qiu, Yiheng Zhang, Fengbin Gao, Peihan
+Xu, et al. Hidream-i1: A high-efficient image generative foundation model with sparse diffusion transformer. arXiv preprint
+arXiv:2505.22705, 2025.
+Siyu Cao, Hangting Chen, Peng Chen, Yiji Cheng, Yutao Cui, Xinchi Deng, Ying Dong, Kipper Gong, Tianpeng Gu, Xiusen Gu,
+et al. Hunyuanimage 3.0 technical report. arXiv preprint arXiv:2509.23951, 2025.
+Guanzhou Chen, Erfei Cui, Changyao Tian, Danni Yang, Ganlin Yang, Yu Qiao, Hongsheng Li, Gen Luo, and Hongjie Zhang.
+Scaleedit-12m: Scaling open-source image editing data generation via multi-agent framework. arXiv preprint arXiv:2603.20644,
+2026.
+Jiuhai Chen, Zhiyang Xu, Xichen Pan, Yushi Hu, Can Qin, Tom Goldstein, Lifu Huang, Tianyi Zhou, Saining Xie, Silvio
+Savarese, et al. Blip3-o: A family of fully open unified multimodal models-architecture, training and dataset. arXiv preprint
+arXiv:2505.09568, 2025a.
+Junsong Chen, Jincheng Yu, Chongjian Ge, Lewei Yao, Enze Xie, Yue Wu, Zhongdao Wang, James Kwok, Ping Luo, Huchuan Lu,
+and Zhenguo Li. Pixart-α: Fast training of diffusion transformer for photorealistic text-to-image synthesis, 2023.
+Lin Chen, Jinsong Li, Xiaoyi Dong, Pan Zhang, Yuhang Zang, Zehui Chen, Haodong Duan, Jiaqi Wang, Yu Qiao, Dahua Lin, et al.
+Are we on the right way for evaluating large vision-language models? arXiv preprint arXiv:2403.20330, 2024.
+Xiaokang Chen, Zhiyu Wu, Xingchao Liu, Zizheng Pan, Wen Liu, Zhenda Xie, Xingkai Yu, and Chong Ruan. Janus-pro: Unified
+multimodal understanding and generation with data and model scaling. arXiv preprint arXiv:2501.17811, 2025b.
+Zhihong Chen, Xuehai Bai, Yang Shi, Chaoyou Fu, Huanyu Zhang, Haotian Wang, Xiaoyan Sun, Zhang Zhang, Liang Wang,
+Yuanxing Zhang, Pengfei Wan, and Yi-Fan Zhang. Opengpt-4o-image: A comprehensive dataset for advanced image generation
+and editing, 2025c. https://arxiv.org/abs/2509.24900.
+Chaorui Deng, Deyao Zhu, Kunchang Li, Chenhui Gou, Feng Li, Zeyu Wang, Shu Zhong, Weihao Yu, Xiaonan Nie, Ziang Song,
+Guang Shi, and Haoqi Fan. Emerging properties in unified multimodal pretraining. arXiv preprint arXiv:2505.14683, 2025.
+Patrick Esser, Robin Rombach, and Bjorn Ommer. Taming transformers for high-resolution image synthesis. In Proceedings of the
+IEEE/CVF conference on computer vision and pattern recognition, pages 12873–12883, 2021.
+11
+
+
+Patrick Esser, Sumith Kulal, Andreas Blattmann, Rahim Entezari, Jonas Müller, Harry Saini, Yam Levi, Dominik Lorenz, Axel
+Sauer, Frederic Boesel, Dustin Podell, Tim Dockhorn, Zion English, and Robin Rombach. Scaling rectified flow transformers
+for high-resolution image synthesis. In Proceedings of the 41st International Conference on Machine Learning, volume 235 of
+Proceedings of Machine Learning Research, pages 12606–12633. PMLR, 2024.
+Weichen Fan, Haiwen Diao, Quan Wang, Dahua Lin, and Ziwei Liu. The prism hypothesis: Harmonizing semantic and pixel
+representations via unified autoencoding. arXiv preprint arXiv:2512.19693, 2025.
+Chaoyou Fu, Peixian Chen, Yunhang Shen, Yulei Qin, Mengdan Zhang, Xu Lin, Jinrui Yang, Xiawu Zheng, Ke Li, Xing Sun, et al.
+Mme: A comprehensive evaluation benchmark for multimodal large language models. arXiv preprint arXiv:2306.13394, 2023.
+Xingyu Fu, Yushi Hu, Bangzheng Li, Yu Feng, Haoyu Wang, Xudong Lin, Dan Roth, Noah A Smith, Wei-Chiu Ma, and Ranjay
+Krishna. Blink: Multimodal large language models can see but not perceive. arXiv preprint arXiv:2404.12390, 2024.
+Samir Yitzhak Gadre, Gabriel Ilharco, Alex Fang, Jonathan Hayase, Georgios Smyrnis, Thao Nguyen, Ryan Marten, Mitchell
+Wortsman, Dhruba Ghosh, Jieyu Zhang, Eyal Orgad, Rahim Entezari, Giannis Daras, Sarah Pratt, Vivek Ramanujan, Yonatan
+Bitton, Kalyani Marathe, Stephen Mussmann, Richard Vencu, Mehdi Cherti, Ranjay Krishna, Pang Wei Koh, Olga Saukh,
+Alexander Ratner, Shuran Song, Hannaneh Hajishirzi, Ali Farhadi, Romain Beaumont, Sewoong Oh, Alex Dimakis, Jenia Jitsev,
+Yair Carmon, Vaishaal Shankar, and Ludwig Schmidt. Datacomp: In search of the next generation of multimodal datasets. arXiv
+preprint arXiv:2304.14108, 2023.
+Yu Gao, Lixue Gong, Qiushan Guo, Xiaoxia Hou, Zhichao Lai, Fanshi Li, Liang Li, Xiaochen Lian, Chao Liao, Liyang Liu, Wei
+Liu, Yichun Shi, Shiqi Sun, Yu Tian, Zhi Tian, Peng Wang, Rui Wang, Xuanda Wang, Xun Wang, Ye Wang, Guofeng Wu, Jie
+Wu, Xin Xia, Xuefeng Xiao, Zhonghua Zhai, Xinyu Zhang, Qi Zhang, Yuwei Zhang, Shijia Zhao, Jianchao Yang, and Weilin
+Huang. Seedream 3.0 technical report. arXiv preprint arXiv:2504.11346, 2025.
+Dhruba Ghosh, Hannaneh Hajishirzi, and Ludwig Schmidt. Geneval: An object-focused framework for evaluating text-to-image
+alignment. Advances in Neural Information Processing Systems, 36:52132–52152, 2023.
+Ian J. Goodfellow, Jean Pouget-Abadie, Mehdi Mirza, Bing Xu, David Warde-Farley, Sherjil Ozair, Aaron Courville, and Yoshua
+Bengio. Generative adversarial nets. In Z. Ghahramani, M. Welling, C. Cortes, N. Lawrence, and K. Weinberger, editors,
+Advances in Neural Information Processing Systems, volume 27. Curran Associates, Inc., 2014. https://proceedings.
+neurips.cc/paper_files/paper/2014/file/f033ed80deb0234979a61f95710dbe25-Paper.pdf.
+Google DeepMind.
+Gemini 3 pro model card.
+Model card, 2025a.
+https://storage.googleapis.com/
+deepmind-media/Model-Cards/Gemini-3-Pro-Model-Card.pdf.
+Google DeepMind. Gemini 3 pro image external model card. Model card, 2025b. https://storage.googleapis.com/
+deepmind-media/Model-Cards/Gemini-3-Pro-Image-Model-Card.pdf.
+Tianrui Guan, Fuxiao Liu, Xiyang Wu, Ruiqi Xian, Zongxia Li, Xiaoyu Liu, Xijun Wang, Lichang Chen, Furong Huang, Yaser
+Yacoob, Dinesh Manocha, and Tianyi Zhou. Hallusionbench: An advanced diagnostic suite for entangled language hallucination
+and visual illusion in large vision-language models. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 14375–14385, 2024.
+Danna Gurari, Qing Li, Abigale J. Stangl, Anhong Guo, Chi Lin, Kristen Grauman, Jiebo Luo, and Jeffrey P. Bigham. Vizwiz
+grand challenge: Answering visual questions from blind people. In Proceedings of the IEEE Conference on Computer Vision and
+Pattern Recognition (CVPR), 2018.
+Jitai Hao, Hao Liu, Xinyan Xiao, Qiang Huang, and Jun Yu. Uni-x: Mitigating modality conflict with a two-end-separated ar-
+chitecture for unified multimodal models.
+In The Fourteenth International Conference on Learning Representations, 2026.
+https://openreview.net/forum?id=IJLIYpCkwz.
+Xiwei Hu, Rui Wang, Yixiao Fang, Bin Fu, Pei Cheng, and Gang Yu. Ella: Equip diffusion models with llm for enhanced semantic
+alignment. arXiv preprint arXiv:2403.05135, 2024.
+Ziyuan Huang, DanDan Zheng, Cheng Zou, Rui Liu, Xiaolong Wang, Kaixiang Ji, Weilong Chai, Jianxin Sun, Libin Wang,
+Yongjie Lv, et al. Ming-univision: Joint image understanding and generation with a unified continuous tokenizer. arXiv preprint
+arXiv:2510.06590, 2025.
+Amita Kamath, Kai-Wei Chang, Ranjay Krishna, Luke Zettlemoyer, Yushi Hu, and Marjan Ghazvininejad. Geneval 2: Addressing
+benchmark drift in text-to-image evaluation. arXiv preprint arXiv:2512.16853, 2025.
+Jiwon Kang, Heeji Yoon, Jaewoo Jung, Jaewon Min, Minkyeong Jeon, Biyeon Hwang, Sangwon Jung, and Seungryong Kim.
+Transferability between understanding and generation in unified multimodal models. In European Conference on Computer
+Vision (ECCV), 2026.
+12
+
+
+Aniruddha Kembhavi, Mike Salvato, Eric Kolve, Minjoon Seo, Hannaneh Hajishirzi, and Ali Farhadi.
+A diagram is worth
+a dozen images.
+In European Conference on Computer Vision (ECCV), pages 235–251. Springer, 2016.
+doi: 10.1007/
+978-3-319-46493-0_15.
+Black Forest Labs. Flux. https://github.com/black-forest-labs/flux, 2024.
+Black Forest Labs. FLUX.2: Frontier Visual Intelligence. https://bfl.ai/blog/flux-2, 2025a.
+Black Forest Labs. FLUX.1 Kontext: Flow Matching for In-Context Image Generation and Editing in Latent Space. https:
+//arxiv.org/abs/2506.15742, 2025b.
+Ang Li, Charles Wang, Deqing Fu, Kaiyu Yue, Zikui Cai, Wang Bill Zhu, Ollie Liu, Peng Guo, Willie Neiswanger, Furong Huang,
+Tom Goldstein, and Micah Goldblum.
+Zebra-cot: A dataset for interleaved vision-language reasoning.
+In The Fourteenth
+International Conference on Learning Representations, 2026. https://openreview.net/forum?id=c6XIVI3TiQ.
+Bo Li, Yuanhan Zhang, Dong Guo, Renrui Zhang, Feng Li, Hao Zhang, Kaichen Zhang, Peiyuan Zhang, Yanwei Li, Ziwei Liu, and
+Chunyuan Li. Llava-onevision: Easy visual task transfer, 2024a. https://arxiv.org/abs/2408.03326.
+Bohao Li, Rui Wang, Guangzhi Wang, Yuying Ge, Yixiao Ge, and Ying Shan. Seed-bench: Benchmarking multimodal llms with
+generative comprehension. arXiv preprint arXiv:2307.16125, 2023a.
+Bohao Li, Yuying Ge, Yi Chen, Yixiao Ge, Ruimao Zhang, and Ying Shan. Seed-bench-2-plus: Benchmarking multimodal large
+language models with text-rich visual comprehension. arXiv preprint arXiv:2404.16790, 2024b.
+Yifan Li, Yifan Du, Kun Zhou, Jinpeng Wang, Wayne Xin Zhao, and Ji-Rong Wen.
+Evaluating object hallucination in large
+vision-language models. In The 2023 Conference on Empirical Methods in Natural Language Processing, 2023b. https:
+//openreview.net/forum?id=xozJw0kZXF.
+Yunheng Li, ZhongYu Li, Quansheng Zeng, Qibin Hou, and Ming-Ming Cheng. Cascade-clip: Cascaded vision-language embed-
+dings alignment for zero-shot semantic segmentation. arXiv preprint arXiv:2406.00670, 2024c.
+Weixin Liang, LILI YU, Liang Luo, Srini Iyer, Ning Dong, Chunting Zhou, Gargi Ghosh, Mike Lewis, Wen tau Yih, Luke Zettle-
+moyer, and Xi Victoria Lin.
+Mixture-of-transformers: A sparse and scalable architecture for multi-modal foundation mod-
+els. Transactions on Machine Learning Research, 2025. ISSN 2835-8856. https://openreview.net/forum?id=
+Nu6N69i8SB.
+Bin Lin, Zongjian Li, Xinhua Cheng, Yuwei Niu, Yang Ye, Xianyi He, Shenghai Yuan, Wangbo Yu, Shaodong Wang, Yunyang
+Ge, et al. Uniworld-v1: High-resolution semantic encoders for unified visual understanding and generation. arXiv preprint
+arXiv:2506.03147, 2025a.
+Han Lin, Jaemin Cho, Amir Zadeh, Chuan Li, and Mohit Bansal. Bifrost-1: Bridging multimodal LLMs and diffusion mod-
+els with patch-level CLIP latents. In Advances in Neural Information Processing Systems 38: Annual Conference on Neu-
+ral Information Processing Systems 2025, NeurIPS 2025, San Diego, CA, USA, December 2-7, 2025 / Mexico City, Mex-
+ico, November 30 - December 5, 2025, 2025b.
+http://papers.nips.cc/paper_files/paper/2025/hash/
+651516f9bc689d5508285f0784c0d90b-Abstract-Conference.html.
+Haokun Lin, Teng Wang, Yixiao Ge, Yuying Ge, Zhichao Lu, Ying Wei, Qingfu Zhang, Zhenan Sun, and Ying Shan. Toklip: Marry
+visual tokens to clip for multimodal comprehension and generation. arXiv preprint arXiv:2505.05422, 2025c.
+Yiheng Lin, Siyu Jiao, Xiaohan Lan, Wei Zhou, Qi She, Fei Yu, Heyun Chen, Zhengwei Wang, Jinghuan Chen, Moran Li, Yingchen
+Yu, Zijian Feng, Yao Zhao, Yunchao Wei, and Yujie Zhong. Textsculptor: Training and benchmarking scene text editing. arXiv
+preprint arXiv:2605.21090, 2026.
+Haotian Liu, Chunyuan Li, Qingyang Wu, and Yong Jae Lee. Visual instruction tuning. Advances in neural information processing
+systems, 36:34892–34916, 2023.
+Shiyu Liu, Yucheng Han, Peng Xing, Fukun Yin, Rui Wang, Wei Cheng, Jiaqi Liao, Yingming Wang, Honghao Fu, Chunrui Han,
+Guopeng Li, Yuang Peng, Quan Sun, Jingwei Wu, Yan Cai, Zheng Ge, Ranchen Ming, Lei Xia, Xianfang Zeng, Yibo Zhu,
+Binxing Jiao, Xiangyu Zhang, Gang Yu, and Daxin Jiang. Step1x-edit: A practical framework for general image editing. arXiv
+preprint arXiv:2504.17761, 2025.
+Xiangyue Liu, Zijian Zhang, Miles Yang, Zhao Zhong, Liefeng Bo, and Ping Tan. Symbiotic-moe: Unlocking the synergy between
+generation and understanding. arXiv preprint arXiv:2604.07753, 2026a.
+Yuan Liu, Haodong Duan, Yuanhan Zhang, Bo Li, Songyang Zhang, Wangbo Zhao, Yike Yuan, Jiaqi Wang, Conghui He, Ziwei Liu,
+et al. Mmbench: Is your multi-modal model an all-around player? In European conference on computer vision, pages 216–233.
+Springer, 2024a.
+13
+
+
+Yuliang Liu, Zhang Li, Mingxin Huang, Biao Yang, Wenwen Yu, Chunyuan Li, Xu-Cheng Yin, Cheng-Lin Liu, Lianwen Jin,
+and Xiang Bai.
+Ocrbench: on the hidden mystery of ocr in large multimodal models.
+Science China Information Sci-
+ences, 67(12), December 2024b. ISSN 1869-1919. doi: 10.1007/s11432-024-4235-6. http://dx.doi.org/10.1007/
+s11432-024-4235-6.
+Zhiheng Liu, Weiming Ren, Xiaoke Huang, Shoufa Chen, Tianhong Li, Mengzhao Chen, Yatai Ji, Sen He, Jonas Schult, Belinda
+Zeng, Tao Xiang, Wenhu Chen, Ping Luo, Luke Zettlemoyer, and Yuren Cong. Tuna-2: Pixel embeddings beat vision encoders
+for multimodal understanding and generation. CoRR, abs/2604.24763, 2026b. doi: 10.48550/ARXIV.2604.24763. https:
+//doi.org/10.48550/arXiv.2604.24763.
+Zhiheng Liu, Weiming Ren, Haozhe Liu, Zijian Zhou, Shoufa Chen, Haonan Qiu, Xiaoke Huang, Zhaochong An, Fanny Yang,
+Aditya Patel, et al. Tuna: Taming unified visual representations for native unified multimodal models. In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern Recognition, pages 15740–15751, 2026c.
+Jiasen Lu, Christopher Clark, Sangho Lee, Zichen Zhang, Savya Khosla, Ryan Marten, Derek Hoiem, and Aniruddha Kembhavi.
+Unified-io 2: Scaling autoregressive multimodal models with vision, language, audio, and action. In 2024 IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages 26429–26445. IEEE, 2024.
+Pan Lu, Swaroop Mishra, Tony Xia, Liang Qiu, Kai-Wei Chang, Song-Chun Zhu, Oyvind Tafjord, Peter Clark, and Ashwin Kalyan.
+Learn to explain: Multimodal reasoning via thought chains for science question answering. In The 36th Conference on Neural
+Information Processing Systems (NeurIPS), 2022.
+Chuofan Ma, Yi Jiang, Junfeng Wu, Jihan Yang, Xin Yu, Zehuan Yuan, BINGYUE PENG, and Xiaojuan Qi. Unitok: a unified
+tokenizer for visual generation and understanding. In D. Belgrave, C. Zhang, H. Lin, R. Pascanu, P. Koniusz, M. Ghassemi, and
+N. Chen, editors, Advances in Neural Information Processing Systems, volume 38, Main Conference, pages 129274–129297.
+Curran Associates, Inc., 2025. doi: 10.52202/085713-4306. https://proceedings.neurips.cc/paper_files/
+paper/2025/file/bbe04d329d531e8814f1199098bd8fb6-Paper-Conference.pdf.
+Aravindh Mahendran and Andrea Vedaldi. Understanding deep image representations by inverting them. In Proceedings of the
+IEEE conference on computer vision and pattern recognition, pages 5188–5196, 2015.
+Minesh Mathew, Dimosthenis Karatzas, and C.V. Jawahar. Docvqa: A dataset for vqa on document images. In Proceedings of the
+IEEE/CVF Winter Conference on Applications of Computer Vision (WACV), pages 2200–2209, 2021.
+Minesh Mathew, Viraj Bagal, Rubèn Tito, Dimosthenis Karatzas, Ernest Valveny, and C.V. Jawahar. Infographicvqa. In Proceedings
+of the IEEE/CVF Winter Conference on Applications of Computer Vision (WACV), pages 1697–1706, 2022.
+Yuwei Niu, Munan Ning, Mengren Zheng, Weiyang Jin, Bin Lin, Peng Jin, Jiaqi Liao, Chaoran Feng, Fanqing Meng, Kun-Peng
+Ning, Bin Zhu, and Li Yuan. WISE: World knowledge-informed semantic evaluation for text-to-image generation. In Forty-third
+International Conference on Machine Learning, 2026.
+OpenAI. Gpt-4o system card, 2024. https://arxiv.org/abs/2410.21276.
+OpenAI.
+Update to GPT-5 system card:
+GPT-5.2.
+System card,
+2025a.
+https://openai.com/index/
+gpt-5-system-card-update-gpt-5-2/.
+OpenAI. The new ChatGPT images is here. OpenAI blog post, introducing GPT-Image-1.5, 2025b. https://openai.com/
+index/new-chatgpt-images-is-here/.
+Maxime Oquab, Timothée Darcet, Théo Moutakanni, Huy Vo, Marc Szafraniec, Vasil Khalidov, Pierre Fernandez, Daniel Haziza,
+Francisco Massa, Alaaeldin El-Nouby, et al.
+Dinov2: Learning robust visual features without supervision.
+arXiv preprint
+arXiv:2304.07193, 2023.
+Xichen Pan, Satya Narayan Shukla, Aashu Singh, Zhuokai Zhao, Shlok Kumar Mishra, Jialiang Wang, Zhiyang Xu, Jiuhai
+Chen, Kunpeng Li, Felix Juefei-Xu, Ji Hou, and Saining Xie. Transfer between modalities with metaqueries. arXiv preprint
+arXiv:2504.06256, 2025.
+Xichen Pan, Aashu Singh, Satya Narayan Shukla, Xiangjun Fan, Shlok Kumar Mishra, and Saining Xie. Repfusion: Leveraging
+multimodal priors for denoising in representation space. arXiv preprint arXiv:2606.14700, 2026.
+Wujian Peng, Lingchen Meng, Yuxuan Cai, Xianwei Zhuang, Yuhuan Yang, Rongyao Fang, Chenfei Wu, Junyang Lin, Zuxuan Wu,
+and Shuai Bai. Unified multimodal autoregressive modeling with shared context—visual tokenizer is key to unification. In Forty-
+third International Conference on Machine Learning, 2026. https://openreview.net/forum?id=jwRAIYoVJn.
+Xuerui Qiu, Yutao Cui, Guozhen Zhang, Junzhe Li, JiaKui Hu, Xiao Zhang, Yang Li, Songtao Liu, Miles Yang, Yu Shi, Zhao
+Zhong, and Liefeng Bo. HYDRA: unifying multi-modal generation and understanding via representation-harmonized tokeniza-
+14
+
+
+tion. CoRR, abs/2603.15228, 2026. doi: 10.48550/ARXIV.2603.15228. https://doi.org/10.48550/arXiv.2603.
+15228.
+Qwen Team. Qwen3.5: Towards native multimodal agents, February 2026. https://qwen.ai/blog?id=qwen3.5.
+Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry, Amanda Askell,
+Pamela Mishkin, Jack Clark, et al. Learning transferable visual models from natural language supervision. In International
+conference on machine learning, pages 8748–8763. PmLR, 2021.
+Robin Rombach, Andreas Blattmann, Dominik Lorenz, Patrick Esser, and Björn Ommer. High-resolution image synthesis with
+latent diffusion models. In 2022 IEEE/CVF conference on computer vision and pattern recognition (CVPR), pages 10674–10685.
+ieee, 2022.
+Olga Russakovsky, Jia Deng, Hao Su, Jonathan Krause, Sanjeev Satheesh, Sean Ma, Zhiheng Huang, Andrej Karpathy, Aditya
+Khosla, Michael Bernstein, Alexander C. Berg, and Li Fei-Fei. ImageNet Large Scale Visual Recognition Challenge. Interna-
+tional Journal of Computer Vision (IJCV), 115(3):211–252, 2015. doi: 10.1007/s11263-015-0816-y.
+Ying Shen, Zhiyang Xu, Jiuhai Chen, Shizhe Diao, Jiaxin Zhang, Yuguang Yao, Joy Rimchala, Ismini Lourentzou, and Lifu Huang.
+LaTtE-Flow: Layerwise timestep-expert flow-based transformer. In Forty-third International Conference on Machine Learning,
+2026. https://openreview.net/forum?id=dxVnCJRSm8.
+Weijia Shi, Xiaochuang Han, Chunting Zhou, Weixin Liang, Xi Lin, Luke Zettlemoyer, and LILI YU. Lmfusion: Adapting pre-
+trained language models for multimodal generation. In D. Belgrave, C. Zhang, H. Lin, R. Pascanu, P. Koniusz, M. Ghassemi, and
+N. Chen, editors, Advances in Neural Information Processing Systems, volume 38, Main Conference, pages 9163–9182. Curran
+Associates, Inc., 2025. doi: 10.52202/085713-0310. https://proceedings.neurips.cc/paper_files/paper/
+2025/file/0d33b1148c6ee6bb3ea9f056ae3301e6-Paper-Conference.pdf.
+Amanpreet Singh, Vivek Natarajan, Meet Shah, Yu Jiang, Xinlei Chen, Dhruv Batra, Devi Parikh, and Marcus Rohrbach. Towards
+vqa models that can read. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR),
+2019.
+Jaskirat Singh, Boyang Zheng, Zongze Wu, Richard Zhang, Eli Shechtman, and Saining Xie. Improved baselines with representation
+autoencoders. arXiv preprint arXiv:2605.18324, 2026.
+Wei Song, Yuran Wang, Zijia Song, Yadong Li, Zenan Zhou, Long Chen, Jianhua Xu, Jiaqi Wang, and Kaicheng Yu. Dualtoken:
+Towards unifying visual understanding and generation with dual visual vocabularies. In The Fourteenth International Conference
+on Learning Representations, 2026.
+Stability AI.
+Stable diffusion 3.5 large.
+Model card,
+2024.
+https://huggingface.co/stabilityai/
+stable-diffusion-3.5-large.
+Chameleon Team. Chameleon: Mixed-modal early-fusion foundation models. arXiv preprint arXiv:2405.09818, 2024. doi: 10.
+48550/arXiv.2405.09818. https://github.com/facebookresearch/chameleon.
+Shengbang Tong, Ellis Brown, Penghao Wu, Sanghyun Woo, Manoj Middepogu, Sai Charitha Akula, Jihan Yang, Shusheng Yang,
+Adithya Iyer, Xichen Pan, Austin Wang, Rob Fergus, Yann LeCun, and Saining Xie. Cambrian-1: A fully open, vision-centric
+exploration of multimodal llms, 2024a.
+Shengbang Tong, Zhuang Liu, Yuexiang Zhai, Yi Ma, Yann LeCun, and Saining Xie.
+Eyes wide shut? exploring the visual
+shortcomings of multimodal llms, 2024b.
+Michael Tschannen, Alexey Gritsenko, Xiao Wang, Muhammad Ferjad Naeem, Ibrahim Alabdulmohsin, Nikhil Parthasarathy,
+Talfan Evans, Lucas Beyer, Ye Xia, Basil Mustafa, Olivier Hénaff, Jeremiah Harmsen, Andreas Steiner, and Xiaohua Zhai. Siglip
+2: Multilingual vision-language encoders with improved semantic understanding, localization, and dense features. arXiv preprint
+arXiv:2502.14786, 2025.
+Alex Jinpeng Wang, Dongxing Mao, Jiawei Zhang, Weiming Han, Zhuobai Dong, Linjie Li, Yiqi Lin, Zhengyuan Yang, Libo Qin,
+Fuwei Zhang, et al. Textatlas5m: A large-scale dataset for dense text image generation. arXiv preprint arXiv:2502.07870, 2025a.
+Shuai Wang, Zhi Tian, Weilin Huang, and Limin Wang. Ddt: Decoupled diffusion transformer. In Proceedings of the IEEE/CVF
+conference on computer vision and pattern recognition, pages 40633–40642, 2026a.
+Tianhang Wang, Yitong Chen, Wei Song, Zuxuan Wu, Min Li, and Jiaqi Wang. DecQ: Detail-condensing queries for enhanced
+reconstruction and generation in representation autoencoders. CoRR, abs/2605.22777, 2026b. doi: 10.48550/ARXIV.2605.22777.
+https://doi.org/10.48550/arXiv.2605.22777.
+Xinlong Wang, Xiaosong Zhang, Zhengxiong Luo, Quan Sun, Yufeng Cui, Jinsheng Wang, Fan Zhang, Yueze Wang, Zhen Li,
+Qiying Yu, et al. Emu3: Next-token prediction is all you need. arXiv preprint arXiv:2409.18869, 2024.
+15
+
+
+Yuhan Wang, Siwei Yang, Bingchen Zhao, Letian Zhang, Qing Liu, Yuyin Zhou, and Cihang Xie. Gpt-image-edit-1.5 m: A
+million-scale, gpt-generated image dataset. arXiv preprint arXiv:2507.21033, 2025b.
+Zeyu Wang, Zilong Chen, Chenhui Gou, Feng Li, Chaorui Deng, Deyao Zhu, Kunchang Li, Weihao Yu, Haoqin Tu, Haoqi Fan,
+et al. Lightfusion: A lightweight double-fusion framework for unified multimodal understanding and generation. In European
+Conference on Computer Vision, pages 412–429. Springer, 2026c.
+Chris Wendler. Renderedtext, 2024. https://huggingface.co/datasets/wendlerc/RenderedText.
+Chenfei Wu, Jiahao Li, Jingren Zhou, Junyang Lin, Kaiyuan Gao, Kun Yan, Sheng ming Yin, Shuai Bai, Xiao Xu, Yilei Chen,
+Yuxiang Chen, Zecheng Tang, Zekai Zhang, Zhengyi Wang, An Yang, Bowen Yu, Chen Cheng, Dayiheng Liu, Deqing Li, Hang
+Zhang, Hao Meng, Hu Wei, Jingyuan Ni, Kai Chen, Kuan Cao, Liang Peng, Lin Qu, Minggang Wu, Peng Wang, Shuting Yu,
+Tingkun Wen, Wensen Feng, Xiaoxiao Xu, Yi Wang, Yichang Zhang, Yongqiang Zhu, Yujia Wu, Yuxuan Cai, and Zenan Liu.
+Qwen-image technical report, 2025a. https://arxiv.org/abs/2508.02324.
+Chengyue Wu, Xiaokang Chen, Zhiyu Wu, Yiyang Ma, Xingchao Liu, Zizheng Pan, Wen Liu, Zhenda Xie, Xingkai Yu,
+Chong Ruan, et al. Janus: Decoupling visual encoding for unified multimodal understanding and generation. arXiv preprint
+arXiv:2410.13848, 2024.
+Chenyuan Wu, Jiahao Wang, Pengfei Zheng, Ruiran Yan, Shitao Xiao, Xin Luo, Yueze Wang, Wanli Li, Xiyan Jiang, Yexin Liu,
+Junjie Zhou, Ziyi Xia, Ze Liu, Chaofan Li, Haoge Deng, Kun Luo, Bo Zhang, Jiajun Zhang, Dong Liu, Defu Lian, Xinlong Wang,
+Zhongyuan Wang, Tiejun Huang, and Zheng Liu. Omnigen2: Towards instruction-aligned multimodal generation. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pages 21964–21975, June 2026.
+Size Wu, Wenwei Zhang, Lumin Xu, Sheng Jin, Zhonghua Wu, Qingyi Tao, Wentao Liu, Wei Li, and Chen Change Loy. Harmo-
+nizing visual representations for unified multimodal understanding and generation. In 2025 IEEE/CVF International Conference
+on Computer Vision (ICCV), pages 17739–17750. IEEE, 2025b.
+Yecheng Wu, Zhuoyang Zhang, Junyu Chen, Haotian Tang, Dacheng Li, Yunhao Fang, Ligeng Zhu, Enze Xie, Hongxu
+Yin, Li Yi, Song Han, and Yao Lu.
+Vila-u:
+a unified foundation model integrating visual understanding and genera-
+tion.
+In Y. Yue, A. Garg, N. Peng, F. Sha, and R. Yu, editors, International Conference on Learning Representations,
+volume 2025, pages 93620–93638, 2025c. https://proceedings.iclr.cc/paper_files/paper/2025/file/
+e9e140df6de01afb672cb859d203c307-Paper-Conference.pdf.
+Yongliang Wu, Zonghui Li, Xinting Hu, Xinyu Ye, Xianfang Zeng, Gang Yu, Wenbo Zhu, Bernt Schiele, Ming-Hsuan Yang, and
+Xu Yang. Kris-bench: Benchmarking next-level intelligent image editing models. arXiv preprint arXiv:2505.16707, 2025d.
+xAI. Grok-1.5 vision preview. https://x.ai/news/grok-1.5v, 2024. Introduces the RealWorldQA benchmark.
+Shitao Xiao, Yueze Wang, Junjie Zhou, Huaying Yuan, Xingrun Xing, Ruiran Yan, Chaofan Li, Shuting Wang, Tiejun Huang, and
+Zheng Liu. Omnigen: Unified image generation. In 2025 IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 13294–13304. IEEE, 2025.
+Jinheng Xie, Zhenheng Yang, and Mike Zheng Shou. Show-o2: Improved native unified multimodal models. arXiv preprint
+arXiv:2506.15564, 2025.
+Panqi Yang, Haodong Jing, Jiahao Chao, Tingyan Xiang, Li Lin, Yao Hu, Yang Luo, and Yongqiang Ma. Muse: Resolving manifold
+misalignment in visual tokenization via topological orthogonality. arXiv preprint arXiv:2605.05646, 2026.
+Jingfeng Yao, Bin Yang, and Xinggang Wang. Reconstruction vs. generation: Taming optimization dilemma in latent diffusion
+models. In 2025 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pages 15703–15712. IEEE, 2025.
+Jingfeng Yao, Yuda Song, Yucong Zhou, and Xinggang Wang. Towards scalable pre-training of visual tokenizers for generation. In
+European Conference on Computer Vision, pages 661–678. Springer, 2026.
+Junyan Ye, Dongzhi Jiang, Zihao Wang, Leqi Zhu, Zhenghao Hu, Zilong Huang, Jun He, Zhiyuan Yan, Jinghua Yu, Hong-
+sheng Li, et al. Echo-4o: Harnessing the power of gpt-4o synthetic images for improved image generation. arXiv preprint
+arXiv:2508.09987, 2025a.
+Sen Ye, Mengde Xu, Shuyang Gu, Di He, Liwei Wang, and Winston Hu. Understanding vs. Generation: Navigating Optimization
+Dilemma in Multimodal Models. In International Conference on Learning Representations, 2026. https://mlanthology.
+org/iclr/2026/ye2026iclr-understanding/.
+Yang Ye, Xianyi He, Zongjian Li, Bin Lin, Shenghai Yuan, Zhiyuan Yan, Bohan Hou, and Li Yuan. Imgedit: A unified image
+editing dataset and benchmark. arXiv preprint arXiv:2505.20275, 2025b.
+Jason Yosinski, Jeff Clune, Yoshua Bengio, and Hod Lipson. How transferable are features in deep neural networks? Advances in
+neural information processing systems, 27, 2014.
+16
+
+
+Qifan Yu, Wei Chow, Zhongqi Yue, Kaihang Pan, Yang Wu, Xiaoyang Wan, Juncheng Li, Siliang Tang, Hanwang Zhang, and
+Yueting Zhuang. Anyedit: Mastering unified high-quality image editing for any idea. arXiv preprint arXiv:2411.15738, 2024.
+Xiang Yue, Yuansheng Ni, Kai Zhang, Tianyu Zheng, Ruoqi Liu, Ge Zhang, Samuel Stevens, Dongfu Jiang, Weiming Ren, Yuxuan
+Sun, Cong Wei, Botao Yu, Ruibin Yuan, Renliang Sun, Ming Yin, Boyuan Zheng, Zhenzhu Yang, Yibo Liu, Wenhao Huang,
+Huan Sun, Yu Su, and Wenhu Chen. Mmmu: A massive multi-discipline multimodal understanding and reasoning benchmark
+for expert agi. In Proceedings of CVPR, 2024.
+Zhengrong Yue, Haiyu Zhang, Xiangyu Zeng, Boyu Chen, Chenting Wang, Shaobin Zhuang, Lu Dong, Yi Wang, Limin Wang, and
+Yali Wang. Uniflow: A unified pixel flow tokenizer for visual understanding and generation. In International Conference on
+Learning Representations, volume 2026, pages 84741–84772, 2026.
+Kai Zhang, Lingbo Mo, Wenhu Chen, Huan Sun, and Yu Su. Magicbrush: A manually annotated dataset for instruction-guided
+image editing. In Advances in Neural Information Processing Systems, 2023.
+Shilong Zhang, He Zhang, Zhifei Zhang, Chongjian Ge, Shuchen Xue, Shaoteng Liu, Mengwei Ren, Soo Ye Kim, Yuqian Zhou,
+Qing Liu, et al. Both semantics and reconstruction matter: Making representation encoders ready for text-to-image generation
+and editing. arXiv preprint arXiv:2512.17909, 2025a.
+Yongjian Zhang, Longguang Wang, Kunhong Li, Yun Wang, and Yulan Guo. Learning representations from foundation models for
+domain generalized stereo matching. In European Conference on Computer Vision, pages 146–162. Springer, 2024.
+Zechuan Zhang, Ji Xie, Yu Lu, Zongxin Yang, and Yi Yang. In-context edit: Enabling instructional image editing with in-context
+generation in large-scale diffusion transformers.
+In Advances in Neural Information Processing Systems (NeurIPS), 2025b.
+arXiv:2504.20690.
+Bing Zhao, Chenfei Wu, Deqing Li, Hao Meng, Jiahao Li, Jie Zhang, Jingren Zhou, Junyang Lin, Kaiyuan Gao, Kuan Cao, et al.
+Qwen-image-2.0 technical report. arXiv preprint arXiv:2605.10730, 2026.
+Haozhe Zhao, Xiaojian Ma, Liang Chen, Shuzheng Si, Rujie Wu, Kaikai An, Peiyu Yu, Minjia Zhang, Qing Li, and Baobao Chang.
+Ultraedit: Instruction-based fine-grained image editing at scale, 2024. https://arxiv.org/abs/2407.05282.
+Boyang Zheng, Nanye Ma, Shengbang Tong, and Saining Xie. Diffusion transformers with representation autoencoders. In Inter-
+national Conference on Learning Representations, volume 2026, pages 35791–35820, 2026.
+Chunting Zhou, Lili Yu, Arun Babu, Kushal Tirumala, Michihiro Yasunaga, Leonid Shamis, Jacob Kahn, Xuezhe Ma, Luke Zettle-
+moyer, and Omer Levy. Transfusion: Predict the next token and diffuse images with one multi-modal model. In International
+Conference on Learning Representations, volume 2025, pages 6446–6469, 2025.
+17
+
+
+A
+Implementation Details
+A.1
+Architecture
+Abstraction Fusion. We use the vision encoder of Qwen3.5-9B (Qwen Team, 2026), consisting of 27 transformer
+blocks with patch size 16 and hidden dimension dh = 1152. AF aggregates all 28 representations, including the
+patch embeddings and the outputs of each transformer block. Each representation is normalized using fixed per-layer
+statistics computed from 50K ImageNet training images. To enable efficient self-attention across encoder layers, we
+jointly project every four consecutive layers into a single feature, resulting in seven layer-wise features per spatial
+position. These features are then aggregated using a self-attention layer with 16 heads, followed by a linear pooler that
+produces fused representations of dimension df = 1152.
+Variational bottleneck and decoders. The fused representations are compressed into a 256-dimensional latent space
+through a variational bottleneck, which predicts the mean and log-variance of a diagonal Gaussian distribution. We
+sample from this distribution during training and use the posterior mean at inference. For image reconstruction, we
+adopt the ViT-XL decoder from RAE (Zheng et al., 2026), consisting of 28 transformer layers with width 1152. The
+semantic projector merges each 2 × 2 neighborhood of visual tokens and projects them to the pretrained VLM’s visual
+input dimension ds = 4096.
+Block-wise MoT. We attach eight generation blocks to the 32-layer language backbone of Qwen3.5-9B at intervals of
+four layers. To reduce generation-specific parameters, we match the attention QKV dimensions to those of the pre-
+trained VLM while using a reduced hidden dimension of dg = 2048 for the remaining computations. The generative
+stream is initialized through a two-layer MLP. Each generation block uses queries from the generative stream and keys
+and values from both the generative stream and the corresponding frozen VLM layer. We apply timestep condition-
+ing through adaLN-single (Chen et al., 2023) and use a DDT-based prediction head (Wang et al., 2026a) with two
+transformer blocks of width 3072. The noisy visual latents are processed only by the generative pathway, leaving the
+pretrained VLM unchanged.
+A.2
+Training
+We train Integral in two phases: visual tokenizer training and generation training. Each phase consists of three stages,
+as summarized in Tab. 7.
+Visual tokenization. We first train AF at 256×256 resolution, followed by dynamic-resolution training up to 512×512.
+The tokenizer is optimized with reconstruction, semantic alignment, and KL regularization losses. The reconstruction
+loss combines pixel-wise ℓ1 and LPIPS losses, while the semantic alignment loss is implemented as
+Lsem =
+1
+1 + r
+
+MSE(ˆs, s) + r MSE
+ ¯ˆs, ¯s
+
+,
+(6)
+where¯· denotes per-token RMS normalization. We set r = 0.3, λsem = 5.0, and βKL = 10−6.
+In the final tokenizer stage, we fine-tune only the pixel decoder with adversarial supervision while keeping the learned
+visual latent space fixed. Following RAE (Zheng et al., 2026), we use a discriminator based on a frozen DINO ViT-S/8
+with trainable heads and optimize the hinge adversarial objective. The adversarial loss is enabled after 5K steps with a
+weight of 0.5, scaled by an adaptive weight following VQGAN (Esser et al., 2021).
+Visual generation. We use the posterior mean of the trained AF tokenizer as the generation target, standardized
+using per-channel statistics computed from 50K ImageNet training images. For flow matching, we adopt logit-normal
+timestep sampling with a time shift of 4.0 (Esser et al., 2024).
+Visual generation training consists of three stages. We first perform text-to-image pretraining at 256 × 256 resolution.
+We then conduct interleaved pretraining at resolutions up to 512 × 512 to support multimodal conditional genera-
+tion. Finally, interleaved supervised fine-tuning (SFT) covers text-to-image generation, image editing, multi-reference
+generation, and interleaved reasoning.
+Datasets. For visual tokenizer training, we use DataComp-1B (Gadre et al., 2023) for the initial training and addition-
+ally incorporate BLIP-3o (Chen et al., 2025a) and RenderedText (Wendler, 2024) for dynamic-resolution training. The
+adversarial decoder training uses DataComp-1B.
+18
+
+
+For visual generation training, text-to-image pretraining uses BLIP-3o, RenderedText, and TextAtlas5M (Wang et al.,
+2025a). Interleaved pretraining additionally incorporates ScaleEdit-12M (Chen et al., 2026), TextSculpt-Data (Lin
+et al., 2026), Pico-Banana-400K, and image reconstruction data from ImageNet-1K (Russakovsky et al., 2015) and
+BLIP-3o. For interleaved SFT, we use GPT-Image-Edit-1.5M (Wang et al., 2025b), Echo-4o-Image (Ye et al., 2025a),
+OpenGPT-4o-Image (Chen et al., 2025c), ScaleEdit-12M, Nano-Consistent-150K, TextSculpt-Data, Zebra-CoT (Li
+et al., 2026), and image reconstruction data.
+Table 7 Training recipe for Integral. Optimization settings, schedules, objectives, and high-level data composition for the three
+tokenizer-training stages and three generation-training stages.
+Tokenizer
+Generation
+Stage 1
+Stage 2
+Stage 3
+Stage 1
+Stage 2
+Stage 3
+Optimization
+Learning rate
+10−4
+10−4 →10−5
+2 × 10−5
+10−4
+10−4
+2 × 10−5
+LR scheduler
+Constant
+Cosine
+Constant
+Constant
+Constant
+Constant
+Warm-up steps
+0
+500
+0
+0
+1,000
+500
+Weight decay
+0.0
+0.01
+0.0
+0.01
+0.01
+0.01
+Adam (β1, β2)
+(0.9, 0.999)
+(0.9, 0.999)
+(0.9, 0.95)
+(0.9, 0.999)
+(0.9, 0.999)
+(0.9, 0.999)
+Gradient norm clip
+1.0
+1.0
+1.0
+1.0
+1.0
+1.0
+EMA decay
+–
+–
+–
+0.9999
+0.9999
+0.999
+Schedule
+Training steps
+200K
+400K
+50K
+200K
+50K
+350K
+GPUs (H100)
+8
+8
+8
+32
+48
+48–64
+Batch per step
+512
+262,144 tok
+256
+1024
+393,216 tok
+393,216 tok
+Resolution
+256
+256–512
+256
+256
+≤512
+≤512
+Objective
+Flow matching
+–
+–
+–
+✓
+✓
+✓
+Timestep distribution
+–
+–
+–
+Logit-normal (0, 1), time shift 4.0
+Caption dropout
+–
+–
+–
+0.1
+0.1
+0.1
+Data sampling ratio
+Text-to-image
+–
+–
+–
+1.00
+0.400
+0.400
+Image editing
+–
+–
+–
+–
+0.595
+0.549
+Multi-reference
+–
+–
+–
+–
+–
+0.030
+Interleaved reasoning
+–
+–
+–
+–
+–
+0.020
+Image reconstruction
+–
+–
+–
+–
+0.005
+0.001
+B
+Additional Evaluation
+We provide additional evaluations of Abstraction Fusion (AF) beyond the main experiments. We first examine whether
+AF preserves the pretrained understanding capability across a broader set of benchmarks, and then evaluate its gener-
+ality across different model scales and vision encoders.
+B.1
+Understanding Preservation
+Evaluation.
+We evaluate on POPE (Li et al., 2023b), MME-P and MME-C (Fu et al., 2023), MMBench (Liu
+et al., 2024a), SEED-Bench (Li et al., 2023a), SEED-Bench-2-Plus (Li et al., 2024b), MMStar (Chen et al., 2024),
+MMMU (Yue et al., 2024), OCRBench (Liu et al., 2024b), RealWorldQA (xAI, 2024), HallusionBench (Guan et al.,
+2024), AI2D (Kembhavi et al., 2016), ScienceQA (Lu et al., 2022), TextVQA (Singh et al., 2019), DocVQA (Mathew
+et al., 2021), InfoVQA (Mathew et al., 2022), MMVP (Tong et al., 2024b), BLINK (Fu et al., 2024), VizWiz (Gurari
+et al., 2018), and CV-Bench (Tong et al., 2024a).
+Results. As shown in Tab. 8, Qwen3.5-9B with AF retains 99.8% of the pretrained VLM’s understanding performance
+on average across 20 benchmarks.
+19
+
+
+Table 8 Visual understanding with Abstraction Fusion.
+Model
+SEED
+SEED2+
+MME-P
+MME-C
+MMMU
+POPE
+MMB
+MMStar HallusionBench
+AI2D
+ScienceQA
+Qwen3.5-9B
+78.9
+73.1
+1716
+685
+73.2
+89.6
+86.3
+75.9
+72.6
+87.7
+94.4
+Qwen3.5-9B w/ AF
+78.8
+73.2
+1716
+695
+73.5
+89.6
+85.4
+76.0
+72.5
+87.8
+94.6
+Qwen3.5-2B
+75.8
+65.4
+1585
+554
+57.0
+89.0
+74.4
+68.9
+66.7
+81.3
+82.4
+Qwen3.5-2B w/ AF
+75.7
+65.0
+1594
+532
+55.0
+88.9
+73.5
+66.8
+66.9
+80.9
+81.7
+Model
+RWQA OCRBench TextVQA DocVQA InfoVQA MMVP BLINK
+VizWiz
+CV-Bench2D
+CV-Bench3D Avg. Retention20
+Qwen3.5-9B
+78.2
+88.1
+84.3
+95.6
+86.9
+67.3
+69.3
+40.0
+83.0
+91.1
+100.0%
+Qwen3.5-9B w/ AF
+78.7
+87.3
+83.9
+95.6
+86.6
+67.3
+67.9
+39.9
+83.3
+90.6
+99.8%
+Qwen3.5-2B
+67.7
+83.2
+79.1
+93.5
+79.3
+46.7
+23.2
+37.7
+71.6
+81.9
+100.0%
+Qwen3.5-2B w/ AF
+68.8
+80.8
+78.9
+92.0
+77.3
+47.3
+23.4
+37.1
+71.9
+81.3
+99.2%
+Table 9 Generality of Abstraction Fusion across model scales and vision encoders.
+Reconstruction is evaluated on ImageNet at 256 × 256. For Qwen3.5, we report
+understanding retention relative to the corresponding base model. For SigLIP2, we
+report ImageNet zero-shot classification accuracy.
+Reconstruction
+Semantic Preservation
+Model
+PSNR ↑
+Understanding Retention ↑
+Zero-shot Acc. ↑
+Qwen3.5-9B (Qwen Team, 2026)
+–
+100.0%
+–
++ AF
+32.20
+99.8%
+–
+Qwen3.5-2B (Qwen Team, 2026)
+–
+100.0%
+–
++ AF
+32.33
+99.2%
+–
+SigLIP2 (Tschannen et al., 2025)
+–
+–
+0.83
++ AF
+34.08
+–
+0.83
+Table 10 Component ablations of AF. All vari-
+ants are trained for 20K steps.
+Variant
+PSNR↑
+rFID↓
+Sem.↑
+AF (ours)
+26.67
+2.26
+0.971
+w/o per-layer norm & proj.
+26.36
+2.77
+0.964
+w/o self-attention
+26.15
+2.38
+0.968
+w/ attention pooling
+21.92
+13.12
+0.953
+Table 11 AF without semantic supervision.
+Method
+PSNR↑
+rFID↓
+AF (ours)
+32.2
+0.15
+AF w/o sem.
+33.7
+0.13
+B.2
+Generality across Model Scales and Vision Encoders
+We apply AF to Qwen3.5-2B and SigLIP2 (google/siglip2-so400m-patch16-256; Tschannen et al., 2025)
+to evaluate its applicability across model scales and vision encoders. For Qwen3.5, we measure understanding retention
+relative to the pretrained model, while for SigLIP2, we evaluate ImageNet zero-shot classification accuracy. As shown
+in Tab. 9, AF preserves the original semantic capabilities while achieving reconstruction PSNRs of 32.33 dB and
+34.08 dB on Qwen3.5-2B and SigLIP2, respectively. These results demonstrate that AF can support both semantic
+preservation and image reconstruction across different model scales and vision encoders.
+C
+Additional Ablation Studies
+We provide additional analyses of AF and Block-wise MoT, including component ablations, the contributions of en-
+coder layers, and computational efficiency.
+C.1
+Abstraction Fusion
+Component ablations. We examine the contributions of individual components in AF under matched 20K-step tok-
+enizer training settings. As shown in Tab. 10, replacing per-layer normalization and projection with shared counterparts
+or removing self-attention degrades reconstruction quality and semantic similarity. Replacing self-attention and lin-
+ear pooling with attention pooling further reduces both metrics, supporting the effectiveness of the proposed fusion
+architecture.
+Semantic supervision. We compare AF with AF w/o sem., which removes the semantic alignment objective while
+keeping the tokenizer architecture and other training settings unchanged. As shown in Tab. 11 and Fig. 10, AF w/o sem.
+achieves higher reconstruction fidelity (33.7 vs. 32.2 dB PSNR) but substantially lower generation performance across
+GenEval, WISE-Verified, and DPG-Bench. These results further support the importance of semantic supervision for
+generative learning.
+Contributions of encoder layers. To examine how AF utilizes hierarchical visual features, we analyze the learned
+attention distribution across encoder layers and progressively remove features from different depths. As shown in
+20
+
+
+10k
+20k
+30k
+40k
+50k
+training steps
+0.0
+0.1
+0.2
+0.3
+0.4
+GenEval
+AF (ours)
+AF w/o sem.
+(a) GenEval
+10k
+20k
+30k
+40k
+50k
+training steps
+40
+50
+60
+70
+DPG
+AF (ours)
+AF w/o sem.
+(b) DPG-Bench
+10k
+20k
+30k
+40k
+50k
+training steps
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+WISE-Verified
+AF (ours)
+AF w/o sem.
+(c) WISE-Verified
+Figure 10 Effect of semantic supervision. Generation performance during 50K-step text-to-image training with and without semantic
+alignment.
+0–3
+4–7
+8–11
+12–15 16–19 20–23 24–27
+encoder layers
+0
+20
+40
+60
+80
+100
+avg. attention (%)
+(a) Cross-layer attention
+4
+8
+12
+16
+20
+24
+deepest layers removed (N)
+27
+28
+29
+30
+31
+32
+PSNR (dB)
+(b) Removing the deepest N layers
+4
+8
+12
+16
+20
+24
+shallowest layers removed (N)
+0.86
+0.88
+0.90
+0.92
+0.94
+0.96
+Semantic sim.
+(c) Removing the shallowest N layers
+Figure 11 Contribution of features across encoder depth. (a) Average cross-layer attention across layer groups. (b) Reconstruction
+quality when removing the deepest N layers. (c) Semantic similarity when removing the shallowest N layers.
+Fig. 11a, AF distributes attention across the encoder hierarchy, including shallow, intermediate, and deep layers.
+Figs. 11b and 11c further show that removing deeper-layer features reduces reconstruction quality, while removing
+shallower-layer features degrades semantic similarity. These results indicate that features across different encoder
+depths contribute to the learned representation.
+C.2
+Block-wise MoT
+We further compare Block-wise MoT with Full MoT, which attaches a generation block to each of the 31 VLM
+layers. Both variants use the same AF tokenizer and 50K-step text-to-image pretraining settings. As shown in Tab. 13,
+Block-wise MoT achieves comparable generation performance to Full MoT across GenEval, WISE-Verified, and DPG-
+Bench while using substantially fewer generation blocks. These results support the use of sparse interactions with the
+pretrained VLM for visual generation.
+C.3
+Computational Efficiency
+We evaluate the computational overhead of AF for multimodal understanding and the inference efficiency of Block-
+wise MoT for visual generation.
+Overhead of AF. The AF module and semantic projector replace the original visual processing pathway, increasing
+its parameter count from 456.0M to 582.1M (+126.1M). The pixel decoder contains an additional 475.1M parameters
+and is used for image reconstruction. We measure inference latency and peak GPU memory using a single 800 × 800
+image and 100 generated text tokens. As shown in Tab. 12, AF introduces modest overhead in end-to-end understanding
+inference, increasing latency by 2.1% and peak memory by 7.3%.
+Efficiency of Block-wise MoT. We compare the inference costs of Block-wise MoT and Full MoT under the same
+21
+
+
+Table 12 Inference overhead of AF. Latency and peak GPU memory for a single 800 × 800 image and 100 generated text tokens.
+Model
+Prefill (ms)
+Text generation (ms)
+Peak memory (GiB)
+Qwen3.5-9B
+42.6
+1837
+17.7
+Qwen3.5-9B w/ AF
+54.9
+1865
+19.0
+Table 13 Block-wise MoT vs. Full MoT. Generation performance under matched 50K-step training, and denoising latency and compu-
+tational cost.
+Generation
+Inference cost
+Architecture
+Blocks
+GenEval↑
+WISE-Verified↑
+DPG↑
+Latency / step↓
+Latency / batch↓
+Compute↓
+Block-wise MoT
+8
+0.41
+0.39
+72.95
+16.1 ms
+858 ms
+387.6 TFLOPs
+Full MoT
+31
+0.39
+0.41
+72.02
+52.0 ms
+2659 ms
+970.7 TFLOPs
+generation settings. As shown in Tab. 13, Block-wise MoT reduces denoising compute by approximately 2.5× and in-
+ference latency by 3.1× compared with Full MoT. Together with the generation results in Tab. 13, these measurements
+show that Block-wise MoT achieves comparable generation quality at substantially lower computational cost.
+22

@@ -1,0 +1,2571 @@
+PinGround: Pinning Queries to Points
+for Parallel Grounding in Vision-Language Models
+Shuxuan Li1,2
+Jialiang Kang2
+Yanghao Zhou2
+Ziye Zhu2,3
+Zhilin Zhao1*
+Xiao Yang2*
+1Sun Yat-sen University
+2Canva Research
+3Peking University
+Abstract
+Vision-language models (VLMs) can localize through their
+text interface, grounding open-vocabulary objects, complex
+referring expressions, text lines and layout regions with
+strong semantic understanding. They write the boxes one
+after another as a single sequence, although the instances of
+a query, unlike the words of a sentence, form an unordered
+set with no sequential dependence. The number of decoding
+steps therefore grows with the number of instances, which
+makes dense scenes the most expensive. Decoding the in-
+stances in parallel avoids this growth, but streams that can-
+not see each other duplicate some instances and miss oth-
+ers. We propose PinGround, which writes a single point
+into each query as a spatial anchor and asks for the match-
+ing instance nearest to that point within a local radius, or
+None. Given the image, the anchored queries are indepen-
+dent, so they are decoded in parallel as leaves of a prefix
+tree that shares the image and the query, and the model is
+trained on the same tree. Coarse-to-fine anchors refine only
+the regions where instances are found, duplicate suppres-
+sion keeps one box per instance, and set-level reinforcement
+learning optimizes the set F1. Only the prompt and the at-
+tention mask change, not the architecture. On three different
+VLMs and 12 benchmarks covering detection, OCR, layout
+and referring, PinGround is at most 5.5 F1 below sequential
+decoding trained on the same data, while its speedup grows
+with instance density and reaches 21.9× on dense scenes.
+1. Introduction
+Computer vision is moving from task-specific models to-
+ward unified models that solve many tasks through one in-
+terface [7, 26, 35, 38, 42]. Vision-language models (VLMs)
+bring this trend to localization.
+Given an image and a
+text query, a single VLM returns the boxes of objects, text
+lines, layout regions or the referent of a free-form expres-
+sion, writing each coordinate either as a number in ordinary
+*Corresponding authors.
+A Sequential Prefix: Input + Reported boxes
+“airplane”
+b1
+b2
+b3
+b4
+b5
+b6
+steps grow with n
+1
+2
+3
+4
+5
+6
+B Parallel streams Prefix: Input
+“airplane”
+b1
+b1
+b1
+b1
+b1
+b1
+b1
+Duplicates
+b2–b6 missed
+1 round
+×8
+C
+PinGround Prefix: Input + Anchor point
+“airplane”
+p1
+b1
+p2
+None
+p3
+b2
+p4
+b3
+p5
+b4
+p6
+b5
+p7
+b6
+2 rounds for any n
+Figure 1. Actual outputs of decoding all instances of a query on
+LocateAnything-3B. (A) Sequential decoding lists the boxes one
+by one, so its steps grow with n. (B) Parallel streams with identical
+inputs repeat one airplane and miss the rest. (C) PinGround gives
+each stream an anchor point and needs two rounds for any n.
+text [1, 5, 36] or as a dedicated coordinate token [6, 17, 29].
+Open-vocabulary detectors such as Grounding DINO [24]
+also take text prompts and predict all boxes in parallel from
+a fixed set of object queries, but they encode the prompt
+with a relatively shallow text encoder such as BERT [11],
+which suits category names and short phrases but not com-
+plex descriptions [16, 17]. A VLM reads the query with a
+full language model, which makes it a strong candidate for
+a general-purpose localizer.
+The language model of a VLM generates the answer by
+next-token prediction, so the boxes come out one after an-
+other as a single sequence (Fig. 1A). This sequential form
+is inherited from the language interface, not required by
+grounding. Unlike the words of a sentence, the instances
+of a query carry no sequential dependence. Any permuta-
+1
+arXiv:2611.30304v2  [cs.CV]  25 Nov 2026
+
+
+tion of them is an equally correct answer, and each of them
+can be located from the image and the query alone. The
+number of decoding steps, that is, sequential forward passes
+of the language model, nevertheless grows with the number
+of instances. Rex-Omni reports that generation time grows
+approximately linearly with the number of predicted boxes
+and exceeds 16 seconds for images with more than 400 ob-
+jects [17], so dense scenes such as crowds, aerial images,
+documents and scene text take the longest to decode. Ex-
+isting accelerations make each instance cheaper but keep
+the list.
+Rex-Omni writes each coordinate as one dedi-
+cated token instead of a string of digits [17], LocateAny-
+thing predicts the four coordinates of a box in one step by
+multi-token prediction [37], and GroundAnything decodes
+fixed-length blocks of the output in parallel by masked dif-
+fusion [44], yet in all three the number of forward passes
+still grows with the number of instances.
+This suggests decoding all instances of a query in paral-
+lel. In sequential decoding, however, the earlier boxes show
+which instances have already been reported. LocateAny-
+thing observes that seeing them lets the model avoid du-
+plicate and missing boxes, and that parallelizing the out-
+put directly during training risks disrupting this causal pro-
+cess [37]. Parallel streams that see only the image and the
+query lose this signal, so they duplicate some instances and
+miss others (Fig. 1B). A parallel stream therefore needs to
+be told which instance to report. Instances of a query differ
+in where they are, so we specify the instance by a location.
+We write a point into the query as an anchor and ask for the
+box of the matching instance whose center is nearest to it, or
+for None when no such center lies within a radius given by
+the anchor spacing (Fig. 1C). Each anchor thereby covers a
+local neighborhood, yet attends to the full image. Given the
+image, the anchored queries are independent and can all be
+decoded in parallel.
+Anchors lie on a coarse and a fine grid, and only the cells
+in which a coarse anchor finds an instance are refined, so the
+computation adapts to the density of the scene. Neighbor-
+ing anchors, as well as different queries, can still report the
+same instance, and duplicate suppression keeps one box per
+instance. Parallel decoding relies on each anchor keeping
+to its own neighborhood, so that the anchors together miss
+and duplicate as few instances as possible. A released VLM
+such as Qwen3-VL-4B does not keep to this rule, even when
+the rule is stated in the prompt. We therefore adapt the
+VLM with a light post-training on 47k (image, query) pairs.
+Training and decoding share a prefix-tree layout, in which
+the image is the root, each query is a branch and each an-
+chor is a leaf holding only its point and its answer. The
+attention mask confines every leaf to its own path, while the
+image and each query are encoded once for all their anchors.
+Supervised fine-tuning on this layout scores each anchor in
+isolation, whereas the output is evaluated as a set. Training
+therefore ends with set-level reinforcement learning (RL),
+which samples complete outputs of the decoder, scores each
+by set F1 and credits every anchor with its contribution.
+We
+apply
+PinGround
+to
+three
+different
+VLMs,
+LocateAnything-3B
+[37],
+Qwen3-VL-4B
+[1]
+and
+GroundAnything-VLM
+[44],
+and
+evaluate
+it
+on
+12
+benchmarks covering object detection, OCR, layout anal-
+ysis and referring. Each base is compared with its official
+decoder and with a sequential baseline fine-tuned on the
+same data. Averaged over the 12 benchmarks, with each
+decoder in its default mode, PinGround trails this baseline
+by 1.3 F1 on LocateAnything, exceeds it by 4.3 F1 on
+Qwen3-VL and trails it by 1.0 F1 on GroundAnything. Its
+speedup grows with instance density, from 3.1, 13.1 and 8.7
+times on average over the 12 benchmarks to 9.3, 15.2 and
+21.9 times on the dense detection benchmark Dense200,
+respectively. Our contributions are as follows.
+• We propose PinGround, a hierarchical spatial-anchor
+strategy that turns VLM grounding into independent
+queries decoded in parallel without architectural changes.
+• We adapt VLMs to this strategy with a light post-training
+that shares one prefix tree between training and decoding
+and ends with set-level reinforcement learning.
+• On three VLMs and 12 benchmarks, PinGround reaches
+F1 comparable to sequential decoding and is an order of
+magnitude faster on dense scenes.
+2. Related Work
+Grounding with VLMs.
+Pix2Seq casts detection as gen-
+erating a sequence of coordinate tokens and already notes
+that the order of the objects and the end of the sequence are
+hard to decide [6]. This language interface now covers re-
+ferring, grounded dialogue and unified vision tasks [5, 29,
+38, 41–43], and general VLMs such as Qwen3-VL list many
+categories and instances in one answer [1, 2, 36]. Ground-
+ing VLMs trained at scale on detection, OCR, layout and re-
+ferring data, such as Rex-Omni [17], whose evaluation suite
+we adopt, LocateAnything [37] and GroundAnything [44],
+handle all these tasks in one model. To shorten the decod-
+ing of their growing answer, LocateAnything predicts the
+four coordinates of a box in one step and GroundAnything
+decodes blocks of tokens in parallel by masked diffusion.
+Like general accelerations of LLM decoding [3, 12, 20, 32],
+both make each instance cheaper, but the instances still fol-
+low each other in one list. PinGround instead changes the
+query, so that the number of decoding steps no longer grows
+with the number of instances.
+Parallel queries for localization.
+Dedicated detectors
+regress all boxes in parallel, as DETR does from a set
+of learned queries with one-to-one matching [4]. Anchor
+DETR ties each query to an anchor point [39], and open-set
+detectors such as GLIP, OWL-ViT and Grounding DINO
+2
+
+
+Anchored query
+nearest match within r, else None
+query c
+“the kittens sitting upright”
+63, 188, 310, 857
+None
+1
+p1 = (250, 550)
+p2 = (650, 650)
+Prefix tree
+all anchors of a round are decoded together
+Image
++ shared
+prompt
+query c1
+“the kittens
+sitting upright”
+query c2
+“the kitten
+lying down”
+None
+None
+Attention mask
+2
+p1 = (250, 550)
+p2 = (650, 650)
+p1 = (250, 550)
+p2 = (650, 650)
+root
+branch
+leaf
+A leaf attends only to
+its ancestors, as if its
+anchor were asked alone
+Coarse-to-fine decoding two parallel rounds, shown for query c1
+Round 1
+coarse grid,
+10 × 10
+100 anchors
+11 boxes
+Round 2
+fine grid in
+occupied cells
+44 anchors
+7 boxes
+Merge
+pool both rounds,
+NMS at IoU 0.5
+18 boxes
+3 instances
+3
+Anchor answers None
+Anchor answers with a box
+Post-training
+Adapts a released VLM
+to the anchor rule,
+on the same prefix tree
+sampled anchors
+SFT
+Each anchor on its own
+label y(p) =
+or
+None
+cross-entropy on every leaf
+no order, no matching
+RL
+All anchors as one set
+credit of an answer: its change of set F1
+Box matches its target
++ δFN
+False box
+− δFP
+None, its target is missed
+− δFN
+F1 lost by one error, n instances
+miss
+δFN = 1/(2n − 1)
+false box
+δFP = 1/(2n + 1)
+a miss costs more when n is small
+Figure 2. Overview of PinGround. (1) An anchor asks for the matching instance nearest to it within radius r, or None. (2) The anchored
+queries share one prefix tree in which each leaf attends only to its own path, so all anchors of a round are decoded in parallel. (3) A coarse
+10 × 10 round finds the occupied cells, a fine round refines them, and NMS merges both rounds. Post-training teaches the anchor rule by
+SFT on every leaf and by RL that credits each anchor with its change of set F1.
+read the prompt with a text encoder [21, 24, 28]. GiT and
+UFO bring this parallelism to text outputs, and UFO applies
+it to a pretrained VLM [33, 34]. Each point of a fixed grid
+receives the local image feature as an extra input token and
+writes the category and box of the object there, or marks the
+point as empty. Each point thus asks what lies there, which
+serves detection and segmentation over a category list given
+in the prompt, while a referring expression is still decoded
+as a single box in sequence. PinGround instead asks where
+the target lies near each point and writes the target and the
+anchor coordinates into an ordinary prompt of the VLM,
+so one protocol decodes open-vocabulary detection, OCR,
+layout and multi-instance referring in parallel on different
+VLMs. PET localizes people in crowds with point queries
+on a sparse grid and splits a query into four finer ones where
+a learned splitter judges the region dense [23], as PinGround
+refines a coarse anchor where it finds an instance.
+3. Method
+3.1. Anchored Queries and Prefix Tree
+Given an image I and a text query c, which may be a cate-
+gory name, a text or layout class or a referring expression,
+grounding asks for the set B = {b1, . . . , bn} of boxes of
+all instances that match c. Each box b = (x1, y1, x2, y2) is
+given by its top-left and bottom-right corners, normalized
+by the image size to a scale of 1000. A sequential VLM
+generates B as a list, so the number of its decoding steps
+grows with n.
+Anchored queries.
+PinGround replaces the list by a set
+of anchored queries. An anchor is a point p written into the
+query, and its answer is the box of the matching instance
+whose center is nearest to p if that center lies within a ra-
+dius r, and None otherwise. Writing ctr(·) for the center
+of a box and j⋆= arg minj∥ctr(bj) −p∥for the nearest
+instance, the answer is
+y(p) =
+(
+bj⋆
+if ∥ctr(bj⋆) −p∥≤r,
+None
+otherwise.
+(1)
+Each answer depends only on the image, the query and the
+anchor, so the anchored queries are independent and can be
+decoded in parallel, and the same rule supervises every an-
+chor without an order of the instances or a matching step.
+Together, the anchors divide the image among themselves,
+each responsible for the instances near it. In normalized
+coordinates, we use two levels of anchors, the centers of a
+coarse 10 × 10 grid with spacing 100 and of a fine 20 × 20
+grid with spacing 50. Setting the radius of each level to
+its spacing makes neighboring anchors overlap, so that in-
+stances near cell borders stay within reach.
+Prefix tree.
+The anchored queries of an image share the
+image and most of the prompt, and differ only in the query
+and the point. We therefore arrange them as a prefix tree
+(Fig. 2). The root holds the image and the part of the prompt
+common to all queries. Each query is a branch that holds the
+rest of the prompt with c and the opening tokens of the re-
+sponse, which are the same for all its anchors. Each anchor
+3
+
+
+is a leaf that holds only its point and its answer, since the
+point is the only input that depends on the anchor. The at-
+tention mask lets every token attend only to its own path
+from the root, and all leaves of a branch start at the same
+position index. Each anchor thus sees exactly the context it
+would see if it were asked alone, while the image and the
+query are encoded once for all their anchors. Training uses
+the same tree, with one (image, query) pair per row and its
+sampled anchors as leaves under the same mask and po-
+sition indices, so training and decoding compute the same
+function.
+3.2. Coarse-to-Fine Decoding
+Decoding takes one round per anchor level. After a sin-
+gle prefill of the root, the first round computes each query
+branch once, together with the coarse anchors of all queries,
+which share these branches. Each coarse cell whose anchor
+does not answer None is then refined into its four fine an-
+chors, which are decoded in the second round on the same
+root and branches. The fine level is needed because each an-
+chor reports at most one instance, so coarse anchors alone
+would recover at most one instance per cell, too few for
+small or densely packed instances such as text lines, crowds
+and objects in aerial images. Refining only the occupied
+cells raises this bound where instances are found and keeps
+empty regions cheap, so the computation adapts to the den-
+sity of the scene. All anchors of a round are decoded to-
+gether in the native output format of the base, so the number
+of sequential forward passes does not grow with the number
+of instances.
+The boxes of both levels are pooled, and the same in-
+stance can appear several times in this pool, because neigh-
+boring anchors overlap, the fine anchors of a refined cell
+report again the instance found by its coarse anchor, and the
+model follows the rule of Eq. (1) only approximately. We
+therefore apply non-maximum suppression (NMS) within
+each query, keeping the most confident box of each instance
+with the confidence computed from the token probabilities
+of the answer, and then across the queries of an image, since
+different queries such as car and van can return the same
+object. Both steps use the IoU threshold 0.5 of the main
+evaluation metric and involve no learned component.
+3.3. Supervised Post-Training
+The parallel decoder of PinGround relies on every anchor
+following the rule of Eq. (1), which grounding itself does
+not require. Applied directly, even with the rule stated in the
+prompt, the released bases do not answer in this way, and
+the decoder reaches only 3.6 to 48.0 F1@0.5 on Dense200,
+against 63.7 to 83.7 after post-training. We therefore post-
+train the VLM to learn the rule, first by supervised fine-
+tuning and then by the set-level RL of Sec. 3.4.
+Each training pair consists of an image, a query and its
+1
+2
+3
+5
+10
+20
+instances n
+0.00
+0.25
+0.50
+0.75
+1.00
+credit magnitude
+before normalization
+miss
+false box
+1
+5
+10
+15
+20
+instances n
+0.00
+0.25
+0.50
+0.75
+1.00
+credit ratio
+0.33
+0.60
+0.82
+0.95
+after normalization
+false box / miss
+Figure 3. Credit of a miss and of a false box versus the number
+of instances n. Left: before normalization, both credits shrink
+toward zero as n grows. Right: after normalizing a pair whose
+largest credit is the miss, the miss receives 1 and a false box
+(2n−1)/(2n+1), which stays between 1/3 and 1.
+annotated boxes, and Eq. (1) labels every anchor of both
+levels directly from the annotations. For each pair we draw
+up to four anchors with a target, uniformly from both levels,
+and at each level as many None anchors as anchors with a
+target. Coarse None anchors are drawn from all coarse an-
+chors without a target, since the decoder queries the whole
+coarse grid, and cover both empty background and regions
+next to other objects. Fine None anchors are drawn only
+from the cells that the decoder may refine, whose coarse
+anchor has an annotated instance within its radius, so they
+lie next to instances of the same or of other queries. Pairs
+whose query does not occur in the image contribute eight
+coarse None anchors.
+Given the image I, the query c and an anchor p, the
+model is trained to generate the answer y(p) of Eq. (1), the
+four coordinates of bj⋆or None, written as tokens in the
+native output format of the base, with the token-level cross-
+entropy
+L = −
+X
+p
+X
+t
+log πθ
+ yt(p) | I, c, p, y<t(p)
+
+,
+(2)
+where yt(p) is the t-th token of y(p) and the sum runs over
+the sampled anchors of the prefix tree. To preserve the na-
+tive interface of the base and mitigate catastrophic forget-
+ting, the training mixture also replays the same pairs in its
+native list format.
+3.4. Set-Level Reinforcement Learning
+Supervised post-training judges each anchor answer on its
+own, whereas the set F1 judges the merged answers of all
+anchors of a query, so the per-anchor loss misjudges what
+an error costs in three ways. First, several anchors report
+each instance without seeing each other’s boxes, and an im-
+precise duplicate whose IoU with the kept box is below 0.5
+survives suppression as a whole false box, so with hundreds
+of anchors per query even a small rate of such answers adds
+several false boxes. Second, a wrong coarse None is a sin-
+gle wrong token for its anchor, but it prunes its cell and
+4
+
+
+Table 1.
+Credit of an anchor answer given its outcome in the
+matched output set, where δFP and δFN are the drops of F1 caused
+by one false box and by one miss in an image with n instances.
+The box rows apply to anchors of both levels.
+Answer
+Outcome in the matched set
+Credit
+box
+matches its target
++δFN
+matches another anchor’s target
+0
+removed by suppression
+0
+false box
+−δFP
+false box, target missed
+−δFP −δFN
+fine None
+no target
++δFP
+target missed
+−δFN
+target found by another anchor
+0
+coarse None k instances in its cell missed
+−min(k, 3) δFN
+removes every instance inside from the output. Third, the
+cost of an error depends on the number n of instances in the
+image. With TP true boxes, FP false boxes and FN missed
+instances, F1 = 2 TP/(2 TP + FP + FN). Starting from a
+perfect output with TP = n and FP = FN = 0, one false
+box lowers F1 to 2n/(2n+1), a drop of δFP = 1/(2n+1),
+and one miss lowers it to 2(n−1)/(2n−1), a drop of δFN =
+1/(2n−1). A miss thus outweighs a false box in a sparse
+image, the two costs converge in a dense one, and on an
+empty image a single false box turns F1 from one into zero.
+We therefore optimize the set F1 with RL. For a pair
+(I, c), the coarse-to-fine decoder runs G = 2 times with
+sampling at temperature 0.7, and each run yields an an-
+swer ˆy(p) for every decoded anchor p and an output set.
+GRPO [31] would give one reward to the whole output and
+share it among its hundreds of anchor answers. Follow-
+ing difference rewards [40], which MCR adds to the GRPO
+advantage of each box in a sequential answer [14], we in-
+stead credit each anchor with the change of F1 caused by
+its answer. The target of an anchor is its nearest instance
+within the coarse radius, with box y⋆(p), or None if there
+is none. As in the evaluation, the output set is matched one-
+to-one to the annotated boxes at IoU 0.5, which determines
+whether each answer is a true box, a false box or a None
+whose target is missed, and each role receives the corre-
+sponding change of F1 at the perfect set (Tab. 1). A true
+box earns δFN only if it matches the target of its anchor, so
+an anchor gains nothing by answering in place of its neigh-
+bors, a false box, including a duplicate that survives sup-
+pression, costs δFP, and a coarse None is charged δFN for
+each missed instance in its cell, clipped at three instances.
+Since all credits of a pair scale with 1/n (Fig. 3, left), we di-
+vide them by their largest magnitude to obtain ap ∈[−1, 1],
+which puts all images on the same scale and keeps the ratio
+δFP/δFN = (2n−1)/(2n+1) ∈[1/3, 1) within an image
+(Fig. 3, right).
+An anchor with ap > 0 reinforces ˆy(p), and an anchor
+with ap < 0 pushes ˆy(p) down and learns y⋆(p) in an added
+branch of the prefix tree. Writing πθ(y) for πθ(y | I, c, p),
+the loss is
+LRL = −
+X
+p
+ap log πθ(ˆy(p))
+−
+X
+ap<0
+|ap| log πθ(y⋆(p)) + β KL(πθ ∥πsft),
+(3)
+where the sums run over the decoded anchors of both sam-
+ples and the log-probability of an answer sums over its to-
+kens as in Eq. (2). The first term is the policy gradient with
+ap as advantage, and for ap < 0 its per-token cross-entropy
+is clipped at 4, which stops the push-down once the proba-
+bility of a token falls below e−4. The second term teaches
+every anchor with ap < 0 the answer for its target, and the
+KL term, taken over the full vocabulary at every supervised
+token with β = 0.5, keeps the model close to the frozen
+supervised model πsft. Rows of the supervised mixture of
+Sec. 3.3, including its native-format replay, are mixed in at
+half the amount of the RL data, and all pairs come from the
+supervised training set, so this stage adds no annotation.
+4. Experiments
+4.1. Setup
+Base models.
+We apply PinGround to three VLMs
+with different coordinate formats and decoding schemes.
+LocateAnything-3B (LA) [37] writes each coordinate as
+one of the tokens <0> to <1000> and has three decod-
+ing modes. The fast mode predicts the four coordinates of
+a box in one step with a multi-token block, the slow mode
+writes them token by token, and the default hybrid mode
+falls back to token-by-token decoding for boxes whose
+block prediction is ambiguous. Qwen3-VL-4B-Instruct [1]
+writes coordinates as plain-text integers from 0 to 1000, and
+GroundAnything-VLM (GA-VLM) [44] as the tokens <0>
+to <999>. PinGround keeps the native coordinate format
+of each base for both the anchor and the answer (Tab. A.1).
+On LA, the fast, hybrid and slow modes of PinGround keep
+the block prediction of every anchor, re-decode the boxes
+flagged by the rule of LA, and re-decode every box answer,
+respectively, and we use the slow mode unless stated oth-
+erwise. Re-decoding writes the four coordinates token by
+token for all selected anchors together, so it adds four for-
+ward passes per image however many boxes it covers.
+Training.
+All post-training uses the same 47,170 (image,
+query) pairs from the training sets of COCO and LVIS for
+objects [13, 22], HierText, ICDAR 2013, ICDAR 2015 and
+SROIE for text [15, 18, 19, 25], DocLayNet and M6Doc
+for layout [9, 30], and RefCOCOg and HumanRef for re-
+ferring [16, 27]. The supervised stage runs for two epochs
+5
+
+
+Table 2. F1@0.5 on the 12 box benchmarks and the mean F1@0.5, F1@mIoU and time per image. Official rows are the released models
+with their official decoders, and -SFT rows are these models fine-tuned on our pairs. UFO uses its multi-task model on the object sets and
+its referring model on the referring sets, and its means (∗) cover these six sets.
+Object
+Text
+Layout
+Referring
+Mean
+Decoding
+Dense
+COCO
+VisD.
+LVIS
+HierT.
+TotalT.
+SROIE
+IC15
+DocL.
+M6Doc
+HRef
+RefG
+F1
+mIoU
+s/img
+UFO (InternVL2.5-8B)
+Official
+7.7
+80.5
+51.1
+31.5
+–
+–
+–
+–
+–
+–
+59.0
+88.7
+53.1∗
+40.3∗
+2.12∗
+LocateAnything-3B
+Official, hybrid
+75.7
+79.1
+61.8
+68.7
+72.5
+76.1
+81.6
+57.0
+90.1
+90.6
+83.2
+88.6
+77.1
+60.2
+2.78
+LA-SFT, fast
+64.0
+77.1
+53.2
+69.1
+70.4
+70.6
+61.8
+40.7
+88.0
+78.3
+81.9
+87.7
+70.2
+55.4
+1.89
+LA-SFT, hybrid
+84.2
+79.7
+62.3
+71.7
+81.5
+73.5
+88.0
+47.9
+90.4
+88.9
+83.9
+88.2
+78.4
+61.8
+2.23
+LA-SFT, slow
+85.6
+79.2
+64.4
+72.5
+83.4
+74.1
+93.0
+49.7
+92.8
+90.4
+83.4
+87.8
+79.7
+62.1
+6.27
+PinGround, fast
+70.3
+71.7
+48.4
+63.1
+65.6
+67.3
+72.5
+44.5
+85.7
+81.8
+82.0
+86.4
+69.9
+55.2
+0.56
+PinGround, hybrid
+74.0
+72.6
+52.0
+64.2
+71.1
+69.5
+79.1
+47.3
+89.7
+85.4
+82.6
+86.7
+72.9
+57.8
+0.66
+PinGround, slow
+81.0
+74.7
+62.5
+66.7
+78.8
+71.3
+89.6
+50.3
+91.5
+89.0
+82.7
+86.7
+77.1
+61.4
+0.71
+Qwen3-VL-4B-Instruct
+Official
+17.0
+77.3
+38.6
+71.0
+37.6
+63.4
+71.1
+64.6
+52.8
+31.6
+74.0
+88.2
+57.3
+40.0
+46.66
+Qwen3-VL-SFT
+43.8
+76.5
+43.8
+69.4
+66.9
+74.0
+89.6
+56.2
+83.7
+76.8
+84.1
+88.4
+71.1
+53.6
+27.04
+PinGround
+63.7
+74.1
+56.6
+68.0
+73.0
+74.0
+90.3
+53.3
+90.7
+86.5
+84.7
+89.5
+75.4
+57.0
+2.06
+GroundAnything-4B
+GA-VLM, official
+92.4
+81.6
+71.1
+78.3
+77.0
+74.1
+96.1
+63.8
+96.4
+93.7
+92.8
+94.3
+84.3
+66.1
+8.12
+GA-DLM, official
+91.6
+82.2
+64.7
+80.8
+73.2
+84.8
+96.5
+83.1
+97.2
+93.8
+93.3
+99.6
+86.7
+70.1
+2.08
+GA-VLM-SFT
+87.1
+80.9
+64.9
+77.7
+78.0
+74.0
+93.5
+51.4
+96.3
+92.4
+90.4
+93.9
+81.7
+65.6
+7.16
+PinGround
+83.7
+78.3
+66.4
+74.4
+77.5
+77.9
+90.6
+54.8
+94.0
+91.1
+87.9
+91.4
+80.7
+64.5
+0.82
+at learning rate 2 × 10−6 on Qwen3-VL and GA-VLM. On
+LA it runs for one epoch at 4 × 10−6, and each answer is
+supervised both token by token and through the multi-token
+block of LA. The RL stage makes one pass over the same
+pairs at the learning rate of the supervised stage (Sec. A).
+Baselines.
+For each base we report the released model
+with its official decoder and prompts. We also fine-tune
+it on our pairs, with supervised learning only, to answer
+each query with the list of all its boxes in its native for-
+mat, and name this sequential baseline by the suffix -SFT.
+Since PinGround starts from the same weights, which were
+trained on far more data, comparing it with the -SFT base-
+line isolates the decoding protocol.
+LA-SFT is decoded
+in all three modes of LA, and the released LA in its de-
+fault hybrid mode. Qwen3-VL-SFT writes compact lists
+[[x1,y1,x2,y2],...] instead of JSON to match the an-
+swer length of PinGround, and both Qwen3-VL baselines
+are queried once per category.
+For GroundAnything we
+also report GA-DLM, the speculative diffusion decoder re-
+leased with it, on its released inference engine. We further
+report UFO [33] on InternVL2.5-8B [8], which decodes a
+fixed grid of points in parallel (Sec. 2). The category list
+in the prompt of its multi-task model holds the queried cat-
+egories, except on COCO, its training set, where it holds
+all 80 classes as in its own evaluation. We keep the boxes it
+predicts with a class score of at least 0.5. Its referring model
+decodes one box per expression.
+Benchmarks and metrics.
+We evaluate on the 12 box
+benchmarks of the Rex-Omni evaluation suite [17], cov-
+ering object detection on Dense200, COCO [22], Vis-
+Drone [45] and LVIS [13], text detection on HierText [25],
+TotalText [10], SROIE [15] and ICDAR2015 [19], layout
+analysis on DocLayNet [30] and M6Doc [9], and referring
+on HumanRef [16] and RefCOCOg [27]. The suite also
+contains pointing benchmarks, which we leave out because
+PinGround answers with boxes, whose centers trail native
+point decoding on average (Sec. C). The composition of
+each test set is given in Tab. B.1. A test sample is an im-
+age queried with the categories it contains, or one referring
+expression. Following the released evaluation, the boxes of
+a sample are matched one-to-one to its ground truth greed-
+ily by IoU, precision and recall are averaged over samples,
+and F1 is computed from the averages. We report F1 at
+IoU 0.5 and its average over the IoU thresholds 0.5:0.95
+(F1@mIoU). A None counts as no prediction, and text de-
+tection is evaluated without recognition.
+Latency.
+Accuracy and latency come from the same runs.
+Each image is processed alone, with batch size one, by a
+single process on one NVIDIA H100 GPU, and the time per
+image covers preprocessing, vision encoding, prefill and de-
+coding, measured with CUDA synchronization. All models
+run in HF Transformers in eager mode, except GA-DLM,
+which runs on the SGLang-based engine released with it,
+and UFO, which runs in its released pipeline. Sequential
+baselines and GA-DLM generate up to a maximum num-
+6
+
+
+anchors
+Object: “bottle cap”
+output
+Referring: “two people
+mutually fighting”
+Figure 4. Examples of PinGround on LA in the slow mode. The
+top row shows the anchors that report a box (orange coarse, blue
+refined) or None (gray coarse, light blue refined), and the bottom
+row shows the output boxes (dashed) and the ground truth (green).
+ber of tokens per benchmark (Sec. A), and an output that
+reaches it is evaluated and timed as it is.
+4.2. Main Results
+Table 2 compares PinGround with the sequential baseline
+fine-tuned on the same pairs (-SFT), so that only the decod-
+ing protocol differs, and lists the released models with their
+official decoders for reference. On LocateAnything, Pin-
+Ground in its default slow mode reaches 77.1 F1 and 61.4
+F1@mIoU at 0.71 seconds per image, against 78.4 and 61.8
+at 2.23 seconds for LA-SFT in its default hybrid mode. In
+matched modes, PinGround trails LA-SFT by 2.6 F1 in the
+slow mode and by 0.3 F1 in the fast mode, and it is 8.8 and
+3.4 times faster. Against the hybrid mode, the largest gaps
+are on COCO and LVIS, whereas PinGround is ahead on
+VisDrone, SROIE, ICDAR2015 and both layout sets. Fig-
+ure 4 shows examples of its outputs. On Qwen3-VL, Pin-
+Ground is 4.3 F1 and 3.4 F1@mIoU above Qwen3-VL-SFT
+and takes 2.06 instead of 27.04 seconds per image. The
+gains are largest on the dense Dense200 and VisDrone and
+on the two layout sets. Both sequential baselines often fall
+into a loop of repeated or slowly shifting boxes until the to-
+ken limit, Qwen3-VL-SFT on 7% and the released model on
+16% of the samples of a benchmark on average, and over the
+remaining samples they still take 7.7 and 9.5 times longer
+than PinGround.
+On GroundAnything, PinGround is 1.0 F1 below GA-
+VLM-SFT and takes 0.82 instead of 7.16 seconds per im-
+age, 8.7 times less. The released GA-DLM is 2.5 times
+slower than PinGround, although it runs on its own infer-
+ence engine, which decodes the same autoregressive model
+GA-VLM 1.1 to 1.2 times faster per token than our setup.
+Table 3. Mean cost per image on Dense200 and per expression on
+RefCOCOg, with PinGround in the slow mode on LA. The table
+reports the forward passes of the language model including pre-
+fill (Fwds, rounded to integers), the TFLOPs of the matrix prod-
+ucts computed from the processed tokens and attention lengths,
+the peak GPU memory in GiB (Mem) and the time in seconds (T).
+Dense200
+RefCOCOg
+Decoding
+Fwds TFLOPs Mem
+T
+Fwds TFLOPs Mem
+T
+LocateAnything-3B
+LA-SFT, hybrid
+169
+25.8
+9.1
+6.61
+5
+3.9
+7.7
+0.23
+PinGround, slow
+7
+41.5
+10.3
+0.71
+7
+10.4
+8.5
+0.36
+Qwen3-VL-4B-Instruct
+Qwen3-VL-SFT 885
+15.5
+8.6
+31.07
+20
+3.5
+8.4
+0.79
+PinGround
+41
+57.6
+10.4
+2.04
+40
+16.9
+9.6
+1.73
+GroundAnything-4B
+GA-VLM-SFT
+511
+13.4
+10.5 19.07
+18
+4.5
+9.5
+0.72
+PinGround
+13
+40.8
+11.0
+0.87
+13
+13.1
+9.6
+0.59
+GA-DLM is also the most accurate row. The training data of
+GroundAnything is not released, and fine-tuning GA-VLM
+on our 47,170 pairs alone lowers its F1 from 84.3 to 81.7, so
+part of the gap to GA-DLM reflects our training data rather
+than the decoding protocol.
+UFO also decodes its grid points in parallel, at 2.5 to 3.1
+seconds per image on the object sets, almost independently
+of the number of instances. Its released models were trained
+on COCO detection and on referring data, so it reaches 80.5
+F1 on COCO but 7.7 on Dense200, whose categories are
+mostly outside COCO, and 31.5 on LVIS, and it decodes
+each referring expression as a single box, reaching 59.0 F1
+on the multi-instance HumanRef. On the text and layout
+sets, which it was not trained on, it finds no boxes, and we
+leave them out of its means. These gaps reflect its training
+data as much as its protocol, and we list UFO for reference.
+4.3. Latency and Cost
+Figure 5 breaks the time down by the number of instances
+per sample. From one to about 170 instances, the median
+time of PinGround grows by at most 2.2 times, against 19 to
+182 times for the sequential decoders, GA-DLM included,
+since every additional box lengthens their output, whereas
+all anchors of a round of PinGround advance together in
+every forward pass. With one or two instances, as in the re-
+ferring sets, a sequential decoder needs about as many for-
+ward passes as our two rounds. PinGround is then 1.2 to 1.4
+times faster than the GA-VLM decoders, whose answers re-
+peat the query before the box. It is up to 1.7 times slower on
+LocateAnything, 1.9 times slower than GA-DLM, and 2.2
+times slower on Qwen3-VL, where every digit is a separate
+token.
+Table 3 counts the cost per image on the densest bench-
+mark and on a single-target one. On Dense200, PinGround
+7
+
+
+1
+2
+4
+8
+16
+32
+64
+128
+instances per sample
+100
+101
+102
+median time (s)
+LocateAnything-3B
+Official (hybrid)
+LA-SFT, fast
+LA-SFT, hybrid
+LA-SFT, slow
+PinGround (slow)
+1
+2
+4
+8
+16
+32
+64
+128
+instances per sample
+Qwen3-VL-4B
+Official
+Qwen3-VL-SFT
+PinGround
+1
+2
+4
+8
+16
+32
+64
+128
+instances per sample
+GroundAnything-4B
+GA-VLM, official
+GA-DLM, official
+GA-VLM-SFT
+PinGround
+Figure 5. Median time per sample versus the number of instances per sample on the 12 box benchmarks. Samples are grouped by instance
+count in powers of two, each point is the median of a group with at least 10 samples, and both axes are logarithmic.
+Table 4. Decoder components of PinGround on LocateAnything-
+3B in the slow mode, averaged over the 12 box benchmarks.
+Decoding
+F1
+P
+R
+F1@mIoU
+s/img
+Coarse grid only
+73.7
+75.3
+75.9
+58.9
+0.55
+Fine grid only
+76.3
+74.1
+81.0
+60.6
+1.14
+Coarse to fine
+77.1
+72.6
+84.9
+61.4
+0.71
+Table 5. Post-training of PinGround on the three bases, averaged
+over the 12 box benchmarks.
+Base
+F1
+P
+R
+F1@mIoU
+LocateAnything-3B
+SFT
+75.3
+70.6
+84.2
+59.9
++ RL
+77.1
+72.6
+84.9
+61.4
+Qwen3-VL-4B
+SFT
+71.2
+65.3
+82.1
+53.7
++ RL
+75.4
+72.6
+80.7
+57.0
+GroundAnything-4B
+SFT
+77.4
+73.1
+85.6
+61.9
++ RL
+80.7
+79.4
+83.9
+64.5
+needs 7 to 41 forward passes of the language model per im-
+age on average instead of 169 to 885, but 1.6 to 3.7 times
+the FLOPs and up to 1.8 GiB more peak memory, since ev-
+ery anchor of a round is computed, including the many that
+answer None. On RefCOCOg it needs 2.7 to 4.8 times the
+FLOPs and 0.7 to 2.0 times the passes. Each anchor attends
+only to the shared prefix and its own few tokens, so the at-
+tention span of an answer stays fixed, whereas the k-th box
+of a list attends to all boxes before it. PinGround thus trades
+extra computation for fewer sequential steps. The trade pays
+off at batch size one, where a sequential decoder reads all
+weights to produce a single token and is bound by mem-
+ory bandwidth [20], whereas each pass of PinGround reads
+them once and advances the boxes of all instances together,
+so the speedup grows with the number of instances.
+4.4. Ablations
+Coarse-to-fine decoding.
+Table 4 decodes LocateAny-
+thing with the coarse grid only, with the fine grid every-
+where, and with the coarse-to-fine schedule. The coarse
+grid alone is fastest but misses instances, with 9.0 points
+lower recall, because neighboring instances fall into one
+coarse cell and its anchor reports only one of them. The
+fine grid everywhere, a single fixed grid like those of GiT
+and UFO, decodes four times as many anchors as the coarse
+grid and takes 1.14 instead of 0.71 seconds per image, yet
+its recall and F1 stay below those of coarse to fine. Refin-
+ing only the occupied cells recovers the instances of dense
+regions and adds 0.16 seconds per image to the coarse grid.
+Post-training.
+RL raises F1 by 1.8, 4.2 and 3.3 points on
+LocateAnything, Qwen3-VL and GroundAnything (Tab. 5).
+The gain comes from precision, which rises by 2.0, 7.3 and
+6.3 points, while recall changes by less than two points. As
+designed, RL mainly removes false boxes, the errors that
+the per-anchor supervised loss cannot see because it judges
+each answer alone (Sec. 3.4).
+5. Conclusion
+We have shown that a VLM need not generate the boxes
+of a query one after another. A single point is enough to
+tell each parallel stream which instance to report, so the an-
+chored queries are independent given the image. PinGround
+decodes them as leaves of one prefix tree, in two rounds
+for any number of instances. Only anchors that find an in-
+stance are refined. SFT on the same prefix tree and set-level
+RL suffice to teach existing VLMs to answer such queries.
+Without architectural changes, PinGround is at most 5.5 F1
+below sequential decoding trained on the same data on three
+VLMs and up to 21.9 times faster on Dense200. Its speedup
+grows with instance density, while queries with one or two
+8
+
+
+targets gain little or even slow down, and its first-level an-
+chors form a fixed grid that also spends computation on
+empty regions. Adapting these anchors to each image and
+extending the protocol beyond the boxes studied here are
+left for future work.
+References
+[1] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, Zesen Cheng, Lianghao Deng, Wei Ding, Chang Gao,
+Chunjiang Ge, et al.
+Qwen3-VL technical report.
+arXiv
+preprint arXiv:2511.21631, 2025. 1, 2, 5
+[2] Shuai Bai, Keqin Chen, Xuejing Liu, Jialin Wang, Wenbin
+Ge, Sibo Song, et al. Qwen2.5-VL technical report. arXiv
+preprint arXiv:2502.13923, 2025. 2
+[3] Tianle Cai, Yuhong Li, Zhengyang Geng, Hongwu Peng, Ja-
+son D. Lee, Deming Chen, and Tri Dao. Medusa: Simple
+LLM inference acceleration framework with multiple decod-
+ing heads. In International Conference on Machine Learn-
+ing, pages 5209–5235, 2024. 2
+[4] Nicolas Carion, Francisco Massa, Gabriel Synnaeve, Nicolas
+Usunier, Alexander Kirillov, and Sergey Zagoruyko. End-to-
+end object detection with transformers. In European Confer-
+ence on Computer Vision, pages 213–229. Springer, 2020.
+2
+[5] Keqin Chen, Zhao Zhang, Weili Zeng, Richong Zhang,
+Feng Zhu, and Rui Zhao.
+Shikra:
+Unleashing multi-
+modal LLM’s referential dialogue magic.
+arXiv preprint
+arXiv:2306.15195, 2023. 1, 2
+[6] Ting Chen, Saurabh Saxena, Lala Li, David J. Fleet, and Ge-
+offrey Hinton. Pix2seq: A language modeling framework
+for object detection. In International Conference on Learn-
+ing Representations, 2022. 1, 2
+[7] Ting Chen, Saurabh Saxena, Lala Li, Tsung-Yi Lin, David J.
+Fleet, and Geoffrey E. Hinton. A unified sequence interface
+for vision tasks. Advances in Neural Information Processing
+Systems, 35:31333–31346, 2022. 1
+[8] Zhe Chen, Weiyun Wang, Yue Cao, Yangzhou Liu, Zhang-
+wei Gao, Erfei Cui, Jinguo Zhu, Shenglong Ye, Hao Tian,
+Zhaoyang Liu, et al. Expanding performance boundaries of
+open-source multimodal models with model, data, and test-
+time scaling. arXiv preprint arXiv:2412.05271, 2024. 6
+[9] Hiuyi Cheng, Peirong Zhang, Sihang Wu, Jiaxin Zhang,
+Qiyuan Zhu, Zecheng Xie, Jing Li, Kai Ding, and Lianwen
+Jin. M6Doc: A large-scale multi-format, multi-type, multi-
+layout, multi-language, multi-annotation category dataset
+for modern document layout analysis. In 2023 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 15138–15147. IEEE, 2023. 5, 6, 12
+[10] Chee Kheng Ch’ng and Chee Seng Chan. Total-Text: A com-
+prehensive dataset for scene text detection and recognition.
+In 2017 14th IAPR International Conference on Document
+Analysis and Recognition (ICDAR), pages 935–942. IEEE,
+2017. 6
+[11] Jacob Devlin, Ming-Wei Chang, Kenton Lee, and Kristina
+Toutanova. BERT: Pre-training of deep bidirectional trans-
+formers for language understanding. In Proceedings of the
+2019 Conference of the North American Chapter of the As-
+sociation for Computational Linguistics: Human Language
+Technologies, Volume 1 (Long and Short Papers), pages
+4171–4186, 2019. 1
+[12] Fabian Gloeckle, Badr Youbi Idrissi, Baptiste Rozi`ere, David
+Lopez-Paz, and Gabriel Synnaeve.
+Better & faster large
+language models via multi-token prediction.
+In Interna-
+tional Conference on Machine Learning, pages 15706–
+15734, 2024. 2
+[13] Agrim Gupta, Piotr Doll´ar, and Ross Girshick.
+LVIS:
+A dataset for large vocabulary instance segmentation.
+In
+2019 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 5351–5359. IEEE, 2019. 5,
+6, 12
+[14] Xinheng Han, Jianfei Wang, Yu Chen, Xiang Wang, Shuai
+Li, Weixing Li, and Feng Pan. Credit the right box: Marginal
+contribution assignment for structured visual perception.
+arXiv preprint arXiv:2608.01055, 2026. 5
+[15] Zheng Huang, Kai Chen, Jianhua He, Xiang Bai, Dimosthe-
+nis Karatzas, Shijian Lu, and C. V. Jawahar. ICDAR2019
+competition on scanned receipt OCR and information ex-
+traction.
+In 2019 International Conference on Document
+Analysis and Recognition (ICDAR), pages 1516–1520. IEEE,
+2019. 5, 6, 12
+[16] Qing Jiang, Lin Wu, Zhaoyang Zeng, Tianhe Ren, Yuda
+Xiong, Yihao Chen, Liu Qin, and Lei Zhang. Referring to
+any person. In 2025 IEEE/CVF International Conference on
+Computer Vision (ICCV), pages 21667–21678. IEEE, 2025.
+1, 5, 6, 12, 14
+[17] Qing Jiang,
+Junan Huo,
+Xingyu Chen,
+Yuda Xiong,
+Zhaoyang Zeng, Yihao Chen, Tianhe Ren, Junzhi Yu, and
+Lei Zhang. Detect anything via next point prediction. In
+Proceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition, pages 25472–25483, 2026. 1,
+2, 6, 13
+[18] Dimosthenis Karatzas,
+Faisal Shafait,
+Seiichi Uchida,
+Masakazu Iwamura, Lluis Gomez i Bigorda, Sergi Robles
+Mestre, Joan Mas, David Fernandez Mota, Jon Almazan Al-
+mazan, and Lluis Pere De Las Heras. ICDAR 2013 robust
+reading competition. In 2013 12th International Conference
+on Document Analysis and Recognition, pages 1484–1493.
+IEEE, 2013. 5, 12
+[19] Dimosthenis Karatzas, Lluis Gomez-Bigorda, Anguelos
+Nicolaou, Suman Ghosh, Andrew Bagdanov, Masakazu Iwa-
+mura, Jiri Matas, Lukas Neumann, Vijay Ramaseshan Chan-
+drasekhar, Shijian Lu, et al. ICDAR 2015 competition on
+robust reading. In 2015 13th International Conference on
+Document Analysis and Recognition (ICDAR), pages 1156–
+1160. IEEE, 2015. 5, 6, 12
+[20] Yaniv Leviathan, Matan Kalman, and Yossi Matias. Fast in-
+ference from transformers via speculative decoding. In In-
+ternational Conference on Machine Learning, pages 19274–
+19286, 2023. 2, 8
+[21] Liunian Harold Li, Pengchuan Zhang, Haotian Zhang, Jian-
+wei Yang, Chunyuan Li, Yiwu Zhong, Lijuan Wang, Lu
+Yuan, Lei Zhang, Jenq-Neng Hwang, et al.
+Grounded
+language-image pre-training. In 2022 IEEE/CVF Conference
+9
+
+
+on Computer Vision and Pattern Recognition (CVPR), pages
+10955–10965. IEEE, 2022. 3
+[22] Tsung-Yi Lin, Michael Maire, Serge Belongie, James Hays,
+Pietro Perona, Deva Ramanan, Piotr Doll´ar, and C. Lawrence
+Zitnick. Microsoft COCO: Common objects in context. In
+European Conference on Computer Vision, pages 740–755.
+Springer, 2014. 5, 6, 12, 14
+[23] Chengxin Liu, Hao Lu, Zhiguo Cao, and Tongliang Liu.
+Point-query quadtree for crowd counting, localization, and
+more. In 2023 IEEE/CVF International Conference on Com-
+puter Vision (ICCV), pages 1676–1685. IEEE, 2023. 3
+[24] Shilong Liu, Zhaoyang Zeng, Tianhe Ren, Feng Li, Hao
+Zhang, Jie Yang, Qing Jiang, Chunyuan Li, Jianwei Yang,
+Hang Su, et al.
+Grounding DINO: Marrying DINO with
+grounded pre-training for open-set object detection.
+In
+European Conference on Computer Vision, pages 38–55.
+Springer, 2024. 1, 3
+[25] Shangbang Long, Siyang Qin, Dmitry Panteleev, Alessandro
+Bissacco, Yasuhisa Fujii, and Michalis Raptis. Towards end-
+to-end unified scene text detection and layout analysis. In
+2022 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 1039–1049. IEEE, 2022. 5,
+6, 12
+[26] Jiasen Lu, Christopher Clark, Rowan Zellers, Roozbeh Mot-
+taghi, and Aniruddha Kembhavi.
+Unified-IO: A unified
+model for vision, language, and multi-modal tasks. In In-
+ternational Conference on Learning Representations, 2023.
+1
+[27] Junhua Mao, Jonathan Huang, Alexander Toshev, Oana
+Camburu, Alan L. Yuille, and Kevin Murphy. Generation and
+comprehension of unambiguous object descriptions. In Pro-
+ceedings of the IEEE Conference on Computer Vision and
+Pattern Recognition, pages 11–20, 2016. 5, 6, 12, 14
+[28] Matthias Minderer, Alexey Gritsenko, Austin Stone, Maxim
+Neumann, Dirk Weissenborn, Alexey Dosovitskiy, Aravindh
+Mahendran, Anurag Arnab, Mostafa Dehghani, Zhuoran
+Shen, et al. Simple open-vocabulary object detection. In
+European Conference on Computer Vision, pages 728–755.
+Springer, 2022. 3
+[29] Zhiliang Peng, Wenhui Wang, Li Dong, Yaru Hao, Shaohan
+Huang, Shuming Ma, and Furu Wei. Kosmos-2: Ground-
+ing multimodal large language models to the world. arXiv
+preprint arXiv:2306.14824, 2023. 1, 2
+[30] Birgit Pfitzmann, Christoph Auer, Michele Dolfi, Ahmed S.
+Nassar, and Peter Staar.
+DocLayNet:
+A large human-
+annotated dataset for document-layout segmentation. In Pro-
+ceedings of the 28th ACM SIGKDD Conference on Knowl-
+edge Discovery and Data Mining, pages 3743–3751, 2022.
+5, 6, 12
+[31] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao
+Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, Y. K. Li,
+Y. Wu, and Daya Guo. DeepSeekMath: Pushing the limits
+of mathematical reasoning in open language models. arXiv
+preprint arXiv:2402.03300, 2024. 5
+[32] Mitchell Stern, Noam Shazeer, and Jakob Uszkoreit. Block-
+wise parallel decoding for deep autoregressive models. Ad-
+vances in Neural Information Processing Systems, 31, 2018.
+2
+[33] Hao Tang, Chen-Wei Xie, Haiyang Wang, Xiaoyi Bao,
+Tingyu Weng, Pandeng Li, Yun Zheng, and Liwei Wang.
+UFO: A unified approach to fine-grained visual perception
+via open-ended language interface. Advances in Neural In-
+formation Processing Systems, 38:83761–83791, 2026. 3, 6,
+15, 16
+[34] Haiyang Wang, Hao Tang, Li Jiang, Shaoshuai Shi, Muham-
+mad Ferjad Naeem, Hongsheng Li, Bernt Schiele, and Liwei
+Wang. GiT: Towards generalist vision transformer through
+universal language interface.
+In European Conference on
+Computer Vision, pages 55–73. Springer, 2024. 3
+[35] Peng Wang, An Yang, Rui Men, Junyang Lin, Shuai Bai,
+Zhikang Li, Jianxin Ma, Chang Zhou, Jingren Zhou, and
+Hongxia Yang.
+OFA: Unifying architectures, tasks, and
+modalities through a simple sequence-to-sequence learning
+framework. In International Conference on Machine Learn-
+ing, pages 23318–23340, 2022. 1
+[36] Peng Wang, Shuai Bai, Sinan Tan, Shijie Wang, Zhihao Fan,
+Jinze Bai, Keqin Chen, Xuejing Liu, Jialin Wang, Wenbin
+Ge, et al. Qwen2-VL: Enhancing vision-language model’s
+perception of the world at any resolution.
+arXiv preprint
+arXiv:2409.12191, 2024. 1, 2
+[37] Shihao Wang, Shilong Liu, Yuanguo Kuang, Xinyu Wei,
+Yangzhou Liu, Zhiqi Li, Yunze Man, Guo Chen, Andrew
+Tao, Guilin Liu, et al. LocateAnything: Fast and high-quality
+vision-language grounding with parallel box decoding. In
+European Conference on Computer Vision, pages 336–357.
+Springer, 2026. 2, 5, 12, 13, 14, 15
+[38] Wenhai Wang, Zhe Chen, Xiaokang Chen, Jiannan Wu,
+Xizhou Zhu, Gang Zeng, Ping Luo, Tong Lu, Jie Zhou,
+Yu Qiao, and Jifeng Dai.
+VisionLLM: Large language
+model is also an open-ended decoder for vision-centric tasks.
+Advances in Neural Information Processing Systems, 36:
+61501–61513, 2023. 1, 2
+[39] Yingming Wang, Xiangyu Zhang, Tong Yang, and Jian Sun.
+Anchor DETR: Query design for transformer-based object
+detection.
+In AAAI Conference on Artificial Intelligence,
+2022. 2
+[40] David H. Wolpert and Kagan Tumer. Optimal payoff func-
+tions for members of collectives. Advances in Complex Sys-
+tems, 4(2–3):265–279, 2001. 5
+[41] Jiannan Wu, Muyan Zhong, Sen Xing, Zeqiang Lai,
+Zhaoyang Liu, Zhe Chen, Wenhai Wang, Xizhou Zhu, Lewei
+Lu, Tong Lu, Ping Luo, Yu Qiao, and Jifeng Dai. VisionLLM
+v2: An end-to-end generalist multimodal large language
+model for hundreds of vision-language tasks. Advances in
+Neural Information Processing Systems, 37:69925–69975,
+2024. 2
+[42] Bin Xiao, Haiping Wu, Weijian Xu, Xiyang Dai, Houdong
+Hu, Yumao Lu, Michael Zeng, Ce Liu, and Lu Yuan.
+Florence-2: Advancing a unified representation for a variety
+of vision tasks. In 2024 IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pages 4818–4829.
+IEEE, 2024. 1
+[43] Haoxuan You, Haotian Zhang, Zhe Gan, Xianzhi Du, Bowen
+Zhang, Zirui Wang, Liangliang Cao, Shih-Fu Chang, and
+Yinfei Yang. Ferret: Refer and ground anything anywhere
+10
+
+
+at any granularity. In International Conference on Learning
+Representations, pages 57153–57180, 2024. 2
+[44] Qize Yu, Lianrui Fan, Bowen Ping, Xini Ding, Zetian
+Song, Junbo Niu, Kaixuan Wang, Tianxing Chen, Yue Chen,
+Minghua He, et al. GroundAnything: Reconciling parallel
+decoding with precise visual grounding at flash speed. arXiv
+preprint arXiv:2609.39600, 2026. 2, 5
+[45] Pengfei Zhu, Longyin Wen, Dawei Du, Xiao Bian, Heng
+Fan, Qinghua Hu, and Haibin Ling. Detection and tracking
+meet drones challenge. IEEE Transactions on Pattern Anal-
+ysis and Machine Intelligence, 44(11):7380–7399, 2021. 6,
+14
+11
+
+
+PinGround: Pinning Queries to Points
+for Parallel Grounding in Vision-Language Models
+Supplementary Material
+Table A.1. Anchor and answer formats of PinGround on the three
+bases. Each anchor is a point (x, y) and each answer is one box
+(x1, y1, x2, y2) or None, written in the native coordinate format
+of the base. On LA the anchor follows <ref>c</ref>, which
+opens the response to the query c.
+LA: coordinate tokens <0> to <1000>
+Anchor <x><y>
+Answer <box><x1><y1><x2><y2></box>, <box>None</box>
+Qwen3-VL: plain-text integers from 0 to 1000
+Anchor Point:
+(x, y).
+Answer [x1, y1, x2, y2], None
+GA-VLM: coordinate tokens <0> to <999>
+Anchor Point:
+<|box_start|><x><y><|box_end|>.
+Answer <|box_start|><x1><y1><x2><y2><|box_end|>,
+None
+A. Implementation Details
+Training data.
+Of the 47,170 pairs, 12,000 are object
+queries on COCO images with COCO and LVIS cate-
+gories [13, 22], 10,162 are text detection pairs from Hi-
+erText, ICDAR 2013, ICDAR 2015 and SROIE [15, 18,
+19, 25], 13,000 are layout queries from DocLayNet and
+M6Doc [9, 30], and 12,008 are referring expressions from
+RefCOCOg and HumanRef [16, 27]. The text detection,
+layout and HumanRef pairs are taken from the released
+training data of LA [37], and the object and RefCOCOg
+pairs are built from the original annotations.
+Formats.
+Table A.1 lists the anchor and answer formats
+on the three bases. LA and GA-VLM have a native None
+answer, whereas on Qwen3-VL None is introduced by
+post-training.
+Supervised stage.
+On Qwen3-VL and GA-VLM each
+pair is trained as one sequence that holds the prefix tree of
+its anchors and one sequence of its native-format replay. On
+these two bases the loss of the first answer token, which de-
+cides between a box and None, is weighted by 3. A weight
+of 1 gives a similar F1, and Eq. (2) omits this weight for
+brevity. On LA each pair likewise forms one prefix tree,
+with its anchors as leaves under the branch of its query, and
+these trees are packed together with the native replay se-
+quences into sequences of up to 8,192 tokens. LA predicts
+a box either token by token or with its multi-token block,
+which appends mask tokens to the input and predicts the
+whole answer at these positions in one forward pass. Each
+anchor is supervised on both paths, with the loss of Eq. (2)
+and the block loss of LA on the same answer. The super-
+vised stage of PinGround uses a cosine schedule after 50
+warmup steps on all three bases. The -SFT baselines are
+trained for two epochs at learning rate 2 × 10−6 on all three
+bases, and on LA they also include the text pairs in its OCR-
+spotting format, as the replay of PinGround does.
+RL stage.
+The rollouts are generated once from the super-
+vised model with the coarse-to-fine decoder, including the
+suppression of duplicates within the query. Qwen3-VL and
+GA-VLM sample each answer token at temperature 0.7, and
+LA samples its block and the token-by-token re-decoding
+of every box at temperature 0.7 with nucleus sampling at
+threshold 0.9. Credits smaller than 0.01 in magnitude are
+discarded before the normalization. Of the positively cred-
+ited None answers of a pair, at most the 16 least confident
+are kept. Each credit weights the log-probability of its an-
+swer in Eq. (3), which covers every token of the answer
+on Qwen3-VL and GA-VLM and the block prediction on
+LA, that is, the coordinates, None and the closing box to-
+ken. The learning rate follows a cosine schedule without
+warmup.
+Decoding modes on LA.
+In the hybrid mode, PinGround
+re-decodes token by token the boxes flagged by the rule
+of the released LocateAnything code, that is, boxes whose
+block output is malformed or has a coordinate whose top-1
+probability is below 0.9 while the coordinate tokens among
+its four most probable ones spread over more than 60 bins.
+The LA paper states 0.7 and the five most probable tokens
+with a spread of 80 [37], and we keep the released rule,
+which the official decoder also uses for the released LA and
+LA-SFT. The slow mode re-decodes every box answer, and
+None answers keep the prediction of the block in all modes.
+The official decoder samples at temperature 0.7 with nu-
+cleus sampling at threshold 0.9 and a repetition penalty of
+1.1, so the official and LA-SFT rows vary between runs, and
+three runs of LA-SFT in the hybrid mode reach 84.2, 82.6
+and 81.5 F1 on Dense200, the first of which is reported in
+Tab. 2. PinGround, the sequential Qwen3-VL and Groun-
+dAnything decoders and GA-DLM decode greedily.
+Decoding
+limits
+and
+engines.
+The
+sequential
+Lo-
+cateAnything decoders generate at most 8192 new tokens
+per output, and the sequential Qwen3-VL and GroundAny-
+thing decoders and GA-DLM at most 4096 on Dense200,
+12
+
+
+VisDrone, HierText and SROIE, 2048 on the other object,
+text and layout sets and 1024 on the referring sets. GA-
+DLM runs on its released SGLang-based engine, whose
+scheduler, attention kernels and KV cache are adapted to its
+decoder, in BF16 without CUDA graphs or overlap schedul-
+ing as released, and is timed per request. With the same set-
+tings, this engine runs the autoregressive GA-VLM at 32.0
+to 32.6 ms per generated token on 1,103 samples from five
+benchmarks, against 36.7 to 37.5 ms in our setup, both mea-
+sured as the slope of the request time over the number of
+generated tokens.
+Evaluation details.
+The evaluation code released with
+Rex-Omni and LocateAnything has two evaluators for box
+benchmarks [17, 37].
+A COCO-style evaluator scores
+COCO and LVIS, matching boxes within each category and
+averaging precision and recall over categories. A general
+grounding evaluator scores the other benchmarks and aver-
+ages precision and recall over samples. It pools the boxes
+of all queried categories of a sample before matching, so a
+box can also match ground truth of another category. Ta-
+ble 2 scores all 12 benchmarks with the general evaluator
+(Sec. 4.1), so that they share one protocol.
+Table A.2 also scores the answers of Tab. 2 with a
+category-aware protocol, which keeps the per-sample av-
+erage but, on the object and layout benchmarks, matches a
+box only to ground truth of its own category. PinGround
+queries each anchor with a single category and writes no
+names, and both Qwen3-VL baselines are queried once per
+category, so for these models the category of a box is that of
+its query. The other models are queried with all categories
+together, so the category of a box is the name written with
+it. A box whose name is not a queried category, including
+a truncated or misspelled name, counts as a false box, as
+in Tab. 2. COCO crowd regions are not counted as targets
+and boxes inside them are ignored, as are unmatched LVIS
+boxes of categories that are not exhaustively annotated or
+not verified in the image and boxes lying mostly in illegible
+ICDAR2015 regions. Every box is first read as the rectangle
+spanned by its two corners, whatever their order, then zero-
+area boxes are dropped and a box repeated with the same
+coordinates and category counts once.
+The means change by −0.5 to +1.1 F1 on the three
+bases, and the gaps between PinGround and the -SFT base-
+lines by at most 0.7 F1.
+Individual benchmarks change
+more and in both directions, VisDrone and ICDAR2015 the
+most. Category matching lowers the VisDrone F1, since
+boxes of close classes such as car and van or pedestrian and
+people no longer match each other, and ignoring illegible
+regions raises the ICDAR2015 F1 of all models. The Vis-
+Drone F1 of PinGround drops more than that of the -SFT
+baselines. The LocateAnything and GroundAnything mod-
+els write the boxes of all queried categories in one sequence,
+so they choose the category of each box among all queried
+categories and see the boxes already written. Each query
+of PinGround asks for a single category and is decoded in
+parallel with the others without seeing their answers, so
+the queries of close classes often return the same object,
+and NMS keeps only the box of the more confident query
+(Sec. 3.2), whose class is not always the annotated one. The
+Qwen3-VL baselines also answer each category in a sepa-
+rate query, but they apply no NMS, so when the queries of
+two classes return the same object, both boxes are kept and
+the one of the annotated class still matches.
+Cost.
+The TFLOPs of Tab. 3 count the products with the
+weights of the language model and the vision encoder for
+every processed token and image patch, and the attention
+products of the language model for every computed query-
+key pair, including the pairs hidden by the mask of the pre-
+fix tree. The output layer, the attention inside the vision
+encoder and the normalization and activation functions are
+not counted. With these included and the output layer com-
+puted for the predicted tokens, PinGround needs 1.4 to 3.6
+times the FLOPs of the sequential decoders on Dense200
+and 2.7 to 4.8 times on RefCOCOg. Mem is the peak GPU
+memory allocated while processing a sample, including the
+weights.
+B. Benchmarks
+The referring sets and the 1610 VisDrone test images are
+used in full, COCO, DocLayNet and M6Doc are repre-
+sented by 1000 images drawn at random, LVIS by the first
+1000 validation images that come from COCO val2017 and
+are not in our training data, and the other sets are used as
+released (Tab. B.1). Each image is queried only with the
+categories it contains, so that every query has at least one
+instance. Boxes are parsed from the answer and any other
+text is ignored, so a reply without boxes counts as no pre-
+diction.
+Each text image is queried once with the class text line
+on HierText and SROIE or word on TotalText and IC-
+DAR2015, and its answer is scored as text detection. The
+released evaluation matches a text box only to ground truth
+with the same transcription, so we merge all text boxes of
+an image into this class and match them by IoU alone. We
+leave out transcription because the anchored answers of a
+round are decoded together, so a round lasts as long as its
+longest answer. A box is a short answer of nearly fixed
+length on every base, whereas the transcriptions of words
+and text lines differ widely in length. Reading each detected
+box with a separate recognizer would suit PinGround bet-
+ter, but it adds a specialist model, whereas VLM grounding
+aims to solve these tasks with one model.
+13
+
+
+Table A.2. F1@0.5 of the answers of Tab. 2 under the category-aware protocol, with the mean F1@0.5 of Tab. 2 in the last column. The
+means of UFO cover its six sets as in Tab. 2.
+Object
+Text
+Layout
+Referring
+Mean
+Decoding
+Dense
+COCO
+VisD.
+LVIS
+HierT.
+TotalT.
+SROIE
+IC15
+DocL.
+M6Doc
+HRef
+RefG
+F1
+Tab. 2
+UFO (InternVL2.5-8B)
+Official
+7.7
+81.4
+42.3
+31.7
+–
+–
+–
+–
+–
+–
+59.0
+88.7
+51.8∗
+53.1∗
+LocateAnything-3B
+Official, hybrid
+75.8
+79.6
+53.2
+69.5
+72.6
+76.1
+81.7
+60.6
+88.4
+89.5
+83.2
+88.6
+76.6
+77.1
+LA-SFT, fast
+64.3
+77.9
+46.8
+70.6
+70.7
+70.6
+62.5
+48.8
+87.0
+77.5
+81.9
+87.7
+70.5
+70.2
+LA-SFT, hybrid
+84.3
+80.3
+53.5
+73.2
+81.6
+73.5
+88.0
+60.5
+88.9
+87.7
+83.9
+88.2
+78.6
+78.4
+LA-SFT, slow
+85.6
+79.9
+54.5
+73.9
+83.4
+74.1
+93.1
+62.8
+91.0
+89.0
+83.4
+87.8
+79.9
+79.7
+PinGround, fast
+70.4
+72.5
+39.9
+65.6
+66.0
+67.4
+72.9
+55.9
+84.5
+81.1
+82.0
+86.4
+70.4
+69.9
+PinGround, hybrid
+74.1
+73.3
+42.7
+66.5
+71.4
+69.6
+79.4
+60.5
+88.1
+84.3
+82.6
+86.7
+73.3
+72.9
+PinGround, slow
+81.1
+75.1
+50.6
+68.6
+78.8
+71.3
+89.6
+65.2
+89.9
+87.3
+82.7
+86.7
+77.2
+77.1
+Qwen3-VL-4B-Instruct
+Official
+19.5
+78.9
+41.0
+72.9
+41.8
+64.6
+71.2
+71.5
+47.4
+29.1
+74.1
+88.2
+58.4
+57.3
+Qwen3-VL-SFT
+44.0
+77.5
+39.6
+71.7
+67.5
+74.1
+90.0
+68.8
+82.1
+75.1
+84.1
+88.4
+71.9
+71.1
+PinGround
+63.7
+74.6
+46.0
+70.0
+73.0
+74.0
+90.3
+68.3
+88.5
+83.7
+84.7
+89.5
+75.5
+75.4
+GroundAnything-4B
+GA-VLM, official
+92.6
+82.3
+63.1
+80.1
+77.3
+74.1
+96.1
+66.9
+95.9
+92.7
+92.8
+94.3
+84.0
+84.3
+GA-DLM, official
+91.6
+83.2
+56.9
+83.0
+76.2
+85.0
+96.6
+90.3
+96.6
+93.0
+93.3
+99.6
+87.1
+86.7
+GA-VLM-SFT
+87.4
+81.6
+56.2
+79.6
+78.2
+74.0
+93.5
+64.2
+95.5
+91.5
+90.4
+93.9
+82.2
+81.7
+PinGround
+83.7
+78.5
+53.3
+75.9
+77.5
+77.9
+90.6
+70.0
+92.4
+89.3
+87.9
+91.4
+80.7
+80.7
+Table B.1. Test samples of the 12 benchmarks: images for the first
+three groups and expressions for referring.
+Task
+Benchmark
+Samples
+Selection
+Object
+Dense200
+200
+as released
+COCO
+1000
+random from 4952
+VisDrone
+1610
+full test set
+LVIS
+1000
+COCO val2017, not in training
+Text
+HierText
+1723
+as released
+TotalText
+300
+as released
+SROIE
+360
+as released
+ICDAR2015
+496
+as released
+Layout
+DocLayNet
+1000
+random from 6480
+M6Doc
+1000
+random from 2724
+Referring
+HumanRef
+4991
+full, without duplicates
+RefCOCOg
+4889
+full validation split
+C. Pointing Benchmarks
+Following LocateAnything [37], we also evaluate point-
+ing on Dense200, VisDrone [45], COCO [22], Human-
+Ref [16] and RefCOCOg [27]. This section gives the pro-
+tocol and the results and explains why PinGround answers
+with boxes.
+Setup.
+We use all 200 images of Dense200 and all 4,988
+distinct expressions of HumanRef. On VisDrone, COCO
+and RefCOCOg we take the first 500 images, 1000 images
+and 1000 expressions of the released files, which have about
+as many instances per sample as the full sets. The official
+and -SFT models of LocateAnything and GroundAnything
+and the official Qwen3-VL answer with points. Qwen3-VL-
+SFT answers with boxes even when asked for points, so its
+boxes and those of PinGround are each read as their center.
+The time per image in Tab. C.1 is measured as in Tab. 2.
+We score the points with the pointing evaluator released
+with LocateAnything [37], which matches a point only to
+instances of its own category. PinGround and both Qwen3-
+VL baselines are queried with one category at a time, and
+so are the LocateAnything models in their released pointing
+evaluation, so the category of a point is that of its query.
+The GroundAnything models are queried with all categories
+together and write a name with each point, which gives its
+category. A point matches an instance if it lies inside the
+mask of the instance, or inside its box in the few samples
+without masks. Each instance is matched by at most one
+point, and points left unmatched count as false positives.
+As for boxes, precision and recall are averaged over samples
+and F1 is computed from the averages. On COCO, crowd
+regions are not counted as instances, and points inside them
+that match no instance are ignored, as in the category-aware
+protocol of Sec. A.
+Results.
+Averaged over the three bases,
+PinGround
+reaches 68.5 F1 with its box centers, against 70.9 for the
+-SFT baselines (Tab. C.1). On LocateAnything and Groun-
+dAnything, where the -SFT baselines answer with points,
+PinGround trails LA-SFT by 3.5 F1 and GA-VLM-SFT
+by 7.9 F1. The gap comes mainly from COCO and Ref-
+COCOg, where PinGround trails LA-SFT by 8.7 and 7.4
+14
+
+
+Table C.1. F1 on the pointing benchmarks and the mean time per
+image over the five sets. The official and -SFT rows of LocateAny-
+thing and GroundAnything and the official row of Qwen3-VL an-
+swer with points, and the other rows answer with boxes read as
+their centers.
+Decoding
+Dense
+VisD.
+COCO
+HRef
+RefG
+Mean
+s/img
+LocateAnything-3B
+Official, hybrid
+83.8
+58.0
+72.8
+71.6
+76.3
+72.5
+1.66
+LA-SFT, hybrid
+84.1
+55.1
+74.0
+72.1
+74.0
+71.9
+1.74
+PinGround, slow
+81.6
+57.0
+65.3
+71.3
+66.6
+68.4
+0.62
+Qwen3-VL-4B-Instruct
+Official
+36.9
+37.1
+74.0
+57.0
+77.4
+56.5
+53.82
+Qwen3-VL-SFT
+51.9
+44.9
+68.1
+73.0
+68.7
+61.3
+32.80
+PinGround
+66.4
+53.0
+65.7
+73.3
+69.4
+65.6
+2.01
+GroundAnything-4B
+GA-VLM, official
+89.9
+69.1
+84.7
+91.3
+88.7
+84.7
+3.97
+GA-DLM, official
+88.1
+61.2
+84.5
+91.0
+74.2
+79.8
+1.89
+GA-VLM-SFT
+75.9
+61.1
+83.8
+88.7
+87.6
+79.4
+7.29
+PinGround
+82.4
+59.3
+68.8
+75.8
+71.2
+71.5
+0.78
+F1 and GA-VLM-SFT by 15.0 and 16.4 F1, and on Hu-
+manRef it trails them by 0.8 and 12.9 F1. On Dense200,
+PinGround trails LA-SFT by 2.5 F1 and leads GA-VLM-
+SFT by 6.5 F1, and on VisDrone it leads LA-SFT by 1.9 F1
+and trails GA-VLM-SFT by 1.8 F1. On Qwen3-VL, where
+PinGround and Qwen3-VL-SFT both answer with box cen-
+ters, PinGround leads Qwen3-VL-SFT by 4.3 F1, with the
+largest leads of 14.5 F1 on Dense200 and 8.1 F1 on Vis-
+Drone. These are also the two sets on which it leads Qwen3-
+VL-SFT most on boxes (Tab. 2). The official Qwen3-VL,
+which answers with points, leads Qwen3-VL-SFT and Pin-
+Ground on COCO and RefCOCOg, where a box center of-
+ten misses its instance, as counted below. PinGround keeps
+its speed, at 0.62, 2.01 and 0.78 seconds per image against
+1.74, 32.80 and 7.29 for the -SFT baselines. GA-VLM-SFT
+takes much longer than GA-VLM because it often repeats
+earlier points, writing 143 points per image on VisDrone for
+44 instances, against 39 for GA-VLM.
+Box centers as points.
+The center of a box can miss its in-
+stance even when the box is correct. We count such misses
+on the 1000 COCO images of the box benchmark (Tab. B.1)
+and on the 1000 RefCOCOg expressions of Tab. C.1. Of
+the boxes of PinGround on LocateAnything that match a
+ground-truth box of their query at IoU 0.5, 14.1% on COCO
+and 24.4% on RefCOCOg have their center outside the in-
+stance mask, and the boxes of Qwen3-VL-SFT give similar
+shares of 15.0% and 23.1%. Most of these centers belong
+to instances that fill little of their box. For PinGround, in-
+stances whose mask fills less than 40% of their box make up
+18% of the matched instances on COCO and 31% on Ref-
+COCOg, but 58% and 72% of the centers outside the mask.
+By category, the centers of PinGround on COCO miss 56%
+of the matched dining tables, 29% of the chairs and 12%
+of the persons, the most frequent category. A box center is
+thus a reliable point for compact instances, but for instances
+whose shape or occlusion leaves much of their box uncov-
+ered, such as chairs and dining tables, it often falls on the
+background or on another object.
+Points as answers.
+Training each anchor to answer with
+a point inside its instance would avoid these misses, but
+it makes duplicates hard to remove. Neighboring anchors
+overlap and are decoded without seeing each other’s an-
+swers, so one instance can be reported by several anchors,
+and PinGround relies on NMS to keep only the most con-
+fident of their overlapping boxes (Sec. 3.2).
+Points can
+only be compared by distance, and the points given for one
+large instance can lie farther apart than two neighboring
+small instances, so any fixed distance either leaves several
+points on one large instance or merges neighboring small
+instances, and both lower F1. We test this on LocateAny-
+thing with a variant of PinGround whose anchors answer
+pointing queries with points, trained by SFT on its pairs to-
+gether with 4,000 pointing pairs from the training data of
+LocateAnything [37]. As in NMS, a point is dropped if it
+lies within a fixed distance of a more confident point already
+kept for the same query. On the COCO and Dense200 im-
+ages of Tab. C.1, a distance of 10 in normalized coordinates
+leaves the duplicates on large instances, and the precision
+on COCO is 8.8%. A distance of 150 merges neighbor-
+ing instances on Dense200, where the recall falls to 23.4%,
+while the precision on COCO is still 49.2%. None of the
+distances we tested from 10 to 150 suits both sets. Dupli-
+cates are the main difficulty of parallel decoding. A point
+is a single coordinate without area, so the IoU-based sup-
+pression used for boxes cannot be applied to it, and parallel
+pointing needs a new strategy to remove duplicates, which
+is beyond the scope of this work and left for future work.
+D. Comparison with UFO
+UFO [33] also decodes many point queries of an image in
+parallel on a VLM (Sec. 2). Section D.1 details our evalu-
+ation of UFO, Sec. D.2 states where the two designs differ
+and Sec. D.3 tests within PinGround the local image fea-
+tures that UFO gives its points.
+D.1. Evaluation of UFO
+We run the released UFO-InternVL2.5-8B models with
+their official code on the same samples as Tab. 2. The multi-
+task model, trained for COCO detection and segmentation
+at a resolution of 1344, resizes each image to 1344 × 1344,
+splits it into nine 448×448 tiles with 8×8 grid points each,
+keeps the three most probable categories of each of the 576
+points, decodes the 300 most probable of these candidates
+15
+
+
+Table D.1. F1 at IoU 0.5 of the released UFO models, as in Tab. 2,
+when only the boxes scored at least the score threshold of each
+column are kept. In grid mode all grid points are decoded in paral-
+lel over a category list in the prompt, which holds on COCO either
+the queried categories of the image or all 80 categories and on the
+referring sets the expression as its only category. The grounding
+head decodes one box per expression in sequence without a score,
+so its F1 does not depend on the threshold.
+Score threshold
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+Objects, multi-task model in grid mode
+Dense200
+9.0
+8.9
+8.6
+8.3
+7.7
+7.0
+6.1
+COCO, queried categories 51.8 62.2 67.9 70.7 72.4 73.3 73.7
+COCO, all 80 categories
+70.5 76.1 78.4 79.8 80.5 80.6 80.8
+VisDrone
+41.1 46.8 49.5 50.7 51.1 50.5 49.0
+LVIS
+27.0 29.8 30.8 31.3 31.5 31.2 30.8
+Referring, referring model in grid mode
+HumanRef
+17.1 16.9 14.6 11.4
+7.8
+5.1
+3.3
+RefCOCOg
+16.3 16.9 15.7 13.8 11.4
+8.9
+6.5
+Referring, referring model with its grounding head
+HumanRef
+59.0
+RefCOCOg
+88.7
+in parallel for up to 30 tokens and applies soft-NMS within
+each category at IoU 0.5. The score of a box is the proba-
+bility of its first token, which names its category. On COCO
+its category list holds all 80 categories, as in its own eval-
+uation, and we keep the boxes of the categories queried for
+the image. On the other sets the list holds the queried cat-
+egories. On VisDrone, listing all ten VisDrone categories
+instead gives 50.6 F1, against 51.1 with the queried cate-
+gories. Its released configuration keeps up to 300 boxes per
+image without a score threshold, since the AP of its own
+evaluation ranks the boxes by score. F1 counts a fixed set
+of boxes and needs a score threshold, so Tab. 2 keeps the
+boxes scored at least 0.5, a threshold fixed before evalua-
+tion, and Tab. D.1 reports F1 at score thresholds from 0.1
+to 0.7. On the text and layout sets it predicts none of the
+queried categories at any score threshold.
+The referring
+model, fine-tuned at a resolution of 896 on referring and
+VQA data, decodes one box per expression with its official
+grounding head, which gives no score and needs no thresh-
+old. Its grid mode with the expression as the only category
+finds few targets, even when any answer of a point other
+than background is taken as the expression. Each sample
+is timed alone on one H100 GPU, including image loading,
+the pipeline and post-processing.
+D.2. Differences from PinGround
+Both decode the point queries of an image in parallel under
+an attention mask that keeps them apart, and in both a point
+can answer that it holds no object. How a point enters the
+model is not a difference either, since PinGround also works
+when its anchors are given as image features, as in UFO
+(Sec. D.3). They differ in what they start from, in which
+queries they decode in parallel and in how a point is tied to
+an instance.
+A new model or a general strategy. UFO adds grid
+tokens whose local image feature is added again at every
+layer, makes attention among image tokens bidirectional,
+defines its own output of a category name and a box rela-
+tive to the point, and trains the changed model on its own
+multi-task data.
+PinGround is a strategy for VLMs that
+ground through their text output, such as the three bases
+of Tab. 2, which write coordinates in different formats. It
+changes only the prompt and the attention mask, keeps the
+native output format of the base and needs a post-training
+on 47,170 pairs, and each base is compared with its own
+sequential decoding trained on the same pairs.
+Which queries are decoded in parallel. The parallel
+path of UFO serves detection and segmentation over a cat-
+egory list given in the prompt, and a referring expression
+goes to a separate model that decodes one box in sequence
+(Tab. D.1). In PinGround the anchor follows the query in
+an ordinary prompt, so the queries of the base, here objects,
+text lines, layout regions and referring expressions, are all
+decoded in parallel with any number of targets (Tab. 2).
+Which instance a point reports. UFO assigns objects
+to grid points by Hungarian matching during training and
+decodes one fixed grid of 576 points for all categories. Pin-
+Ground states the assignment as a rule in the query, the
+matching instance whose center is nearest to the anchor
+within a radius, or None. With this rule the answer of a
+coarse anchor decides whether its cell is refined, so each
+query decodes 100 coarse anchors and 4 fine anchors in
+each occupied cell, and the anchors follow the density of
+the image. Within PinGround, a single fine grid over the
+whole image takes 1.14 instead of 0.71 seconds per image,
+with lower recall and F1 (Tab. 4). The rule also gives every
+anchor its own target, which lets the set-level RL credit each
+anchor with its part of the set F1.
+D.3. Local Image Features as Anchors
+Parallel streams of one query need an anchor that sets them
+apart, and PinGround sets them apart by position, writing a
+point into each query (Sec. 3.1). Such an anchor can also be
+given by the local image feature at its point, as in UFO [33],
+whose other differences from PinGround are described in
+Sec. D.2. We test this on LA by replacing the two coor-
+dinate tokens of every anchor with one placeholder token
+whose input embedding is this feature, interpolated bilin-
+early from the visual tokens that enter the language model.
+Unlike UFO, we add the feature only at the input and not
+again at every layer, keep the causal attention of LA among
+image tokens, and keep the label of each anchor under the
+nearest-center rule and its answer in absolute coordinates.
+Only the form of the anchor changes, and the pairs, the pre-
+16
+
+
+Table D.2. F1@0.5 of PinGround on LA in the slow mode with coordinate anchors and with image-feature anchors, after SFT and after
+RL, the means of F1@0.5, precision, recall and F1@mIoU over the 12 box benchmarks, and the mean time per image.
+Anchor
+Dense
+COCO
+VisD.
+LVIS
+HierT.
+TotalT.
+SROIE
+IC15
+DocL.
+M6Doc
+HRef
+RefG
+F1
+P
+R
+mIoU
+s/img
+SFT
+Coordinates
+80.7
+73.4
+60.1
+66.0
+78.0
+68.6
+87.0
+47.2
+90.6
+87.1
+79.8
+85.4
+75.3
+70.6
+84.2
+59.9
+0.72
+Image feature
+71.6
+74.5
+58.7
+67.2
+76.2
+70.4
+81.6
+50.2
+90.2
+88.5
+81.2
+85.9
+74.7
+73.4
+79.6
+59.6
+0.70
+SFT + RL
+Coordinates
+81.0
+74.7
+62.5
+66.7
+78.8
+71.3
+89.6
+50.3
+91.5
+89.0
+82.7
+86.7
+77.1
+72.6
+84.9
+61.4
+0.71
+Image feature
+78.4
+75.6
+61.6
+67.8
+79.3
+71.5
+88.1
+50.9
+89.3
+89.6
+81.2
+86.6
+76.7
+75.2
+80.9
+61.0
+0.68
+fix tree, the grids, the training recipe, the decoding and the
+evaluation are those of PinGround.
+The two kinds of anchors perform almost the same
+(Tab. D.2). After SFT and after RL, the feature anchors
+reach 74.7 and 76.7 F1 against 75.3 and 77.1 for coordinate
+anchors, with higher precision and lower recall. Dense200,
+where many instances lie close together, shows the largest
+gap for the feature anchors, −9.1 F1 after SFT and −2.6 F1
+after RL. Timed as in Tab. 2, the feature anchors take 0.70
+and 0.68 seconds per image after SFT and after RL, against
+0.72 and 0.71 for coordinate anchors.
+E. Qualitative Examples
+Figure E.1 shows the boxes of PinGround on LA in the slow
+mode on images of five box benchmarks, after SFT and after
+RL. PinGround finds all 74 cherries on Dense200, most of
+the small vehicles in the streets around two tall buildings
+on VisDrone and the doughnuts and their plate on LVIS.
+On HumanRef it boxes only the four people sitting at the
+table, and on TotalText it finds every word of a painted sign,
+including the curved ones. After SFT, more boxes fall on
+the background or on instances that the query does not ask
+for, such as the windows of a tall building on VisDrone and
+the people standing behind the table on HumanRef, and RL
+removes most of them.
+SFT
+SFT + RL
+Dense200: “cherry”
+VisDrone: “car, pedestrian, bus, van”
+LVIS: “paper plate, doughnut”
+HumanRef: “the people sitting around the table”
+TotalText: “word”
+Figure E.1. Boxes of PinGround on LA after SFT (left) and after
+RL (right). Dashed white boxes are the ground truth, and green
+and red boxes are correct and false predictions at IoU 0.5.
+17
