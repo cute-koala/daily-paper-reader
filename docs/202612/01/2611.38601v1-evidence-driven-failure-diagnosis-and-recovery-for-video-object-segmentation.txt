@@ -1,0 +1,3856 @@
+Evidence-Driven Failure Diagnosis and Recovery for Video Object Segmentation
+Valay Bundele
+Susmit Agrawal
+Mehran Hosseinzadeh
+Hendrik P. A. Lensch
+University of T¨ubingen, Germany
+{valay.bundele,susmit.agrawal,mehran.hosseinzadeh,hendrik.lensch}@uni-tuebingen.de
+tracking
+target leaves
+look-alike in view
+target still away
+target returns
+later
+SAM 3
+Ours
+Figure 1. When the target leaves, SAM 3 switches to a look-alike and fails to recover. Ours detects the error, erases the incorrect mask
+(orange), and re-identifies the returning target. Masks are green for IoU > 0.5 with ground truth, red otherwise.
+Abstract
+Despite advances in visual object tracking, occlusions, ap-
+pearance changes, and distractors continue to cause per-
+sistent failures. Existing methods improve propagation ro-
+bustness, while recent VLM-based approaches enable ex-
+plicit verification and correction. However, reliable self-
+correction requires more than detecting errors and pre-
+dicting corrections: it demands principled decisions about
+when to intervene, whether a correction is reliable, and
+when additional evidence is necessary. We address these
+challenges with an evidence-driven self-correcting frame-
+work comprising three components: (i) a training-free se-
+quential failure detector that accumulates evidence from
+temporal dynamics, (ii) a unified VLM that jointly assesses
+tracking correctness and localization, trained with identity-
+conditioned contrasts for recovery and restraint, and (iii)
+active zooming with confidence-aware commitment to re-
+solve identity ambiguity and prevent unreliable memory up-
+dates. Our framework improves SAM 3 on all four VOS
+benchmarks while running 3.3× faster than Dual-Agent,
+detects 86% of failures on SA-V with nearly half of Dual-
+Agent’s inspections, and transfers to SAM 2.1 and SeC with-
+out adaptation, gaining up to 15.4 J&F. Project page:
+valaybundele.github.io/VIGIL.
+1. Introduction
+Video object segmentation (VOS) is fundamental to video
+understanding, enabling applications from video editing
+and interactive segmentation to robotics and autonomous
+systems. Recent advances in memory-based tracking, from
+XMem [5] and Cutie [6] to foundation models such as
+SAM 2 [15] and SAM 3 [4], have substantially improved
+object propagation across videos. Nevertheless, occlusions,
+appearance changes, and visually similar distractors con-
+tinue to cause target loss and identity switches. In memory-
+based trackers, such errors can contaminate memory and
+reinforce subsequent failures. Reliable tracking therefore
+requires not only accurate propagation, but also the ability
+to recognize and recover from its own failures.
+Recent efforts to improve tracking robustness include al-
+ternative memory hypotheses, motion-aware memory selec-
+tion, and distractor-aware representations [7, 20, 23]. How-
+ever, these methods strengthen propagation rather than ex-
+plicitly assessing its correctness. A complementary direc-
+tion uses vision-language models (VLMs) for visual rea-
+soning [2, 3, 21]. In particular, Dual-Agent [2] showed that
+VLM-based verification and correction can recover from
+failures that conventional propagation struggles to resolve.
+Yet, reliable self-correction requires more than detecting
+errors and predicting corrections. Recovery operates in a
+closed loop, where missed failures allow erroneous propa-
+gation to persist, while unnecessary interventions can cor-
+rupt tracker memory and compromise future predictions.
+Moreover, tracking confidence may not reflect correctness,
+and recovery can remain ambiguous for small targets or vi-
+sually similar distractors. Dual-Agent relies on heuristic
+verification schedules and predefined visual observations,
+limiting its ability to exploit evolving tracking evidence and
+1
+arXiv:2611.38601v1  [cs.CV]  28 Nov 2026
+
+
+resolve ambiguity before intervention. This raises a cen-
+tral question: how can a tracker recognize failures, acquire
+sufficient evidence for recovery, and determine whether a
+correction is trustworthy?
+To this end, we introduce VIGIL, an evidence-driven
+self-correcting framework that enables a tracker to recog-
+nize and reliably recover from its failures. Our key observa-
+tion is that, although individual tracking signals may not re-
+liably reflect correctness, they provide complementary evi-
+dence of failures. We exploit this through a training-free se-
+quential failure detector that integrates evidence from prop-
+agation dynamics and memory consistency over time, dis-
+tinguishing persistent failures from transient uncertainty.
+Given a suspected failure, we introduce a unified VLM
+corrector that jointly reasons about tracking correctness,
+target visibility, and localization, actively acquires addi-
+tional visual evidence, and selectively commits corrections
+to tracker memory. This formulation shifts recovery from
+predicting a plausible correction to establishing whether a
+correction is warranted and sufficiently reliable.
+We develop two complementary training strategies to
+support these decisions. First, to ensure that recovery is
+guided by the intended target rather than visual shortcuts,
+we introduce identity-conditioned contrasts: identical query
+frames and tracker predictions receive different supervision
+depending solely on the target exemplar. Second, recog-
+nizing that the initial observations may lack sufficient de-
+tail to resolve identity ambiguity, we formulate recovery as
+a multi-turn reasoning process. Through supervised dia-
+logues and reward-based refinement, the corrector learns to
+selectively acquire high-resolution crops to resolve ambigu-
+ity before committing to a recovery decision.
+Crucially, improving the ability to recover does not nec-
+essarily improve the ability to make a reliable correction.
+We therefore decouple these learning objectives: reinforce-
+ment learning refines evidence acquisition and localization,
+while correctness judgments remain directly supervised to
+preserve the reliability of verdict confidence.
+This en-
+ables confidence-aware commitment, where the corrector’s
+own verdict confidence governs memory updates. Together,
+these design choices enable recovery that is explicitly con-
+ditioned on target identity, actively seeks evidence, and se-
+lectively intervenes to avoid new failures.
+Experiments across four VOS benchmarks show im-
+provements in both failure detection and closed-loop recov-
+ery. On SA-V, our detector identifies 86% of persistent fail-
+ures with nearly half the inspections of Dual-Agent, trans-
+fers across trackers without retuning, and remains effec-
+tive after corrective interventions. VIGIL consistently out-
+performs SAM 3 and Dual-Agent, with particularly strong
+gains following scene changes, while running 3.3× faster
+than Dual-Agent. Recovery transfers without adaptation to
+SeC and SAM 2.1, improving J&F by up to 15.4 points.
+2. Related Work
+Memory-based Video Object Segmentation.
+Memory-
+based trackers such as XMem [5] and Cutie [6], and foun-
+dation models such as SAM 2 [15] and SAM 3 [4], prop-
+agate object identities using temporal memory.
+Recent
+methods improve robustness through motion-guided mem-
+ory selection [23], distractor-aware memory [20], alterna-
+tive memory hypotheses [7], and semantic target representa-
+tions [25]. However, these approaches primarily strengthen
+propagation rather than explicitly diagnosing and correcting
+failures. Our framework complements them by combining
+tracker-internal failure detection with VLM-based reason-
+ing for selective recovery.
+VLMs in the tracking loop
+VLMs have been used for
+target identification in reasoning VOS [1, 22] and agen-
+tic referring-VOS [10, 11], while leaving propagation to
+conventional trackers. Recently, VOS-Agent [21] and AC-
+Track [3] re-prompt SAM 3 when its prediction conflicts
+with a second tracker, with a VLM deciding which to trust.
+Dual-Agent [2] introduced VLM-based recovery through
+heuristic triggers and separate verification and correction
+models, where errors can compound and recovery is con-
+strained by fixed evidence. We instead formulate recov-
+ery as evidence-driven, selective self-correction, where a
+sequential detector accumulates tracker-internal evidence,
+while a unified VLM actively acquires visual evidence and
+jointly reasons about tracking correctness and localization.
+Active perception and zoom for VLMs.
+VLMs process
+images at a fixed, often reduced resolution, which can re-
+move fine details. Training-free zooming [18] and crop-
+and-answer models trained with SFT and RL [12, 16, 19,
+24, 26] let VLMs request magnified regions to answer
+questions about image content. In object tracking, VOS-
+Agent [21] uses a 397B-parameter VLM only as an arbiter:
+when SAM 3 disagrees with an auxiliary tracker, the VLM
+picks one of the two boxes from system-built crops and
+never decides where to look. We bring active perception
+into the tracking loop. A single 4B VLM judges the track
+itself, zooms where it needs detail and localizes the target
+from what it sees. It needs no auxiliary tracker, and it cor-
+rects only when the evidence is clear.
+3. Methodology
+Problem formulation.
+Given a video I1:T and target
+mask M ⋆
+t0, our objective is to segment the same target in
+subsequent frames. At each frame t, a tracker with fixed
+parameters ϕ predicts a mask and produces a provisional
+state, (c
+Mt, eSt) = Tϕ(It, St−1). Here, St−1 is the tracking
+state from the preceding frame, while eSt is the state result-
+ing from ordinary propagation, before any intervention.
+2
+
+
+on target
+wrong object
+conditioning memory
+non-conditioning memory
+SAM 3
+frozen
+tracker
+Memory
+t₀ · reference mask 0
+Reference
+tracking 21
+out of view 24
+look-alike · call 27
+frame t · fixed 27
+Corrected
+tracking continues 31
+tracking continues 40
+When to inspect?
+Tracker-Internal Failure Diagnosis
+s₁ · propagation state
+objectness · presence check
+on wrong object
+empty mask
+call
+τcall
+τabs
+call
+call
+Aₜ ≥ H
+Mask area jumped
+s₁ ≥ τcall
+area jump
+0
+9
+17
+23
+27
+40
+51
+Re-prompt SAM 3
+What is wrong, and where?
+Unified Assessment and Selective Correction
+target exemplar
++ close-up
+uniform + recent
+t − Δ
+query frame (t = 27)
+t + Δ
+Corrector: Qwen3.5-4B
+Active zooming
+query
+close-up
+{"verdict": "wrong", "visible": true, "box_2d": [169, 400, 273, 600],
+"ctx": [1, 0, 1, 0, 1, 1, 1]}
+Whether to commit?
+Self-gated Commitment
+verdict confidence
+τ
+correct
+KEEP
+wrong · visible
+RESEED
+wrong · absent
+ERASE
+Figure 2. Overview of our evidence-driven self-correcting tracking framework. SAM 3 loses the target and switches to a look-alike.
+Tracker-internal failure diagnosis accumulates temporal evidence to trigger inspection. A unified VLM assesses tracking correctness,
+visibility, and localization, using active zooming to resolve identity ambiguity. Confidence-aware commitment accepts the proposed
+correction and re-prompts the frozen tracker, restoring the target identity for subsequent propagation.
+Our framework determines when to inspect this predic-
+tion and whether to modify tracking state. Let qt ∈{0, 1}
+denote an inspection request.
+Upon inspection, the cor-
+rector proposes an action at: KEEP retains the prediction,
+RESEED(bt) supplies a corrected target box, and ERASE
+supplies an empty-mask prompt. A commitment gate gt ∈
+{0, 1} accepts corrective actions only when there is suffi-
+cient confidence, and is zero for KEEP or rejected proposals.
+The final prediction and state are
+(M t, St) =
+(
+Uϕ,t(eSt, at),
+qtgt = 1,
+(c
+Mt, eSt),
+otherwise.
+(1)
+Operator Uϕ,t re-runs the tracker on frame t with the cor-
+rective prompt while retaining earlier memory.
+Preliminaries:
+SAM 3 [4] combines an image-level de-
+tector with a memory-based video tracker, which propa-
+gates object masks using stored representations of the tar-
+get. These comprise conditioning memory Ct, derived from
+explicitly prompted frames, and non-conditioning memory
+Bt, accumulated from previous predictions. At each frame,
+the image encoder extracts spatial features, which are con-
+ditioned on these memory representations through memory
+attention. The resulting features are processed by a mask
+decoder that predicts three candidate masks {c
+M (a)
+t
+}3
+a=1,
+associated mask-quality estimates, and an object-presence
+logit ot. The selected prediction c
+Mt has effective confi-
+dence ueff
+t , with presence probability pobj
+t
+= σ(ot). The
+memory encoder then combines the predicted mask with
+image features to produce a memory representation µt for
+subsequent propagation. We use these internal signals and
+memory representations for failure detection.
+3.1. VIGIL
+Our framework enables a frozen tracker to detect and re-
+cover from propagation failures by separating when the
+tracking state warrants inspection from whether a proposed
+correction should modify it (Fig. 2). We address these de-
+cisions through three components. First, a training-free se-
+quential failure detector, accumulates temporal evidence to
+identify potential failures. Second, a unified VLM corrector
+jointly assesses tracking correctness, target visibility, and
+localization to determine the appropriate recovery action.
+Third, active visual zooming enables the corrector to ac-
+quire high-resolution evidence and confidence-aware com-
+mitment selectively applies reliable corrections, preventing
+erroneous updates from compromising propagation.
+3.1.1. Tracker-Internal Failure Diagnosis
+Memory-based trackers propagate object identities through
+an evolving memory, where erroneous predictions can rein-
+force identity switches over later frames. Such failures are
+difficult to detect from confidence alone: incorrect tracks
+may remain confident, while correct tracks may become un-
+certain. The challenge is therefore to recognize when prop-
+agation has lost correspondence with the initial target.
+We address this through a training-free sequential diag-
+nosis mechanism that examines two complementary aspects
+of propagation: how the tracking state evolves and whether
+that state remains consistent with target specification. The
+3
+
+
+resulting measurements are accumulated within candidate
+failure episodes, allowing inspection to be triggered by sus-
+tained evidence of unreliable propagation.
+Propagation-State Evidence.
+We begin by characteriz-
+ing the state maintained during propagation. The tracker’s
+effective confidence ueff
+t
+and object-presence probability
+pobj
+t
+provide estimates of prediction quality and target pres-
+ence. However, these quantities can remain high after an
+identity switch. We therefore also monitor changes in rep-
+resentation of the tracked object relative to a fixed reference.
+Let ft denote spatial memory features pooled over the
+current predicted mask c
+Mt.
+Using the exemplar pooled
+representation as a fixed reference fref, we compute ct =
+cos(ft, fref). This provides a stable reference for detecting
+representation drift that may not be reflected in confidence.
+However, appearance changes can also reduce similarity, so
+ct is treated as diagnostic evidence rather than a direct mea-
+sure of identity correctness.
+Since propagation also depends on memory accumulated
+from earlier predictions, we use mean confidence of the
+non-conditioning entries: mt =
+1
+|Bt|
+P
+j∈Bt ueff
+j , where
+ueff
+j
+is the confidence recorded when entry j was generated.
+Together, V1,t = {ueff
+t , pobj
+t
+, ct, mt} characterizes predic-
+tion reliability, representation change, and memory quality.
+Target-consistency
+evidence.
+The
+second
+evidence
+group, V2,t = {rcond
+t
+, rback
+t
+, rhyp
+t
+}, assesses whether the
+current prediction is consistent with target identity and
+whether its localization is ambiguous.
+Let Dϕ(I; M)
+denote mask prediction on image I using memory entries
+M.
+We evaluate consistency in two complementary
+directions:
+first, comparing current prediction c
+Mt with
+one obtained using only conditioning memory Ct, and
+second, by measuring how well a prediction on the initial
+frame using the current memory feature µt matches the
+ground-truth mask M ⋆
+t0:
+rcond
+t
+= IoU
+
+Dϕ(It; Ct), c
+Mt
+
+,
+rback
+t
+= IoU
+ Dϕ(It0; {µt}), M ⋆
+t0
+
+.
+(2)
+Low rcond
+t
+indicates disagreement with the conditioning
+memory, whereas low rback
+t
+suggests that the current rep-
+resentation is inconsistent with the original target.
+Memory consistency alone may not reveal ambigu-
+ous localization. We therefore measure agreement among
+SAM 3’s three candidate masks {c
+M (a)
+t
+}3
+a=1:
+rhyp
+t
+= 1
+3
+X
+1≤a<b≤3
+IoU
+
+c
+M (a)
+t
+, c
+M (b)
+t
+
+.
+(3)
+Low agreement indicates competing localization hypothe-
+ses. Together, these signals expose target inconsistency and
+ambiguity that may not be reflected in SAM 3’s confidence.
+Sequential Accumulation and Inspection.
+We now use
+these observations to identify the temporal development
+of potential failures.
+A single discrepancy does not es-
+tablish that propagation has lost the target:
+representa-
+tion changes, uncertain masks, and disagreement between
+memory-conditioned predictions can also occur during suc-
+cessful tracking. We therefore follow their evolution, sum-
+marizing each group as a discrepancy score:
+sk,t =
+1
+|Vk,t|
+X
+v∈Vk,t
+(1 −v), k ∈{1, 2}.
+(4)
+Larger scores indicate stronger deviations, rather than cali-
+brated failure probabilities. When s1,t ≥θopen, we initiate
+a candidate failure episode and accumulate evidence:
+At = At−+ δt [max(s1,t, s2,t) −κ]+ ,
+(5)
+where [x]+ = max(x, 0), t−denotes preceding non-empty
+observation, and δt = max(1, t −t−) accounts for gaps be-
+tween processed frames. At starts from current contribution
+at episode onset. The offset κ suppresses weak deviations.
+As evidence accumulates, we also monitor changes in
+the predicted segmentation. A substantial change in seg-
+mentation mask area in an episode can indicate target loss,
+incorrect localization, or a switch to a distractor:
+Jt = Jt−∨1
+hlog |c
+Mt| −log |c
+Mt−|
+ ≥η
+i
+,
+(6)
+where Jt = 0 at onset and η controls the minimum rela-
+tive area change. An inspection is requested when the accu-
+mulated evidence reaches H, an area change has occurred,
+and the current propagation-state discrepancy remains ele-
+vated:
+qmask
+t
+= 1[At ≥H] 1[Jt = 1] 1[s1,t ≥τcall].
+(7)
+Presence Monitoring.
+Empty predictions require sepa-
+rate handling because mask-dependent diagnostic measure-
+ments are unavailable. Moreover, an empty mask may indi-
+cate either genuine target absence or a failure to localize a
+visible target. A periodic presence check uses the tracker’s
+objectness estimate to identify potential missed detections.
+Let nt count consecutive empty predictions, resetting on a
+non-empty output. Every P empty frames, we request in-
+spection when the objectness logit exceeds τabs:
+qabs
+t
+= 1[nt > 0] 1[nt mod P = 0] 1[ot ≥τabs].
+(8)
+The final inspection request is qt = qmask
+t
+∨qabs
+t
+. Both chan-
+nels reset after an applied correction, ensuring that subse-
+quent evidence is accumulated relative to the revised state.
+4
+
+
+3.1.2. Unified Assessment and Selective Correction
+The detector identifies potentially unreliable propagation
+but cannot establish whether a prediction is incorrect or
+how to recover the target. We address this with a unified
+VLM corrector that jointly assesses tracking correctness,
+visibility, and localization, acquires high-resolution crops
+when needed, and commits only confident corrections.
+Target-conditioned temporal assessment.
+Reliable re-
+covery requires establishing the intended target identity and
+assessing how tracking has evolved over time. We construct
+an evidence set E(0)
+t
+containing a target exemplar and close-
+up, the query frame, and temporal context at three scales:
+(i) U uniformly sampled historical frames for long-term
+identity, (ii) R recent frames sampled at fixed intervals for
+tracking evolution, and (iii) densely sampled frames within
+[t −∆, t + ∆] for local propagation dynamics. All frames
+are overlaid with predicted contours. Future frames are ob-
+tained by propagating a separate copy of the tracker state.
+Conditioned on E(0)
+t
+, the corrector jointly predicts yt =
+(dt, vt, bt, ht), where dt ∈{CORRECT, WRONG} assesses
+whether the current prediction identifies the intended target,
+vt ∈{0, 1} indicates target visibility, and bt specifies its
+bounding box in normalized coordinates. Auxiliary judg-
+ments ht assess correctness across context frames, super-
+vising temporal error reasoning. The resulting predictions
+define three recovery actions:
+at =
+
+
+
+
+
+KEEP,
+dt = CORRECT,
+RESEED(bt),
+dt = WRONG, vt = 1,
+ERASE,
+dt = WRONG, vt = 0.
+(9)
+Thus, the corrector jointly determines whether intervention
+is necessary and how to recover the target.
+Active zooming.
+Fixed-resolution observations may be
+insufficient to distinguish small targets or visually similar
+distractors. We therefore use a bounded multi-turn zoom
+dialogue: the corrector selects a query-frame crop, exam-
+ines the returned detail, and either produces its assessment
+or requests one further crop. The target reference and tem-
+poral context remain available to establish identity.
+The
+close-up C(k)
+t
+extracts a rectangle r(k)
+t
+∈[0, 1000]4 from
+the source image and resizes it keeping the aspect ratio. We
+append the view and its full-frame coordinates to the dia-
+logue: E(k)
+t
+= E(k−1)
+t
+⊕(r(k)
+t
+, C(k)
+t
+). Here ⊕denotes di-
+alogue concatenation. Magnification is capped at 6×. Ex-
+plicit crop coordinates keep the correspondence needed to
+predict the bounding box bt in the full query frame.
+Self-gated commitment.
+As incorrect interventions can
+corrupt tracker memory and compromise subsequent prop-
+agation, self-gated commitment accepts corrections only
+Identity-conditioned contrast
+exemplar + context
+target A
+target B
+same query in both
+correct
+KEEP
+wrong RESEED
+Target absent
+exemplar + context
+target
+mask on a look-alike
+wrong ERASE
+Figure 3. Top: an identity-conditioned contrast. The same query
+and prediction are correct for target A (KEEP) but wrong for tar-
+get B (RESEED). Bottom: the target is absent and the tracker’s
+mask lies on a look-alike, so the correct action is ERASE.
+when sufficiently confident. We estimate confidence in the
+WRONG verdict using the mean conditional log-probability
+of its generated tokens at positions Kt:
+ℓt =
+1
+|Kt|
+X
+j∈Kt
+log pθ
+ yt,j | Efinal
+t
+, yt,<j
+
+.
+(10)
+A correction is eligible for commitment only if ℓt ≥log τ.
+Accepted corrections re-run the frozen tracker on the cur-
+rent frame with the corrective prompt, otherwise, the origi-
+nal prediction and state are preserved.
+Inference.
+During propagation, the failure detector accu-
+mulates temporal evidence and triggers inspection when
+a potential failure is identified.
+The unified correc-
+tor assesses the tracking state, selectively acquires high-
+resolution crops, and proposes a recovery action, which is
+committed only when sufficiently confident.
+3.1.3. Training the Unified Corrector
+We fine-tune Qwen3.5-4B [14] to jointly assess tracking
+correctness, target visibility, and localization, while actively
+acquiring additional visual evidence when needed. Training
+proceeds in three stages: identity-aware supervision, multi-
+turn zoom cold-start, and reward-based refinement.
+Identity-aware recovery and restraint.
+We construct a
+challenging dataset of 90,379 examples from SAM 3 tra-
+jectories, providing structured supervision for correctness
+verdict dt, target visibility vt, bounding box bt, and histori-
+cal correctness judgments ht. The dataset covers five track-
+ing states of SAM3: correct visible tracks, incorrect masks,
+5
+
+
+missed visible targets, spurious predictions during target ab-
+sence, and correct absence. This trains the corrector to re-
+cover from failures while preserving valid predictions.
+To strengthen identity discrimination, around 10% of
+the examples contain identity-conditioned contrasts built
+from look-alike object pairs (T, L) with JEV similarity
+above 0.5. Each pair yields examples with identical query
+images and tracker predictions but different target refer-
+ences (Fig. 3, top):
+a prediction covering L is correct
+when tracking L but incorrect when tracking T. We con-
+struct these contrasts bidirectionally using tracker predic-
+tions. Complementary empty-mask contrasts require local-
+izing the reference-specified target, while absent-target con-
+trols require preserving an empty prediction despite visible
+distractors (Fig. 3, bottom). Together, these examples su-
+pervise target-conditioned correctness verdicts, and local-
+ization rather than decisions based on the query alone.
+We optimize a masked autoregressive next-token objec-
+tive over structured responses, training language and vision
+LoRA adapters together with the visual merger.
+Active zoom training.
+We next train the corrector to
+request crops through supervised learning followed by
+reward-based refinement. The supervised cold start uses
+7,582 dialogues, each with one or two crop requests, the
+returned crops, and a final assessment. To improve robust-
+ness, we include perturbed crops and visually similar dis-
+tractors. Uninformative crop requests stay in the context
+but receive zero loss weight, so the model learns to answer
+after a poor crop without learning to request one. We use
+the same masked next-token objective and trainable com-
+ponents as in the first stage.
+Since supervised demonstrations cannot cover the range
+of zooming choices encountered at inference, we refine the
+zoom policy using GRPO [17] on 2,375 queries spanning
+the five tracking states. For each query, we sample eight
+dialogues and reward target visibility vt and bounding box
+bt against annotations v⋆
+t and b⋆
+t . Valid responses receive:
+Rt =
+
+
+
+
+
+IoU(bt, b⋆
+t ),
+vt = v⋆
+t = 1,
+1,
+vt = v⋆
+t = 0,
+0,
+otherwise.
+(11)
+Invalid dialogues receive zero reward.
+We use group-
+centered advantages Ai = Ri −1
+8
+P8
+j=1 Rj without vari-
+ance normalization [13], avoiding amplification of small re-
+ward differences in low-variance groups.
+Keeping the verdict out of RL.
+The commitment gate re-
+lies on the verdict confidence, so refinement must keep this
+confidence calibrated. The GRPO reward, however, scores
+only visibility and the box (Eq. (11)). If the verdict tokens
+were trained by the policy gradient, their probability would
+follow the reward of the box rather than the correctness of
+the verdict, and the confidence would no longer indicate
+whether the tracker is wrong. We therefore keep the ver-
+dict out of the policy gradient and supervise it directly:
+Lrefine = L¬d
+PG + βL¬d
+KL + λvLCE(d⋆
+t ),
+λv = 0.02.
+(12)
+Here, ¬d denotes exclusion of verdict tokens from policy-
+gradient and KL losses, while β controls regularization
+against frozen model. The verdict tokens instead receive
+cross-entropy supervision toward the annotated verdict d⋆
+t .
+Because this loss is computed inside each sampled dialogue,
+the verdict is learned conditioned on the crops the corrector
+itself chose, as at test time. During refinement, we freeze
+vision encoder and update only language LoRA (App. A).
+4. Experiments
+Datasets.
+We evaluate recovery on four video object seg-
+mentation benchmarks: SA-V test (150 sequences, 278 ob-
+jects), LVOS v2 validation [8] (140 sequences, 239 ob-
+jects), SeCVOS [25] (160 sequences, 182 objects), and Cut-
+VOS [9] (100 sequences, 173 objects), using their official
+metrics.
+SeCVOS and Cut-VOS contain scene changes,
+which interrupt temporal continuity. Failure-detection anal-
+yses use SA-V test, LVOS, and SeCVOS datasets.
+Implementation details.
+We use the proposed failure de-
+tector and the LoRA-adapted Qwen3.5-4B corrector. Un-
+less evaluating transfer, we use frozen SAM 3 initialized
+with a ground-truth mask at each target’s first appearance.
+The corrector uses greedy decoding, a commitment thresh-
+old of ℓt ≥log 0.9, and temporal context with U = 4,
+R = 12 (1 s intervals), and ∆= 0.5 s. Detector thresholds
+are tuned once on SA-V validation (App. B).
+Evaluation metrics.
+We report tracking accuracy using
+mask IoU (J ), boundary F-score (F), and their mean
+(J &F). Failure detection is measured by episode recall
+and inspection precision. A failure occurs when a visible
+target has IoU below 0.5, or a mask is predicted for an ab-
+sent target. Consecutive failing annotated frames form an
+episode, and each inspection is assigned to the next anno-
+tated frame. Precision is the fraction assigned to failures,
+while recall is the fraction of episodes lasting at least one
+second (persistent) covered by an inspection. As a baseline,
+we place the same number of inspections per object at uni-
+formly random frames, repeat this 1,000 times, and report
+the mean and the 2.5–97.5th percentile range.
+4.1. Trigger Analysis
+The trigger decides when the corrector inspects a frame. A
+good trigger inspects failing frames rather than correct ones,
+because an inspection of a correct frame can only keep the
+6
+
+
+track or damage it. It inspects soon after a failure begins,
+and it works for other trackers without redesign. We evalu-
+ate our detector, C1A2, against these requirements.
+Selective failure localization.
+C1A2 consistently local-
+izes tracking failures more effectively than count-matched
+random inspection, detecting more failure episodes while
+achieving 1.4–2.0× higher inspection precision across all
+three benchmarks (App. C). Compared to Dual-Agent,
+C1A2 achieves higher inspection precision while substan-
+tially reducing unnecessary inspections. On SA-V, for in-
+stance, C1A2 detects 86% of persistent failure episodes
+compared to 78% for Dual-Agent, despite making nearly
+half as many requests. Consequently, 44% of its requests
+coincide with tracking failures, compared to 25% for ran-
+dom inspection and 16% for Dual-Agent.
+To understand this improved selectivity, we additionally
+compare against periodic inspection and confidence thresh-
+olding (App. C.3). The former disregards tracking reliabil-
+ity, while the latter misses confident identity errors and re-
+acts to transient uncertainty, requiring 1.7–2.7× as many re-
+quests to match the failure coverage of C1A2’s mask-based
+trigger. These results highlight the benefit of accumulating
+complementary tracker-internal evidence over time to selec-
+tively localize persistent failures.
+Generalization to other trackers.
+We assess the general-
+ity of C1A2 by transferring it to SAM 2.1 and SeC without
+refitting. Across both trackers and all three benchmarks,
+C1A2 achieves inspection precision 13–29% above count-
+matched random inspection, exceeding the 97.5th percentile
+of 1,000 random runs (Fig. 5, App. C). This generalization
+is particularly notable given that the reliability of individual
+diagnostic signals varies across trackers. On SA-V, native-
+confidence AUROC drops from 0.83 for SAM 3 to 0.75 for
+SeC, whereas conditioning-memory consistency remains
+strongly discriminative (0.82 and 0.84, respectively). These
+results highlight how complementary diagnostic signals en-
+able reliable failure detection across trackers despite differ-
+ences in the reliability of their native confidence estimates.
+Detection near failure onset.
+Episode recall alone does
+not distinguish a prompt inspection from one made near the
+end of a failure. We therefore measure the fraction of persis-
+tent episodes detected within a given time of their annotated
+onset (Fig. 4). Within 1 s, C1A2 detects 84%, 68%, and
+65% of episodes on SA-V, LVOS, and SeCVOS, exceed-
+ing count-matched random inspection at the same horizon
+by 21–34%. With the same number of requests per object,
+C1A2 detects more episodes within 1 s than random inspec-
+tion detects over their full duration: 84% versus 72% on
+SA-V, and 68% versus 57% on LVOS. These results show
+that C1A2 mostly inspects near failure onsets.
+0
+1
+2
+3
+0.0
+0.5
+1.0
+recall (
+1 s)
+SA-V test
+0
+1
+2
+3
+LVOS v2
+0
+1
+2
+3
+SeCVOS
+time after failure onset (s)
+C1A2 (ours)
+Dual-Agent
+random (C1A2 count)
+95% band
+Figure 4. Cumulative recall after failure onset for episodes ≥1s.
+Gray: count-matched random mean and 95% randomization band.
+Complementary evidence.
+Our ablations show that
+propagation-state and target-consistency signals provide
+complementary failure evidence (Tab. 1). Removing s1 re-
+duces precision by 3.4 points, confirming its discrimina-
+tive value. Removing s2 reduces recall by 14.0 points to-
+gether with 20.6% fewer inspection requests, indicating that
+it triggers a large share of the inspections that cover fail-
+ures. The area-change criterion balances coverage and in-
+spection cost: disabling it increases recall by 7.1 points but
+raises requests by 39.8%. Lastly, presence monitoring ad-
+dresses failures with empty predicted masks, where mask-
+dependent diagnostics are unavailable. It improves episode
+recall by 19–27 points across three benchmarks at 1.7–3.9×
+the requests, and 58–83% of the persistent failures it detects
+are missed by the primary inspection channel. These find-
+ings show the value of combining complementary evidence
+with dedicated presence monitoring to detect diverse fail-
+ures while controlling inspection overhead.
+Failure detection during closed-loop recovery.
+A trig-
+ger must remain informative as corrections change the
+memory used for subsequent propagation. We evaluate this
+feedback loop by using an oracle corrector that supplies
+an annotated target whenever the trigger fires, and com-
+pare C1A2 with random requests: the same number of re-
+quests per object, placed at uniformly sampled frames and
+answered by the same oracle. Across the three benchmarks,
+50–60% of C1A2’s applied updates occur on failing predic-
+tions, compared with 12–22% for random requests (Fig. 6).
+The precision advantage shows that the trigger continues to
+direct updates toward failures as the tracking state changes.
+Beyond inspection precision, C1A2 corrects more fail-
+ures than random requests at every failure length, and longer
+failures more often. Tracker-internal evidence also remains
+discriminative between interventions: excluding the frames
+on which a correction is applied, s1 reaches a failure AU-
+ROC of 0.78–0.86, about as high as on uncorrected SAM 3
+predictions (App. C). Together, these findings show that
+the detector retains both failure coverage and discriminative
+power throughout closed-loop recovery.
+7
+
+
+Table 1. Component ablation pooled over three VOS benchmarks.
+Removed
+∆Calls
+∆R
+∆P
+Target-consistency evidence s2
+−20.6%
+−13.97
+−1.09
+Propagation-state evidence s1
+−0.4%
+−7.76
+−3.44
+Area-change criterion
++39.8%
++7.07
+−2.61
+Presence monitoring
+−61.2%
+−24.48
++9.87
+0.2
+0.4
+0.6
+precision
+SA-V test
+LVOS
+SeCVOS
+SAM 3 SAM 2.1
+SeC
+SAM 3 SAM 2.1
+SeC
+SAM 3 SAM 2.1
+SeC
+0.4
+0.6
+0.8
+recall ( ≥1 s)
+C1A2 (ours)
+Dual-Agent
+random, same calls (stem start)
+Figure 5. Failure localization and tracker transfer. Stems connect
+each trigger’s random baseline (circle) to its precision and recall.
+SA-V test
+LVOS v2
+SeCVOS
+0
+25
+50
+75
+100
+%
+50
+22
+79
+62
+53
+12
+66
+26
+60
+16
+47
+44
+precision: C1A2
+precision: random
+coverage 
+0.67 s: C1A2
+coverage 
+0.67 s: random
+Figure 6. Detection during oracle recovery. Blue: precision among
+applied updates (hatched: count-matched random requests). Or-
+ange: correction coverage of episodes lasting at least 0.67 s.
+4.2. Recovery performance
+The complete framework, combining C1A2 with the uni-
+fied 4B VLM corrector, achieves the highest overall J&F
+across all four benchmarks, outperforming both SAM 3 and
+Dual-Agent (Tab. 2). On SeCVOS, the benefits of recovery
+become increasingly pronounced as temporal continuity is
+disrupted: the improvement over SAM 3 grows from 0.3
+points before the first scene change to 7.8 points after mul-
+tiple changes. These gains are achieved with substantially
+lower computational cost than Dual-Agent. By jointly as-
+sessing tracking correctness and recovery within a single
+4B VLM, rather than using separate 8B verifier and 4B cor-
+rector models, our framework runs 3.3× faster and reduces
+GPU memory requirements by a factor of 2.6, fitting on a
+single 24 GB GPU (Tab. 5, App. D.1).
+.5-.7
+.7-.8
+.8-.9 .9-.95 .95-1
+verdict confidence p
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+help / (help + hurt)
+SA-V test
+.5-.7
+.7-.8
+.8-.9 .9-.95 .95-1
+verdict confidence p
+LVOS v2 val
+Figure 7. Share of helpful corrections by verdict confidence p,
+among corrections that help or hurt, when every proposed cor-
+rection is applied (Wilson 95% intervals). Dashed: commitment
+threshold τ = 0.9.
+Importantly, while Dual-Agent degrades SAM 3’s per-
+formance on SA-V and Cut-VOS, our framework consis-
+tently improves it across all benchmarks.
+This contrast
+highlights a fundamental challenge of closed-loop recov-
+ery: successful corrections must outweigh the errors intro-
+duced by incorrect interventions. Our framework addresses
+this through active visual inspection to resolve identity am-
+biguity and confidence-gated commitment to avoid unre-
+liable memory updates, whose contributions we analyze
+below. Recovery nevertheless remains challenging under
+prolonged occlusions and near-identical distractors, where
+even additional visual evidence may be insufficient to es-
+tablish target identity.
+Transfer to other trackers.
+We transfer the trigger and
+corrector to SeC and SAM 2.1 without any adaptation
+(Tab. 6, App. D.5).
+Our method improves J&F by 6.5
+points on SeC and 15.4 points on SAM 2.1, outperform-
+ing Dual-Agent on both trackers, and both trackers also im-
+prove on LVOS. The gain is largest on the weaker SAM 2.1:
+although it trails SeC by 11.8 points, the two recovered
+trackers perform comparably, so the corrector restores tar-
+get identity even when the propagator is much weaker. SeC
+benefits as well, although it already uses vision-language
+reasoning, showing that explicit failure diagnosis and cor-
+rection add capabilities beyond the tracker’s own. The cor-
+rector was trained only on SAM 3 trajectories but needs
+no retraining, because it never accesses tracker internals:
+it sees the tracker’s predicted masks only as outlines drawn
+on the frames, and it acts only through a box prompt or
+an empty-mask prompt, which every SAM 2-family tracker
+accepts.
+4.3. What makes recovery work
+Table 3 removes one component at a time and measures
+closed-loop J&F on SA-V and LVOS. To analyze the com-
+mitment gate, we also run the corrector without the gate,
+8
+
+
+Table 2. Tracking performance on four VOS benchmarks under official protocols. SeCVOS separates temporal seg-
+ments by the number of preceding scene changes.
+SA-V test
+LVOS v2 val
+SeCVOS (J&F)
+Cut-VOS
+Method
+J&F
+J
+F
+J&F
+J
+F
+0 changes 1 change ≥2 changes overall
+J&F
+J
+F
+SAM-based trackers
+SAM 2.1 [15]
+79.6 76.1 83.2
+84.1 80.7 87.6
+79.4
+58.5
+52.4
+58.2
+59.4 58.3 60.6
+SAMURAI [23] 80.0
+–
+–
+84.2
+–
+–
+81.8
+60.6
+59.3
+62.2
+–
+–
+–
+SAM2Long [7]
+81.2 77.6 84.9
+85.9 82.4 89.6
+81.3
+61.8
+58.5
+62.3
+–
+–
+–
+SeC [25]
+81.7
+–
+–
+86.5
+–
+–
+84.2
+69.6
+67.5
+70.0
+–
+–
+–
+SAAS [9]
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+62.0 60.5 63.6
+SAM 3 [4]
+84.4 80.4 88.4
+88.2 84.4 92.2
+87.1
+74.6
+69.3
+74.2
+72.9 71.1 74.8
+Self-correcting trackers
+Dual-Agent [2]
+81.7 77.8 85.7
+89.4 85.4 93.4
+88.1
+76.2
+73.4
+76.9
+72.7 70.8 74.7
+VIGIL (Ours)
+85.6 81.5 89.6
+89.8 85.7 93.8
+87.4
+80.7
+77.1
+79.5
+75.8 73.9 77.6
+Table 3. Corrector ablations (J&F). τ: commitment threshold (Off:
+every proposed correction is applied). Middle: the three training
+stages (Sec. 3); identity contrasts are removed from the first stage.
+Bottom: one component removed from the final model.
+Corrector
+τ
+SA-V
+LVOS
+SAM 3 alone
+–
+84.4
+88.2
+Base (identity-aware SFT)
+Off
+83.5
+88.8
+Base (identity-aware SFT)
+0.9
+85.1
+89.3
+without identity contrasts
+0.9
+84.9
+88.4
++ Zoom SFT
+0.9
+84.8
+88.7
++ GRPO (final)
+0.9
+85.6
+89.8
+Final, without the gate
+Off
+81.3
+87.7
+Final, without LCE(d⋆
+t )
+0.9
+84.8
+89.2
+Final, without zoom
+0.9
+84.8
+89.7
+Table 4. Quality of the verdict confidence p, measured on runs that
+apply every proposed correction. ECE: expected calibration error;
+Help: AUROC of p for corrections that help vs. hurt.
+SA-V test
+LVOS v2 val
+Corrector
+ECE↓
+Help↑
+ECE↓
+Help↑
+Final model
+0.053
+0.727
+0.107
+0.774
+Without LCE(d⋆
+t )
+0.243
+0.621
+0.409
+0.481
+Without zoom
+0.061
+0.666
+0.090
+0.677
+so that every proposed correction is applied, and label each
+correction helpful if the target’s J rises after it and harmful if
+J falls (App. D.2). On these runs we measure two properties
+of the verdict confidence p = exp(ℓt) (Tab. 4): whether it
+is calibrated, i.e., whether verdicts given with confidence p
+are correct with probability close to p (ECE), and whether
+it ranks helpful corrections above harmful ones (Help, an
+AUROC). Four findings emerge:
+Table 5. System cost on SA-V test, one RTX PRO 6000 per sys-
+tem. TFLOP: nominal, per video. GPU GiB: peak memory with
+all models loaded in PyTorch.
+System
+s/video
+TFLOP
+GPU GiB
+J&F
+SAM 3 alone
+78.0
+5,410
+6.2
+84.4
+Dual-Agent [2]
+410.1
+8,641
+47.1
+81.7
+VIGIL (Ours)
+122.7
+7,146
+18.4
+85.6
+Table 6. Closed-loop transfer on SeCVOS and LVOS v2 val (J&F).
+SeCVOS
+LVOS
+Tracker
+0 changes 1 change ≥2 changes
+all
+J&F
+SeC
+84.2
+69.6
+67.5
+70.0
+86.5
++ Dual-Agent
+84.6
+72.2
+70.5
+72.0
+–
++ VIGIL
+86.5
+76.0
+74.0
+76.5
+87.4
+SAM 2.1
+79.4
+58.5
+52.4
+58.2
+84.1
++ Dual-Agent
+83.4
+61.6
+61.3
+65.1
+–
++ VIGIL
+85.2
+73.5
+70.5
+73.6
+86.3
+Identity contrasts improve appearance-based target dis-
+crimination.
+Removing the identity contrasts from train-
+ing lowers closed-loop J&F on both benchmarks, most on
+LVOS (Tab. 3). J&F, however, mixes identity errors with all
+other kinds of failure, so we also measure directly whether
+the corrector can tell which object is the target (App. D.3,
+Fig. 9). Each test uses frames in which the target and a
+second annotated object are both visible. The corrector re-
+ceives these frames twice: once with the exemplar of the
+first object, and once with the exemplar of the second. No
+mask is drawn, so SAM 3’s prediction cannot reveal the an-
+swer. In each case, we compare the probabilities that the
+corrector assigns to the boxes of the two objects and take
+the more likely one as its choice. The corrector passes the
+test if its choice follows the exemplar, i.e., it chooses the
+first object when given the first exemplar and the second
+9
+
+
+Figure 8. SAM 3 alone (top row, red) vs. VIGIL (bottom row, blue). Dashed white line: annotated target; bar under each tile: mask IoU
+(green ≥0.5, red < 0.5). Green header and arrow: the frame at which the correction is applied, with the action and the verdict confidence
+p. Blue strip: the corrector’s turns: the zoom regions it requests (yellow, numbered), the crops it receives, and its answer. (c) After SAM 3
+switches to a look-alike, two crops separate the target from the look-alike, and the corrector re-seeds on the target. (d) The target, an
+e-scooter, covers only 0.2% of the frame and is lost by SAM 3; a crop resolves it, and the corrector re-detects it.
+object when given the second.
+Identity contrasts help most on the hardest tests. In these
+tests, the two objects are of the same kind, and the object
+closer to the exemplar in position or size is the wrong one,
+so only appearance can decide. On these tests, identity con-
+trasts raise the pass rate from 46.8% to 58.4%. Without
+them, the corrector often chooses the same object for both
+exemplars, i.e., it ignores the exemplar (Fig. 9).
+Effective self-correction requires the ability to abstain.
+Since corrections modify tracker memory, erroneous in-
+terventions can introduce persistent failures. Without gat-
+ing, our corrector performs below SAM 3; with gating, it
+achieves the best performance. The same effect explains
+why Dual-Agent falls below SAM 3 on SA-V and Cut-
+VOS: its harmful corrections outweigh its helpful ones.
+The effectiveness of gating stems from verdict confi-
+dence being predictive of correction utility: the proportion
+of helpful corrections increases steadily with confidence
+(Fig. 7), with helpful corrections outnumbering harmful
+10
+
+
+(a)
+Exemplar of green object
+Exemplar of blue object
+Query frame
+Same kind, position decides
+With identity contrasts:
+  green ex. 
+ green,  blue ex. 
+ blue  
+Without:
+  green ex. 
+ blue,  blue ex. 
+ blue  
+(b)
+Position and size do not decide
+With identity contrasts:
+  green ex. 
+ green,  blue ex. 
+ blue  
+Without:
+  green ex. 
+ blue,  blue ex. 
+ blue  
+(c)
+Same kind, position and size do not
+decide
+With identity contrasts:
+  green ex. 
+ green,  blue ex. 
+ blue  
+Without:
+  green ex. 
+ green,  blue ex. 
+ green  
+Figure 9. Identity tests. The corrector receives the same frames with the exemplar of one of two visible objects; it passes if its choice
+follows the exemplar. Outlines mark the two annotated objects for illustration only: the corrector’s input contains no mask. With identity
+contrasts, the choice switches with the exemplar; without them, the corrector picks the same object for both exemplars.
+ones by at least two to one at p ≥0.9. Verdict confidence
+thus enables selective recovery by filtering out unreliable
+interventions before they contaminate tracker memory.
+Verdict supervision preserves reliable confidence es-
+timates.
+The GRPO reward optimizes target visibility
+and localization but does not supervise verdict correctness
+(Eq. (11)). Training with this reward alone leads to overcon-
+fident verdicts, with confidence becoming nearly uninfor-
+mative in distinguishing helpful from harmful corrections
+on LVOS (Help AUROC approaches chance; Tab. 4). This
+compromises selective commitment and degrades closed-
+loop J&F (Tab. 3).
+Adding a cross-entropy loss on the
+verdict, LCE(d⋆
+t ), during GRPO refinement (Eq. (12)) pre-
+serves both confidence calibration and its ability to discrim-
+inate beneficial from detrimental interventions, maintaining
+the effectiveness of the commitment gate.
+Active zoom pays off after reward-based refinement.
+The corrector sees each frame at a reduced resolution,
+which can leave a small target only a few pixels wide; zoom
+lets it request crops at the source resolution. Supervised
+demonstrations teach scripted crop choices, and GRPO then
+refines where to zoom based on the outcomes of the model’s
+own dialogues. After this refinement, the corrector with
+zoom outperforms one trained identically without crops,
+and its confidence better separates helpful from harmful
+corrections, so the gate admits more reliable corrections
+(Tab. 4). The learned crops land where the decision is made
+(App. D.4): on LVOS, when the target is present, the crop
+covers at least half of it in most calls (79%). The actions
+taken from these crops are reliable. When a crop shows the
+target, the corrector re-detects it, and the re-detection helps
+in 39 of 45 cases across LVOS and SA-V. Figure 8 shows
+two examples: a look-alike switch resolved by two crops,
+and a target too small to judge.
+5. Conclusion
+We present VIGIL, an evidence-driven self-correcting
+tracking framework combining training-free sequential fail-
+ure diagnosis with unified VLM-based recovery. Active vi-
+sual zoom resolves identity ambiguity, while confidence-
+aware commitment prevents unreliable memory updates.
+VIGIL consistently improves tracking across four VOS
+benchmarks. It also transfers to other video trackers with-
+out adaptation.
+Our analysis identifies what makes this
+possible: evidence combined across complementary signals
+for detection, a calibrated confidence that tells the correc-
+tor when to abstain, and identity-conditioned training that
+grounds its decisions in the target exemplar. These findings
+demonstrate that reliable failure diagnosis and selective cor-
+rection can substantially improve tracking robustness.
+11
+
+
+References
+[1] Zechen Bai, Tong He, Haiyang Mei, Pichao Wang, Ziteng
+Gao, Joya Chen, Lei Liu, Zheng Zhang, and Mike Z Shou.
+One token to seg them all: Language instructed reasoning
+segmentation in videos.
+Advances in Neural Information
+Processing Systems, 37:6833–6859, 2024. 2
+[2] Valay Bundele, Susmit Agrawal, Mehran Hosseinzadeh,
+The Nam Nguyen, and Hendrik Lensch. When trackers fail:
+Vlm-guided verification and recovery for robust video object
+segmentation. arXiv preprint arXiv:2610.15929, 2026. 1, 2,
+9, 11, 15
+[3] Wenrui Cai, Yuzhe Li, Qingjie Liu, and Yunhong Wang.
+Models as tools:
+An agentic coordination framework
+for unified multimodal visual tracking.
+arXiv preprint
+arXiv:2608.00847, 2026. 1, 2
+[4] Nicolas Carion, Laura Gustafson, Yuan-Ting Hu, Shoubhik
+Debnath, Ronghang Hu, Didac Suris Coll-Vinent, Chaitanya
+Ryali, Kalyan Vasudev Alwala, Haitham Khedr, Andrew
+Huang, et al. Sam 3: Segment anything with concepts. In
+International conference on learning representations, pages
+138846–138923, 2026. 1, 2, 3, 9
+[5] Ho Kei Cheng and Alexander G Schwing. Xmem: Long-
+term video object segmentation with an atkinson-shiffrin
+memory model. In European conference on computer vision,
+pages 640–658. Springer, 2022. 1, 2
+[6] Ho Kei Cheng, Seoung Wug Oh, Brian Price, Joon-Young
+Lee, and Alexander Schwing. Putting the object back into
+video object segmentation. In 2024 IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+3151–3161. IEEE, 2024. 1, 2
+[7] Shuangrui Ding, Rui Qian, Xiaoyi Dong, Pan Zhang, Yuhang
+Zang, Yuhang Cao, Yuwei Guo, Dahua Lin, and Jiaqi Wang.
+Sam2long: Enhancing sam 2 for long video segmentation
+with a training-free memory tree. In 2025 IEEE/CVF In-
+ternational Conference on Computer Vision (ICCV), pages
+13614–13624. IEEE, 2025. 1, 2, 9
+[8] Lingyi Hong, Zhongying Liu, Wenchao Chen, Chenzhi Tan,
+Yuang Feng, Xinyu Zhou, Pinxue Guo, Jinglun Li, Zhaoyu
+Chen, Shuyong Gao, et al. Lvos: A benchmark for large-
+scale long-term video object segmentation. IEEE Transac-
+tions on Pattern Analysis and Machine Intelligence, 2025. 6
+[9] Hengrui Hu, Kaining Ying, and Henghui Ding.
+Segment
+anything across shots: a method and benchmark. In Pro-
+ceedings of the AAAI Conference on Artificial Intelligence,
+pages 4825–4833, 2026. 6, 9
+[10] Haichao Jiang, Tianming Liang, Wei-Shi Zheng, and Jian-
+Fang Hu. Refer-agent: A collaborative multi-agent system
+with reasoning and reflection for referring video object seg-
+mentation. arXiv preprint arXiv:2602.03595, 2026. 2
+[11] Woojeong Jin, Jaeho Lee, Heeseong Shin, Seungho Jang,
+Junhwan Heo, and Seungryong Kim. Agentrvos: Reasoning
+over object tracks for zero-shot referring video object seg-
+mentation. arXiv preprint arXiv:2603.23489, 2026. 2
+[12] Xin Lai, Junyi Li, Wei Li, Tao Liu, Tianjian Li, and Heng-
+shuang Zhao. Mini-o3: Scaling up reasoning patterns and in-
+teraction turns for visual search. In International Conference
+on Learning Representations, pages 76722–76746, 2026. 2
+[13] Zichen Liu, Changyu Chen, Wenjun Li, Penghui Qi, Tianyu
+Pang, Chao Du, Wee Sun Lee, and Min Lin. Understanding
+r1-zero-like training: A critical perspective. arXiv preprint
+arXiv:2503.20783, 2025. 6, 7
+[14] Qwen Team. Qwen3.5: Towards native multimodal agents,
+2026. 5, 1
+[15] Nikhila Ravi, Valentin Gabeur, Yuan-Ting Hu, Ronghang
+Hu, Chaitanya Ryali, Tengyu Ma, Haitham Khedr, Roman
+R¨adle, Chloe Rolland, Laura Gustafson, et al. Sam 2: Seg-
+ment anything in images and videos. In International Con-
+ference on Learning Representations, pages 28085–28128,
+2025. 1, 2, 9
+[16] Hao Shao, Shengju Qian, Han Xiao, Guanglu Song, Zhuo-
+fan Zong, Letian Wang, Yu Liu, and Hongsheng Li. Visual
+cot: Advancing multi-modal language models with a com-
+prehensive dataset and benchmark for chain-of-thought rea-
+soning. Advances in Neural Information Processing Systems,
+37:8612–8642, 2024. 2
+[17] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao
+Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, YK Li,
+Yang Wu, et al. Deepseekmath: Pushing the limits of math-
+ematical reasoning in open language models. arXiv preprint
+arXiv:2402.03300, 2024. 6, 7
+[18] Haozhan Shen, Kangjia Zhao, Tiancheng Zhao, Ruochen
+Xu, Zilun Zhang, Mingwei Zhu, and Jianwei Yin. Zoom-
+eye: Enhancing multimodal llms with human-like zooming
+capabilities through tree-based image exploration. In Pro-
+ceedings of the 2025 Conference on Empirical Methods in
+Natural Language Processing, pages 6613–6629, 2025. 2
+[19] Alex Su, Haozhe Wang, Weiming Ren, Fangzhen Lin, and
+Wenhu Chen.
+Pixel reasoner: Incentivizing pixel space
+reasoning via curiosity-driven reinforcement learning. Ad-
+vances in Neural Information Processing Systems, 38:8222–
+8251, 2026. 2
+[20] Jovana Videnovic, Alan Lukezic, and Matej Kristan.
+A
+distractor-aware memory for visual object tracking with
+sam2.
+In 2025 IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition (CVPR), pages 24255–24264.
+IEEE, 2025. 1, 2
+[21] Canyang Wu, Jinrong Zhang, Xusheng He, Ce Bian, Xian-
+jing Han, and Jianlong Wu. Vos-agent: The 1st place solution
+for the 8th lsvos challenge (mosev2 track). arXiv preprint
+arXiv:2608.12721, 2026. 1, 2
+[22] Cilin Yan, Haochen Wang, Shilin Yan, Xiaolong Jiang, Yao
+Hu, Guoliang Kang, Weidi Xie, and Efstratios Gavves. Visa:
+Reasoning video object segmentation via large language
+models. In European Conference on Computer Vision, pages
+98–115. Springer, 2024. 2
+[23] Cheng-Yen Yang,
+Hsiang-Wei Huang,
+Wenhao Chai,
+Zhongyu Jiang, and Jenq-Neng Hwang. Samurai: Adapting
+segment anything model for zero-shot visual tracking with
+motion-aware memory.
+arXiv preprint arXiv:2411.11922,
+2024. 1, 2, 9
+[24] Xintong Zhang, Zhi Gao, Bofei Zhang, Pengxiang Li, Xi-
+aowen Zhang, Yang Liu, Tao Yuan, Yuwei Wu, Yunde Jia,
+Song-Chun Zhu, et al.
+Chain-of-focus: Adaptive visual
+search and zooming for multimodal reasoning via rl. arXiv
+e-prints, pages arXiv–2505, 2025. 2
+12
+
+
+[25] Zhixiong Zhang, Shuangrui Ding, Xiaoyi Dong, Songxin
+He, Jianfan Lin, Junsong Tang, Yuhang Zang, Yuhang Cao,
+Dahua Lin, and Jiaqi Wang.
+Advancing complex video
+object segmentation via progressive concept construction.
+arXiv preprint arXiv:2507.15852, 2025. 2, 6, 9
+[26] Ziwei Zheng, Minghao Yang, Jack Hong, Chenxiao Zhao,
+Guohai Xu, Le Yang, and Chao Shen. Deepeyes: Incentiviz-
+ing” thinking with images” via reinforcement learning. In In-
+ternational Conference on Learning Representations, pages
+126775–126798, 2026. 2
+13
+
+
+Evidence-Driven Failure Diagnosis and Recovery for Video Object Segmentation
+Supplementary Material
+CONTENTS
+A Training the corrector
+A.1 Examples and labels
+A.2 Stage 1: recovery corpus
+A.3 Stage 2: crop dialogues
+A.4 Stage 3: GRPO refinement
+A.5 Shortcut checks
+B Implementation details
+B.1 Failure detector
+B.2 Corrector inference
+C Failure-detection analysis
+C.1 Evaluation protocol
+C.2 Detection timing
+C.3 Simpler detectors
+C.4 Component ablation
+C.5 Sensitivity to the constants
+C.6 Transfer to SAM 2.1 and SeC
+C.7 Closed loop with an oracle
+D Additional recovery results
+D.1 Efficiency
+D.2 Self-gated commitment
+D.3 Training ablations
+D.4 Active zoom
+D.5 Generalization
+D.6 Qualitative examples
+A. Training the corrector
+The corrector is Qwen3.5-4B [14] with LoRA adapters. It
+is trained in three stages, each on its own set of training data
+(Tab. S1):
+• Stage 1 (Sec. A.2) teaches the task: from the exemplar
+and the frames, decide whether SAM 3 is right and, if
+not, where the object is.
+• Stage 2 (Sec. A.3) teaches the crop protocol: ask for
+zoomed crops of the query frame before answering.
+• Stage 3 (Sec. A.4) refines the whole dialogue with re-
+inforcement learning, so that the corrector learns which
+crops lead to correct answers.
+Table S2 lists the training settings. All stages use bf16, seed
+42, the same chat template without thinking, and the same
+image budget as inference. All three training sets come only
+from SA-V training videos.
+Table S1. Training sets from SA-V train videos.
+Set
+Units Videos
+Shards
+Stage
+Recovery corpus
+90,379 22,834 000–039 1: recovery SFT
+Crop dialogues
+7,582
+5,391 000–054 2: crop SFT
+Refinement queries
+2,375
+2,032 000–054 3: GRPO
+A.1. Training examples and labels
+Training examples.
+We run frozen SAM 3 on SAV-train
+videos, starting each object at its first annotated frame, and
+store its masks. A training example is one annotated frame
+of an object, the query frame, together with the input the
+corrector receives at that frame: the exemplar (an anno-
+tated view of the object), earlier frames, and three later
+frames, each with SAM 3’s predicted mask drawn as an
+outline (Sec. B.2; Fig. S1). The target output states whether
+SAM 3’s mask on the query frame is correct and, if not,
+where the object is. All masks on the earlier, query and
+later frames are SAM 3’s predictions.
+Annotation states.
+SA-V annotates every fourth frame.
+On an annotated frame the object is either present (non-
+empty annotated mask) or absent (empty annotated mask).
+On unannotated frames its state is unknown, so only anno-
+tated frames are used as query frames.
+Situations and actions.
+Comparing the annotation with
+SAM 3’s predicted mask c
+M on the query frame gives five
+situations (Tab. S3). IoU below is the mask IoU between c
+M
+and the annotated mask.
+• Correct track: the object is present and SAM 3’s mask
+covers it well (c
+M non-empty, IoU ≥0.6). Action: KEEP.
+• Incorrect mask: the object is present, but SAM 3’s mask
+has a poor shape or lies on another object (c
+M non-empty,
+IoU < 0.4). Action: RESEED with a new box.
+• Missed target: the object is present, but SAM 3 has lost it
+and outputs no mask (c
+M empty). Action: RESEED.
+• Spurious mask: the object is absent (e.g. occluded or out
+of view), but SAM 3 still outputs a mask (c
+M non-empty).
+Action: ERASE.
+• Correct absence: the object is absent and SAM 3 cor-
+rectly outputs no mask (c
+M empty). Action: KEEP.
+Frames in between (0.4 ≤IoU < 0.6) are not used as query
+frames, so every verdict label is clear-cut.
+What the corrector is trained to output.
+For the query
+frame, the corrector outputs three things:
+the verdict,
+whether SAM 3 is right (correct in the two keep situ-
+ations, wrong otherwise); the visibility, whether the object
+is present; and the box of the object, the bounding box of
+its annotated mask in normalized [0, 1000] full-frame co-
+ordinates, or zero when it is absent. In addition, it judges
+SAM 3 on each earlier frame it is shown: a history vector h
+holds one binary flag per earlier frame, 1 if SAM 3’s mask
+on that frame was correct and 0 otherwise. Here “correct”
+means both absent, or both present with mask IoU ≥0.5.
+Figure S1 shows four examples.
+1
+
+
+Table S2. Training settings.
+Stage 1: recovery SFT
+Stage 2: crop-dialogue SFT
+Stage 3: GRPO refinement
+Initialization
+Qwen3.5-4B
+stage-1 model
+stage-2 adapters merged into the base
+Data
+90,379 training examples, 1 epoch
+7,582 dialogues, 1 epoch
+2,375 queries
+Trainable
+LM LoRA, vision LoRA, merger
+LM LoRA, vision LoRA, merger
+new LM LoRA; vision tower and merger frozen
+LoRA rank / scale / dropout
+16 / 32 / 0.05
+16 / 32 / 0.05
+16 / 32 / 0
+Learning rate
+LM, vision 10−4; merger 2 × 10−5
+LM, vision 10−4; merger 2 × 10−5
+10−5
+Schedule
+cosine, 5% warmup
+cosine, 5% warmup
+20 warmup steps, then constant
+Weight decay
+0.01
+0.01
+–
+Effective batch
+32
+32
+64 (8 queries × 8 dialogues)
+Steps
+2,825
+237
+130
+Max. sequence
+24,576 tokens
+24,576 tokens
+28,672 tokens; 192 per completion
+Loss
+CE on responses
+CE; unhelpful crop requests masked
+GRPO + verdict CE (λv = 0.02)
+Framework
+LLaMA-Factory, DeepSpeed ZeRO-2
+LLaMA-Factory, DeepSpeed ZeRO-2
+ms-swift 4.2.0.dev0, TRL 0.24.0, vLLM
+A.2. Stage 1: recovery corpus
+A.2.1. Exemplar and context frames
+Each training example follows the test-time input layout
+(Sec. B.2):
+• Exemplar: the annotated mask on the object’s first anno-
+tated frame. It is replaced by the largest annotated view of
+the object if that view has at least three times the area and
+lies at least 1 s before the query, so that the reference is
+easier to read; some examples keep a small first view, so
+that training also contains small references. At test time
+the exemplar is always the given initial mask.
+• Earlier frames: 12 recent frames, of which up to three
+lie within the last 0.5 s and the rest are spaced about 1 s
+apart, and up to four evenly spaced older frames, each
+with SAM 3’s mask drawn in red.
+• Later frames: the frames 4, 8 and 12 frames after the
+query on SA-V, with the masks that a separate copy of
+SAM 3 predicts for them.
+• Close-ups: of the exemplar, and of SAM 3’s query mask
+whenever it is non-empty. In stage 2 the query close-up is
+replaced by crops that the model requests itself.
+• Time stamps: each frame is labeled t0 + i/24 seconds for
+frame index i, with a per-example offset t0 ∼U[0, 300],
+so that absolute time does not identify a video.
+A.2.2. Mix of situations
+The stage-1 corpus has 90,379 training examples, and every
+situation has at least 9,580 of them (Tab. S3). Summed over
+situations, 49,635 training examples (55%; correct track
+plus correct absence) have the verdict correct and 40,744
+(45%; the other three situations) the verdict wrong; the ob-
+ject is present in 55,153 (61%) and absent in 35,226 (39%).
+A.2.3. How query frames are chosen
+The candidates are the annotated frames of every object in
+the SAM 3 runs on the training videos. Each candidate falls
+into one of the five situations, by comparing SAM 3’s mask
+on that frame with the annotation. A sampler then picks
+query frames from the candidates with four rules.
+Table S3. Stage-1 corpus, with the action each situation requires.
+Situation
+Action
+Count
+% of corpus
+Correct track
+Keep
+33,463
+37.0%
+Incorrect mask
+Re-seed
+9,580
+10.6%
+Missed target
+Re-seed
+12,110
+13.4%
+Spurious mask
+Erase
+19,054
+21.1%
+Correct absence
+Keep
+16,172
+17.9%
+Total
+90,379
+100%
+• Remove objects and frames that cannot be learned from.
+An object is removed if SAM 3 is already wrong when
+tracking starts (mask IoU < 0.5 with the annotation on
+the initialization frame), because its later errors are not
+tracking failures. A frame is removed if the target is too
+small: annotated box shorter side below 40 pixels at 640-
+pixel image width, or area below 0.6% of the frame.
+• Prefer frames where the failure detector fires. We run
+our failure detector (Sec. 3.1.1) over the SAM 3 rollouts
+and prefer the frames where it would call the corrector,
+because these resemble the frames the corrector sees at
+test time. If the detector fires on an unannotated frame,
+we use the next annotated frame.
+• Spread the frames in time. For the same object and situa-
+tion, chosen frames are at least 1 s apart for missed targets
+and spurious masks and 2 s apart otherwise, so that one
+long failure does not fill the corpus.
+• Keep every failure, thin out correct frames. Every candi-
+date where SAM 3 is wrong is kept. Correct tracks and
+correct absences are more common, so they are subsam-
+pled, and each object contributes only a few query frames.
+A.2.4. Can the object be recognised?
+A label can only be learned if the input shows it. In SA-
+V, this fails in two ways: (i) the query frame does not
+show whether the target is present, because it is too dark
+or motion-blurred, or only a tiny part of the target is visi-
+ble; (ii) the target cannot be identified from its views at all,
+2
+
+
+Figure S1. Four stage-1 training examples: every image the corrector receives, numbered in input order, and the target output. Earlier
+frames are spread over the tracked history (uniform) or just before the query (recent); Green: annotated mask; red: SAM 3’s mask; yellow:
+target box; labels give the SA-V frame index and the time relative to the query (for illustration only). (a) SAM 3 has lost the basketball
+player. (b) The tanker truck has left the view, but SAM 3 keeps a small mask at the right edge. (c,d) Two women in similar dark dresses,
+one floral and one plain. SAM 3 is on the woman in the floral dress in image 2 and on the woman in the plain dress from image 3 on. Both
+examples have the same frames and only the exemplar differs, so (c) needs a re-seed to the woman in the floral dress and (d) a keep.
+as for one without distinctive features, such as a patch of
+ground (Fig. S2d). Training on such examples would teach
+the corrector to answer without visual evidence and would
+make its verdict unreliable.
+We remove them with an external VLM, Claude Haiku
+(claude-haiku-5-5), which answers one question per
+case: Question 1 checks that the visibility label can be read
+from the query frame, and Question 2 checks that the target
+can be identified from its annotated views. Each question
+has its own input.
+Question 1: is the target visible in the query frame?
+• Input (Fig. S2a–c): a sheet with the exemplar and the four
+annotated frames nearest to the query, at frame offsets −8,
+−4, +4 and +8 relative to it, each with the annotated
+outline or the note “absent”; and, as a second image, the
+query frame by itself at the resolution of the stored SA-V
+frame (e.g. 720 × 1280 or 1080 × 1920 pixels), with no
+outline or label drawn on it.
+• Answers: visible, not visible, or cannot tell.
+• Removed if the answer is cannot tell, or if it disagrees
+with the annotation (visible although annotated absent, or
+not visible although annotated present).
+Question 2: could the target be found again?
+• Input (Fig. S2d): a sheet with four annotated views of
+the target from across the video, each a full frame and a
+zoom, none within 8 frames of the query.
+• Question: “if you were shown a new frame of this video,
+could you find this exact object again, using only what
+these four views show?”
+• Answers: yes or no. Removed if the answer is no.
+3
+
+
+(a) Question 1: removed
+Annotation: present. Answer: cannot tell
+“The query is very dark and
+motion-blurred.”
+(b) Question 1: removed
+Annotation: present. Answer: cannot tell
+“The query frame is too dark there to tell
+whether any of it is present.”
+(c) Question 1: removed
+Annotation: absent. Answer: visible
+(disagrees)
+“Its paddle and sleeve are still in the query
+frame at lower left, matching the t=156
+annotation.”
+(d) Question 2: removed
+Answer: no
+“The outlined target is a plain patch of
+concrete sidewalk surface with no distinct
+edges, markings, or parts.”
+Figure S2. Examples removed by Haiku, with an excerpt of its reason. (a,b) Question 1: the query frame (bottom left) is too blurred
+or too dark to show the target. (c) Question 1: the annotation misses a visible target. (d) Question 2: the target is a featureless patch of
+ground. The separate unmarked query image is not shown.
+Result.
+Haiku judged 123,959 candidate training exam-
+ples and removed 32,284 of them (26%).
+A.2.5. Identity contrasts
+An identity switch, in which SAM 3 moves from the target
+to a similar-looking object, is the hardest failure to detect:
+the query frame alone does not reveal it, and only the exem-
+plar identifies the target. Such switches are rare in natural
+data. We therefore add identity contrasts, i.e. training ex-
+amples that can be solved only by comparing the objects in
+view with the exemplar and context. In total, 7,441 training
+examples (8.2% of the corpus) involve an identity confu-
+sion: 5,036 constructed look-alike examples and 2,405 nat-
+ural identity switches, in which SAM 3’s mask at the query
+lies on another annotated object.
+Finding look-alikes.
+An external multimodal model
+(TypeSafe Jev 1.14) is shown the target outlined in green
+and another annotated object of the same video outlined in
+blue, and is asked “Could the object in the BLUE outline
+be mistaken for the target object (GREEN outline)?”. Two
+objects are look-alikes if probability of “yes” is at least 0.5.
+Example kinds.
+Let T be the target and L its look-alike,
+and let a touch be a frame in which their annotated boxes
+intersect. The kinds are designed in pairs, so that within a
+pair a single input decides the answer:
+• Keep (answer KEEP): SAM 3 follows the target correctly
+from a touch to the query. These are real tracks, of T
+with T’s exemplar (keep T) and of L with L’s exemplar
+(keep L).
+• Switch (answer RESEED on T): the frames of a keep L
+example with T’s exemplar, so SAM 3 follows L while
+target is T. Keep L and switch share all frames and differ
+only in exemplar: in Fig. S1c,d, SAM 3 follows the same
+woman, and the answer is RESEED with other woman’s
+exemplar (c) and KEEP with this woman’s exemplar (d).
+• Missed target (answer RESEED on T): SAM 3 shows no
+mask on the last earlier frames and the query, although T
+is visible. Besides natural cases, we construct missed tar-
+gets at a query frame where SAM 3 follows both objects
+correctly and both are visible: in one copy T is the tar-
+get and SAM 3’s mask of T is removed from the k-th last
+earlier frame on, including the query and the later frames;
+a second copy does the same with L as the target. Here
+k is drawn from the lengths of real empty runs. The two
+copies share the query frame, which shows no mask, and
+differ only in the exemplar and the answer box.
+• Absent target (answer KEEP): SAM 3 correctly shows no
+mask because T has left the view, while L is visible. Each
+absent target is matched to a missed target with the same
+number of empty frames (±1), so the two kinds differ
+only in whether T is in view.
+• Natural switch (answer RESEED or ERASE): SAM 3’s
+own mask at the query lies on another annotated object.
+Shortcut controls.
+All examples built from one pair are
+used together, and the object closer to the exemplar in posi-
+tion and size is the target as often as it is the look-alike, so
+these cues do not reveal the answer. Pairs where one object
+contains the other, crowded scenes and objects annotated in
+several pieces are removed.
+4
+
+
+Table S4. Stage-2 dialogues and stage-3 queries per situation
+and object size.
+Stage-2 dialogues
+Stage-3 queries
+Situation
+All Small Med. Large
+All Small Med. Large
+Correct track
+1,900
+764
+533
+603
+450
+122
+153
+175
+Incorrect mask
+1,452
+325
+586
+541
+475
+137
+102
+236
+Missed target
+1,618
+164
+630
+824
+500
+143
+139
+218
+Spurious mask
+637
+–
+–
+–
+450
+–
+–
+–
+Correct absence 1,975
+–
+–
+–
+500
+–
+–
+–
+Total
+7,582 1,253 1,749 1,968 2,375
+402
+394
+629
+A.2.6. Training
+The model is trained with the standard next-token loss on
+the answer only. LoRA covers all linear projections of the
+language model (attention, linear attention and MLP) and
+the attention and MLP layers of the vision encoder, and the
+visual merger is trained fully. We use the final checkpoint.
+A.3. Stage 2: crop dialogues
+Motivation.
+Stage 1 trains a single-turn task: the correc-
+tor answers directly from its input. At test time, the correc-
+tor first requests one or two crops of the query frame, which
+are returned at source resolution, with magnification capped
+at 6x. Stage 2 is a short supervised stage that teaches this
+multi-turn protocol: the corrector learns to request a crop
+before answering, to request at most one more, and to an-
+swer correctly whether or not a crop is informative.
+A.3.1. Crop dialogues
+A crop dialogue is a sequence
+D =
+ x, b1, c1, . . . , bK, cK, y
+
+,
+K ∈{1, 2}, (S1)
+with the following parts (Fig. S3).
+• x, the input: the stage-1 input without the close-up of
+SAM 3’s query mask, which the crops replace.
+• bk, the k-th crop request, written by the model: a box
+(x1, y1, x2, y2) in query-frame coordinates normalized to
+[0, 1000].
+• ck, the k-th crop, returned to the model: region bk cut
+from the full-resolution query frame and resized as at in-
+ference (Sec. B.2).
+• y, the final answer: the same outputs as in stage 1 (ver-
+dict, visibility, box and history vector h).
+The first crop is required, as at test time, and the second is
+optional. Of the 7,582 dialogues, 4,257 have one crop and
+3,325 have two. All five situations are included (Tab. S4).
+A correct track and a correct absence also start with a crop,
+so asking for a crop never implies that SAM 3 is wrong.
+A.3.2. How the crops are chosen
+In the training dialogues, the crop requests bk are scripted.
+There are five kinds of crop. Two show what the answer
+Table S5. Crop sequences per situation: dialogues with only in-
+formative crops (base) and with an uninformative crop. Letters as
+in Sec. A.3.
+Base
+With an uninformative crop
+Situation
+Sequence Dialogues Sequences
+Dialogues
+Correct track
+P
+1,519 P→L, P→R
+381 (20%)
+Incorrect mask
+P→T
+813 P→L, P→R
+639 (44%)
+Missed target
+T
+649 L→T, R→T, O→T 969 (60%)
+Spurious mask
+P
+509 P→L, P→R
+128 (20%)
+Correct absence L or R
+1,580 two of L, R
+395 (20%)
+Total
+5,070
+2,512
+depends on: P, a crop of SAM 3’s mask, and T, a crop of the
+true (annotated) object. Three are uninformative: L, a crop
+of a look-alike or another object; R, a random region; and
+O, a region next to the true object that misses it.
+Which crops a dialogue contains.
+Each situation has a
+base sequence of informative crops, i.e. the regions its an-
+swer depends on (Tab. S5).
+• If SAM 3 shows a mask, the first crop checks it (P).
+• If that mask is on the wrong object or region and the ob-
+ject is present (incorrect mask), the second crop locates
+the object for RESEED (P→T).
+• If SAM 3 has lost the object (missed target), the crop goes
+to the object (T).
+• If the object is correctly absent, there is nothing to crop,
+so the crop is L or R.
+In part of the dialogues, an uninformative crop is added or
+replaces T (Tab. S5, right), so that the model also learns
+to answer correctly after an uninformative crop. An unin-
+formative crop does not reveal the answer: the dialogues
+with an L crop end in KEEP (63.2%), RESEED (33.0%) or
+ERASE (3.8%), and those with an R crop in KEEP (75.5%),
+RESEED (21.8%) or ERASE (2.6%). O crops occur only in
+missed targets, always followed by the T crop.
+Where each crop is placed.
+P and T crops are loose and
+off-center, because a box that fits the object exactly would
+reveal where the correct object is. For an object box of
+width wb and height hb, the crop has size (r wb, r hb) with
+a random factor r ∈[1.5, 3], and its center is moved from
+the box center by at most 0.45(r −1) wb horizontally and
+0.45(r−1) hb vertically; crops that extend beyond the frame
+are clipped to it. The crop always contains the whole object.
+The uninformative crops (L, R and O) are drawn from the
+following sources, in order of preference: look-alikes mined
+with JEV (Sec. A.2.5), other annotated objects, and wrong
+boxes from rollouts of the base corrector; about a quarter
+are random regions. Each overlaps both the annotated box
+and SAM 3’s box by at most 10% of their area, so that it
+5
+
+
+Input
+exemplar + close-up
+16 earlier frames
+(first and last shown)
+query frame and an enlarged part
+3 later frames
+(first and last shown)
+Turn 1 · corrector
+<zoom>[152, 492, 372, 610]</zoom>
+Crop P
+SAM 3's
+mask is
+on a child
+in a white
+hoodie.
+Turn 2 · corrector
+<zoom>[875, 554, 1000, 688]</zoom>
+Crop T
+The target: a man in a
+light-pink hoodie, beside
+a man in a blue shirt, as
+in the exemplar.
+Turn 3 · corrector
+<answer>{"verdict": "wrong",
+"visible": true,
+"box_2d": [937, 561, 999, 609],
+"ctx": [1, 1, 1, 1, 1, 1, 0, 0,
+ 0, 0, 0, 0, 0, 0, 0, 0]}
+</answer>
+Action:
+re-seed
+SAM 3
+with the
+answer
+box.
+target in the exemplar
+SAM 3's mask
+crop P
+crop T
+answer box
+Figure S3. A crop dialogue from the stage-2 training data. The target is a man in a light-pink hoodie at a food-court table; its box covers
+0.3% of the query frame. In the full query frame, SAM 3’s object and the target are too small to tell apart. Crop P shows that SAM 3’s
+mask is on a child in a white hoodie. Crop T shows the target beside a man in a blue shirt, as in the exemplar. The corrector answers
+wrong with the target’s box, and SAM 3 is re-seeded with this box. All three turns are trained.
+does not reveal the answer.
+A.3.3. Which training examples are used
+Sources.
+The dialogues come from SA-V training shards
+sav 000–sav 054.
+They include 2,250 query frames
+from shards sav 040–sav 054, which stage 1 does not
+use, and 1,888 look-alike examples built as in stage 1 from
+separately mined pairs (306 keep, 271 switch, 583 synthetic
+missed target, 728 absent target).
+Object size.
+Crops help most for small objects, so all
+three sizes are well represented (Tab. S4). Small means an
+annotated box below 0.5% of the frame, medium 0.5–2%,
+and large above 2%.
+A.3.4. Training
+Training continues from the stage-1 model with the same
+settings (Tab. S2). The model should learn to answer after
+uninformative crops without learning to request them. We
+therefore use the standard next-token loss with a weight per
+model turn:
+Lcrop = −
+X
+t
+wt log pθ(at | x, a<t, c<t) ,
+(S2)
+where at is the model’s t-th turn (a crop request bk or the
+final answer y) and c<t are the crops returned before it. A
+request for an L, R or O crop has wt = 0: it stays in the
+context, together with the crop it returns, but the model is
+not trained to produce it. All other turns, i.e. P and T re-
+quests and the final answer, have wt = 1. In total, 6,420
+of the 10,907 crop requests are trained and 4,487 are not; in
+3,490 dialogues every turn is trained.
+A.4. Stage 3: Crop policy refinement
+Stage 2 imitates scripted crop placements, which need not
+be the regions most informative to the model. Stage 3 there-
+fore optimizes the full dialogue with reinforcement learning
+(GRPO [17]). For each query, the corrector samples com-
+plete dialogues, i.e. its own crop requests and its final an-
+swer, and each dialogue is rewarded by the accuracy of its
+final answer (Eq. (S3)). Crop placement thus receives credit
+only through the answers it enables, without supervision to-
+ward scripted boxes. A separate cross-entropy term on the
+verdict keeps the verdict confidence calibrated (Sec. A.4.3).
+6
+
+
+A.4.1. Queries and reward
+A training query is the input x of a crop dialogue (Eq. (S1)).
+Given x, the corrector generates the complete dialogue D =
+(x, b1, c1, . . . , bK, cK, y); the crops ck are returned by the
+environment exactly as at test time (Sec. B.2). Each query
+carries three labels:
+• v⋆∈{0, 1}: whether the target is visible in the query
+frame;
+• b⋆: the target’s annotated box, when it is visible;
+• d⋆: the correct verdict, correct in the two keep situa-
+tions and wrong otherwise.
+The reward compares the visibility v and the box b of the
+final answer y with these labels (Eq. (11)):
+R(D) =
+
+
+
+
+
+IoU(b, b⋆),
+v = v⋆= 1,
+1,
+v = v⋆= 0,
+0,
+otherwise.
+(S3)
+An invalid dialogue (malformed output or a repeated crop)
+receives R = 0. The reward scores only the final answer:
+crops are not rewarded directly but learned through the an-
+swers they lead to. It also ignores the verdict, which is su-
+pervised separately with d⋆(Sec. A.4.3). The training set
+contains 2,375 queries from SA-V training videos, none of
+whose query frames are used in stage 1 or 2.
+A.4.2. Query selection
+GRPO learns only from differences between the eight dia-
+logues it samples for a query: if all eight receive the same
+reward, every advantage is zero and the query contributes
+no policy gradient. We therefore keep a query only if eight
+rollouts of the base corrector (the stage-1 model) on it re-
+ceived different rewards. For a spurious mask, where every
+erase scores 1 and every other answer scores 0, this means
+at least one erase and at least one other answer. Among such
+queries, the training set is composed as follows:
+• all five situations, with 450–500 queries each (Tab. S4),
+so that no single action dominates the reward;
+• object size: all three sizes where the object is visible
+(Tab. S4);
+• look-alikes: at least 30% of each situation, 807 in total;
+• detector calls: 1,546 queries (65.1%) are frames on which
+our failure detector fires;
+• variety: at most three queries per object and six per video.
+A.4.3. Training objective
+For each query, G = 8 dialogues D1, . . . , DG are sampled
+from the current corrector πθ at temperature 1, and each
+receives the group-centered advantage
+Ai = R(Di) −1
+G
+G
+X
+j=1
+R(Dj).
+(S4)
+A dialogue with an above-average reward has Ai > 0
+and is made more likely; one with a below-average reward
+has Ai < 0 and is made less likely. Unlike the original
+GRPO [17], we do not divide by the standard deviation
+of the group’s rewards [13]: in a group with nearly equal
+rewards, this division would turn small reward differences
+into large advantages.
+The model is trained with
+L = L¬d
+PG + β L¬d
+KL + λv LCE(d⋆),
+(S5)
+which is Eq. (12) of the main paper. Let Ti be the tokens that
+the corrector generates in dialogue Di, i.e. its crop requests
+and its final answer, without the verdict token, and let hi,t
+be the dialogue before token yi,t. Crops and prompt turns
+are not generated by the corrector and carry no loss. The
+three terms are
+L¬d
+PG = −1
+G
+G
+X
+i=1
+Ai
+|Ti|
+X
+t∈Ti
+log πθ(yi,t | hi,t),
+(S6)
+L¬d
+KL = 1
+G
+G
+X
+i=1
+1
+|Ti|
+X
+t∈Ti
+ eri,t −ri,t −1
+
+,
+(S7)
+LCE(d⋆) = −1
+G
+G
+X
+i=1
+log πθ(d⋆| hi,v),
+(S8)
+averaged over the queries of a training step.
+• L¬d
+PG is the policy-gradient term. Each batch of dialogues
+is used for exactly one gradient step, so the policy that
+sampled the dialogues is the policy being updated; the
+importance ratio of the clipped GRPO objective is then 1,
+and the objective reduces to the advantage-weighted log-
+likelihood of Eq. (S6).
+• L¬d
+KL keeps the corrector close to the stage-2 model πref,
+so that it retains the protocol learned in stage 2. It is
+the per-token KL estimate of GRPO [17], with ri,t =
+log πref(yi,t | hi,t) −log πθ(yi,t | hi,t), and β = 0.01.
+• LCE(d⋆) is the cross-entropy of the verdict token, where
+hi,v is the dialogue before the verdict token of Di; λv =
+0.02.
+Why the verdict is supervised separately.
+The reward
+does not depend on the verdict. If the verdict token were
+trained by the policy gradient, its probability would fol-
+low the reward of the box rather than the correctness of
+the verdict, and the verdict confidence would no longer
+indicate whether SAM 3 is wrong. The verdict token is
+therefore excluded from LPG and LKL (¬d) and trained
+only by LCE toward d⋆. Because this term is computed
+inside each sampled dialogue, the verdict is learned condi-
+tioned on the crops the corrector itself chose, as at test time,
+where its confidence decides whether a correction is applied
+(Sec. B.2).
+7
+
+
+A.4.4. Optimization details
+The stage-2 LoRA adapters are merged into the model, the
+vision encoder and the merger are frozen, and new LoRA
+adapters are trained on the language model (Tab. S2). The
+merged stage-2 model is the fixed reference of the KL term.
+Each step uses 8 queries with 8 dialogues each. Rollouts
+are generated by a vLLM engine colocated with the trainer;
+a group whose eight rewards are all equal is resampled, at
+most three times. We train for 130 steps.
+A.5. Shortcut checks
+Each training example combines images with a text prompt.
+The corrector should learn to answer from the images; if the
+text alone predicts the label, it can instead learn to answer
+from the text. We measure how much text reveals with a
+text-only test, use it to design the prompt, and apply to the
+final corpus.
+Text-only test.
+For each label, a classifier is trained on the
+prompt text alone and predicts the label. It is evaluated with
+5-fold cross-validation grouped by video, so that no video
+appears in both training and test folds. An AUROC of 0.5
+means that the text carries no information about the label.
+Prompt design.
+SAM 3’s prediction can be given to the
+corrector in two ways: as text, by listing SAM 3’s box on
+every earlier frame (a box trail), or as images, by drawing
+SAM 3’s mask as an outline on each frame. In an earlier
+version of our corpus that used a box trail, the text-only test
+predicted the verdict with AUROC 0.77–0.79: the box coor-
+dinates alone were enough to tell many failures apart. Our
+prompt therefore contains no boxes, and SAM 3’s predic-
+tion is shown only as outlines on the frames. The remaining
+text consists of fixed sentence templates: the number of im-
+ages, the time of each frame relative to the query, and the
+number of later frames on which SAM 3 predicts the object
+as not visible.
+Results on the final corpus
+(Tab. S6).
+• Verdict. Without the box trail, the text-only test reaches
+AUROC 0.570 on the final corpus, close to chance:
+whether SAM 3 is wrong must be read from the images.
+• Visibility. The text is more informative (0.710) because
+it reports on how many later frames SAM 3 predicts the
+object as not visible. This is part of SAM 3’s output and
+is given to the corrector at test time in the same form.
+• Identity contrasts. A keep L example and its switch ex-
+ample have identical text (0.500), so the target can be
+identified only from the exemplar. Constructed missed
+and absent targets are separated with AUROC 0.594, at
+the level of natural missed targets and correct absences
+(0.616), so the construction adds no text cue.
+Table S6. Text-only shortcut test: AUROC of a classifier on the
+prompt text alone (0.5: no information).
+Label predicted
+Examples AUROC
+Verdict (wrong vs correct)
+90,379
+0.570
+Absent vs present
+90,379
+0.710
+Switch vs keep L (contrasts)
+2,288
+0.500
+Missed vs absent (contrasts)
+2,748
+0.594
+Table S7. Detector constants.
+Symbol
+Role
+Value
+θopen
+episode opens if s1,t ≥θopen
+0.06
+κ
+offset in the accumulator
+0.15
+H
+accumulated evidence to confirm
+3
+η
+area change |∆log |c
+Mt||
+0.2
+W
+quiet frames before closing
+24
+–
+empty predictions that clear the state
+24
+τcall
+call gate on s1,t (C1)
+0.249
+τabs
+objectness-logit gate (A2)
+−2.859
+P
+presence poll, 0.5 s
+12 / 3
+P: 12 frames on SA-V, 3 on LVOS and SeCVOS.
+B. Implementation details
+This section gives the details needed to reproduce the two
+components of the system: the failure detector, which de-
+cides when to call the corrector (Sec. B.1), and one call of
+the corrector, from its input to the correction of the tracker
+(Sec. B.2).
+B.1. Failure detector
+Overview.
+The detector decides when to call the correc-
+tor. It is training-free: it reads quantities that SAM 3 com-
+putes at every processed frame and uses no annotation be-
+yond the initial mask. It has two channels: the mask channel
+C1 operates on frames where SAM 3 predicts a mask, and
+the presence channel A2 on runs of frames where it predicts
+none; the detector that combines them is C1A2.
+B.1.1. Constants
+Table S7 lists all constants; they are the same on every
+benchmark and tracker. A processed frame is a frame on
+which SAM 3 runs: every frame on SA-V (24 fps) and 6
+frames per second on LVOS and SeCVOS. All counts are in
+processed frames; only the presence poll P is set in seconds
+(0.5 s). Thus W = 24 frames span 1 s on SA-V and 4 s on
+LVOS and SeCVOS.
+B.1.2. Signals
+The detector uses seven signals per frame, all from SAM 3.
+Propagation-state evidence V1,t.
+Four of them SAM 3
+computes during propagation anyway, so they cost nothing:
+8
+
+
+• Presence probability pobj
+t
+= σ(ot), from SAM 3’s object-
+ness logit ot: does SAM 3 think object is in the frame?
+• Mask confidence ueff
+t
+which is SAM 3’s own predicted
+IoU of its best mask.
+• Memory confidence mt: how confident SAM 3 was on the
+recent frames it is relying on. Precisely, the mean of the
+confidences ueff of the non-conditioning memory entries
+that SAM 3’s memory selector uses for frame t.
+• Identity continuity ct: does the masked region still look
+like the object did at the start? Precisely, the cosine simi-
+larity between the memory features average-pooled under
+the current mask and those pooled under the first non-
+empty mask of the object. It drops when the mask moves
+to a different-looking object.
+Target-consistency evidence V2,t.
+Three more checks
+whether the current mask is consistent with what SAM 3
+knows about the target, each as a mask IoU (two empty
+masks count as agreeing):
+• Memory check rcond
+t
+: would SAM 3 draw the same mask
+if it trusted only the frames we know are right? Precisely,
+an extra decoder pass on the current frame that attends
+only to the conditioning memory; rcond
+t
+is its mask IoU
+with the current mask.
+• Backward check rback
+t
+: if SAM 3 is still on the right ob-
+ject, its current memory should find the object again in
+the first frame. Precisely, an extra decoder pass on the
+initial frame that uses the current frame’s memory entry
+as its only memory; rback
+t
+is its mask IoU with the given
+initial mask.
+• Hypothesis agreement rhyp
+t
+:
+do SAM 3’s alternative
+masks agree? Precisely, the mean pairwise mask IoU of
+SAM 3’s three candidate masks.
+Scores.
+Each group is summarized by its mean discrep-
+ancy, sk,t =
+1
+|Vk,t|
+P
+v∈Vk,t(1 −v) for k ∈{1, 2}: s1,t is
+propagation-state score and s2,t target-consistency score.
+B.1.3. Mask channel (C1): when SAM 3 shows a mask
+C1 calls the corrector only when there is lasting evidence of
+a problem and the mask visibly changes. It is updated only
+on frames with a non-empty mask, in four steps:
+1. Open. A suspicious stretch (an episode) opens when the
+propagation-state score reaches s1,t ≥θopen.
+2. Accumulate. While the episode is open, each non-empty
+frame adds the amount by which its strongest evidence
+exceeds a margin, δt[max(s1,t, s2,t) −κ]+, to a running
+total At, where δt is the number of processed frames
+since the previous non-empty frame. A visible change
+of the mask, a log-area change |∆log |c
+Mt|| ≥η relative
+to the previous non-empty frame, sets a flag Jt = 1.
+3. Confirm and call. The episode is confirmed at the first
+frame where enough evidence has accumulated and the
+mask has changed (At ≥H and Jt = 1). The corrector
+is called only if the current frame is itself still suspicious
+(s1,t ≥τcall).
+4. Reset. Every confirmation, whether or not it led to a call,
+closes the episode and clears its state, so each confirma-
+tion yields at most one call; a new episode opens at the
+next non-empty frame with s1,t ≥θopen. An uncon-
+firmed episode closes at the first non-empty frame with
+s1,t < θopen that is at least W frames after its last frame
+with s1,t ≥θopen. The whole state is cleared after 24
+consecutive empty masks.
+B.1.4. Presence channel (A2): when SAM 3 has no mask
+When SAM 3 predicts no mask, C1 receives no evidence.
+During a run of empty masks, A2 tests every P frames
+(0.5 s) whether SAM 3’s objectness logit still indicates the
+object, and calls the corrector if ot ≥τabs. The run ends
+only at a non-empty mask or an applied correction, so a
+long empty run is checked repeatedly.
+B.1.5. Constant selection
+All constants are set on SA-V validation and then
+frozen.
+θopen,
+H,
+η
+and κ come from a grid
+search
+on
+SA-V
+validation
+videos
+over
+θopen
+∈
+{0.06, 0.07, 0.08, 0.09, 0.10, 0.12}, H ∈{3, 4, 5}, η ∈
+{0.2, 0.3, 0.4} and κ ∈{0.10, 0.15, 0.20}, maximizing the
+recall of failure episodes. The two thresholds are quantiles
+on SA-V validation: τcall is the value of s1,t above which
+60% of the confirmations lie, and τabs the value of ot above
+which 40% of the presence checks lie.
+B.2. Corrector inference
+This section describes a single corrector call: its input, its
+output, the crop protocol, and how it updates the tracker.
+B.2.1. Input
+Each call shows the corrector at most 22 images in time
+order, followed by the crops it requests:
+• the exemplar: the first frame with the given initial mask,
+plus a zoomed view of the object;
+• up to 16 earlier frames: U = 4 frames sampled uniformly
+over the earlier video, which show the object’s earlier ap-
+pearance, and R = 12 recent frames, which show how
+a failure developed: up to three in the dense window
+[t −∆, t) with ∆= 0.5 s, the rest at intervals of about
+1 s;
+• the full query frame;
+• three later frames in the dense window (t, t + ∆], about
+1/6, 1/3 and 1/2 s after the query, produced by a separate
+copy of the tracker that does not affect the real one. They
+show whether a failure persists.
+Every image shows SAM 3’s predicted mask as an outline,
+not filled, so the object itself stays visible. Each frame is
+resized to a long side of 1,000 pixels and fed as a separate
+9
+
+
+image with a budget of 602,112 pixels per image. Each
+frame is labeled with a time in seconds starting at a random
+offset. The text of the prompt lists the images in order with
+their times, describes the role of each image, states the crop
+protocol and the answer format, and contains no box trails.
+B.2.2. Output
+The final answer is one JSON object inside an <answer>
+tag: the verdict (correct or wrong), whether the ob-
+ject is visible (visible), its box (box 2d, coordinates in
+[0, 1000], zero when not visible), and a right/wrong flag for
+each earlier frame (ctx). correct maps to KEEP; wrong
+with a visible object maps to RESEED with the box; wrong
+with no visible object maps to ERASE.
+B.2.3. Crops
+Crops let the corrector inspect small or ambiguous objects
+at source resolution.
+• Request. Before answering, the corrector must ask for
+one crop of the query frame and may ask for a second,
+written <zoom>[x1,y1,x2,y2]</zoom>.
+• Returned image. Exactly that region, cut from the source-
+resolution query frame with SAM 3’s outline, and resized
+so that its long side is max(640, min(L, 1000)) pixels,
+where L is its source long side, with at most 6× magni-
+fication. The returned turn also states the region in full-
+frame coordinates.
+• Invalid requests. A region whose shorter side is at most
+30 pixels in the 1,000-pixel frame is refused, and a second
+region must have IoU at most 0.9 with the first.
+Skipped calls.
+If SAM 3’s mask is below the model’s vi-
+sual resolution, the call is skipped, since such a mask can-
+not be verified; precisely, if the shorter side of SAM 3’s
+predicted box is below one 32-pixel visual token after the
+query frame is resized for the model (long side 1,000 pix-
+els, then the pixel budget). Calls with an empty mask are
+never skipped.
+B.2.4. Commitment
+Decoding is greedy (bf16, no thinking mode). A correction
+is committed only if the corrector is confident that SAM 3 is
+wrong: the verdict confidence ℓt is the mean log-probability
+of the tokens of the verdict value (wrong) in the final turn,
+and a correction requires p = exp(ℓt) ≥τ = 0.9.
+RE-
+SEED additionally requires a valid box with IoU below 0.5
+to SAM 3’s current predicted box (taken as 0 if the mask
+is empty), since a closer box would change the track little;
+ERASE requires a non-empty current mask. Each call makes
+at most one correction.
+B.2.5. Tracker update
+RESEED passes the box to SAM 3 as a box prompt; ERASE
+passes an empty mask. The prompted frame becomes a con-
+ditioning frame of SAM 3, like the initial frame; the cached
+prediction for that frame is discarded, all earlier memory is
+kept, and propagation resumes from that frame. Because of
+the later frames, the output for a frame is final 0.5 s later:
+the system runs online with a fixed 0.5 s delay.
+C. Failure-detection analysis
+This section evaluates the failure detector C1A2 (Sec. B.1),
+which decides when to call the corrector. It has two chan-
+nels. While SAM 3 shows a mask, the mask channel C1
+accumulates evidence that the mask is wrong and calls the
+corrector once the evidence is strong and the mask visibly
+changes. While SAM 3 shows no mask, the presence chan-
+nel A2 checks regularly whether SAM 3 still sees a sign
+of the object. The detector’s constants were fitted once on
+SA-V val and are kept unchanged for every result below.
+We evaluate the detector by three criteria: whether its
+calls coincide with failures (precision), how many failures
+it reaches (recall), and how early it reaches them. Beyond
+the placement of calls, we analyze how early the detector
+fires (Sec. C.2), how it compares with simpler detectors
+(Sec. C.3), what each component contributes (Sec. C.4),
+how sensitive it is to its constants (Sec. C.5), whether it
+transfers to other trackers without refitting (Sec. C.6), and
+how its calls perform in closed loop (Sec. C.7).
+C.1. Evaluation protocol
+Except in Sec. C.7, we replay SAM 3’s stored predictions
+without any correction, so that every detector is scored on
+exactly the same predictions, and compare the detector’s
+calls with the annotation.
+Failures.
+Let Mt be the annotated mask and c
+Mt SAM 3’s
+mask on an annotated frame t. SAM 3 fails at t if the ob-
+ject is present and IoU(c
+Mt, Mt) < 0.5, or if the object is
+absent and c
+Mt̸ = ∅. A failure episode is a maximal run of
+consecutive failing annotated frames. A persistent failure
+is an episode lasting at least 1 s; we focus on these because
+shorter episodes often resolve by themselves, while persis-
+tent ones are the failures a correction must fix.
+Scores.
+Since only annotated frames can be checked, a
+call is scored at the first annotated frame at or after it, i.e.
+the frame that a correction would change.
+• Precision: fraction of calls made while SAM 3 is failing.
+• Recall: the fraction of persistent failures that receive at
+least one call.
+• Recall within 1 s: the fraction of persistent failures that
+receive a call within 1 s of their start.
+• Delay: the time from the start of a persistent failure to its
+first call.
+10
+
+
+Table S8. Detection timing on persistent failures: recall within
+1 s of onset, for the detector and for as many random calls, and
+quantiles of the delay from onset to the first call (a negative delay
+means that the call came before the first failing annotated frame).
+Recall within 1 s (%) Delay quantile (s)
+Benchmark Detector
+detector
+random
+25%
+50% 75%
+SA-V test
+C1A2
+84.5
+57.2
+−0.04 0.04 0.21
+Dual-Agent
+73.6
+60.6
+0.00
+0.13 0.29
+LVOS v2
+C1A2
+67.5
+33.7
+0.00
+0.33 0.67
+Dual-Agent
+50.3
+23.2
+0.33
+0.67 1.17
+SeCVOS
+C1A2
+65.0
+44.1
+0.00
+0.33 0.67
+Dual-Agent
+55.0
+33.1
+0.33
+0.33 1.33
+Comparison with random calls.
+A detector that calls
+more often finds more failures, even if its calls are placed
+no better than chance. We therefore compare every detec-
+tor with random calls: for each object, the same number of
+calls placed at random frames, averaged over 1,000 random
+draws. A detector places its calls well if it beats random
+calls of the same number.
+Dual-Agent trigger.
+For comparison we replay the trig-
+ger of Dual-Agent [2] as released: an occlusion check every
+12 frames, a reappearance check, and a rule on the variance
+of SAM 3’s predicted IoU.
+C.2. Detection timing
+C1A2 usually calls the corrector within a fraction of a sec-
+ond of failure onset.
+A call early in a failure is worth more than a late one:
+the longer SAM 3 tracks the wrong object, the more of the
+wrong appearance it stores in its memory, and the more
+frames are already lost. Tab. S8 reports the recall within
+1 s of the failure’s start and the delay of the first call. The
+main paper shows the full curves.
+Findings.
+On every benchmark, C1A2 calls the correc-
+tor within 1 s of the start of most persistent failures, 21–34
+points more than random calls of the same number. On SA-
+V and LVOS, its recall within 1 s even exceeds the recall
+that random calls reach over the whole failure (Tab. S12).
+The median delay is one processed frame on SA-V and two
+on LVOS and SeCVOS, so the corrector usually sees a fail-
+ure before SAM 3 has stored much of the wrong object in
+its memory. On SeCVOS, C1A2 and the Dual-Agent trig-
+ger reach about the same recall over the whole failure, but
+C1A2 reaches it earlier: it finds more failures within 1 s, and
+at the 75th percentile its first call comes at half the delay.
+C.3. Comparison with simpler detectors
+At the same number of calls, C1 finds more failures than any
+simpler rule, and C1A2 is more precise than periodic calls.
+We compare C1A2 with two simpler rules that read the
+same SAM 3 outputs. Each rule has one setting (a thresh-
+old or a period) that controls how often it calls. We vary
+this setting over its whole range (Fig. S4) and also read it
+at exactly the number of calls that C1A2 makes on each
+benchmark, interpolating linearly between the two nearest
+settings (Tab. S9).
+• Periodic: a call every k frames, with or without a mask.
+• Mask confidence: a call on every frame with ueff
+t
+below a
+threshold.
+Mask confidence, like C1, can only act on frames where
+SAM 3 shows a mask, so we compare the two on the per-
+sistent failures that have a mask (Fig. S4).
+C1 finds the most failures.
+Over the whole range of calls,
+C1’s curve lies above every simpler rule on all three bench-
+marks (Fig. S4), and the best of them needs 1.7 to 2.7 times
+as many calls to reach C1’s recall. Two properties of C1
+explain this. First, C1 reads more evidence than SAM 3’s
+confidence: its target-consistency checks catch failures in
+which SAM 3 is confident but follows the wrong object.
+Even its propagation-state score s1, which includes mask
+confidence, separates failing from correct masks better than
+mask confidence alone on every benchmark and tracker
+(Tab. S13). Second, C1 accumulates evidence over frames,
+so a failure whose signals are only moderately raised, but
+stay raised, is still confirmed.
+C1A2 against periodic calls.
+At the same number of
+calls, C1A2 is more precise than periodic calls on all three
+benchmarks, several times more on SA-V and LVOS, where
+it also finds more persistent failures (Tab. S9). Periodic calls
+do not look at SAM 3’s state: they land on failing and cor-
+rect frames alike, so most of them land on frames where
+SAM 3 is correct. C1A2 calls only when there is evidence
+of a failure: C1 when evidence has accumulated over an
+episode and the mask has visibly changed, and A2 when
+SAM 3 shows no mask although its objectness indicates that
+the object is still in view. Precise calls matter in closed loop,
+because every call on a correct frame gives the corrector a
+chance to damage a correct track.
+C.4. Component ablation
+Both
+evidence
+groups
+help,
+but
+in
+different
+ways:
+target-consistency evidence s2 mainly adds coverage,
+propagation-state evidence s1 makes the calls precise, and
+the presence channel finds failures that the mask channel
+cannot see.
+11
+
+
+102
+103
+104
+calls
+0
+20
+40
+60
+80
+100
+recall (%)
+SA-V test
+102
+103
+104
+calls
+LVOS v2
+102
+103
+104
+calls
+SeCVOS
+C1
+Mask confidence
+Periodic
+Figure S4. Recall against number of calls for persistent failures with a non-empty mask. Each curve sweeps one rule’s threshold or
+period; dot and vertical line: C1 as deployed.
+Table S9. Periodic calls vs. C1A2 at the number of calls of C1A2:
+precision and recall (%) of persistent failures. Bold: best.
+SA-V test LVOS v2 SeCVOS
+Detector
+P
+R
+P
+R
+P
+R
+Periodic 13
+74
+9
+48 25
+91
+C1A2
+44
+86 58
+79 34
+76
+Table S10. Component ablation, pooled over the three bench-
+marks (refitted on SA-V val).
+Removed
+∆Calls (%)
+∆R
+∆P
+Target consistency s2
+−20.6
+−13.97
+−1.09
+Propagation state s1
+−0.4
+−7.76
+−3.44
+Area change
++39.8
++7.07
+−2.61
+Presence channel A2
+−61.2
+−24.48
++9.87
+C1 combines two groups of evidence (Sec. B.1):
+propagation-state evidence s1, built from SAM 3’s own
+confidence in its current prediction, and target-consistency
+evidence s2, built from extra checks of whether the current
+mask agrees with what SAM 3 knows about the target. It
+also requires a visible change of the mask area before it
+calls. We remove one of these parts, or the presence chan-
+nel A2, refit the thresholds of the rest on SA-V val as for the
+full detector, letting the number of calls change, and report
+the change in the number of calls, in recall and in precision,
+pooled over SA-V test, LVOS and SeCVOS (Tab. S10).
+Findings.
+Target-consistency evidence s2 mainly adds
+coverage: without it, the detector calls less often and finds
+many fewer persistent failures. Propagation-state evidence
+s1 makes the calls precise: without it, the detector makes as
+many calls, but fewer of them land on failures and it finds
+fewer persistent failures. This matches its role as the fi-
+nal check before a call, which requires the current frame
+itself to look suspicious (s1,t ≥τcall). The area-change
+rule saves calls and keeps the detector precise: without it,
+the extra failures the detector finds cost 39.8% more calls at
+lower precision. The presence channel A2 covers the fail-
+ures where SAM 3 has lost the object and shows no mask,
+which C1 cannot measure.
+C.5. Sensitivity to the constants
+C1A2’s results do not depend on the exact values of θopen,
+κ and W; η balances precision and recall.
+The episode constants control when an episode opens
+(θopen), how much evidence a frame adds (κ), when an
+unconfirmed episode closes (W), and how large a mask
+change must be to count (η). We vary one of them at a time
+and keep the others at their values in Tab. S7. Each variant
+is refitted on SA-V val like the deployed detector, so that
+it makes the same number of confirmations (Tab. S11); un-
+like the component ablation (Sec. C.4), where the number
+of calls is free, the variants therefore differ only in which
+episodes they confirm.
+Over a wide range of θopen, κ and W, precision and re-
+call stay close to those of the deployed detector on all three
+benchmarks. The area-change constant η sets how much
+the mask area must change before an episode can be con-
+firmed. Requiring a change makes the calls more precise:
+compared with the rule switched off (η = 0), the deployed
+value η = 0.2 gains 6 points of precision on SA-V and
+LVOS. Among all tested values, η = 0.2 gives the high-
+est precision on SA-V and the highest recall on LVOS and
+SeCVOS, and no other value matches it in both precision
+and recall on all three benchmarks. The value fitted on SA-
+V val is therefore also the best balance on the test sets.
+12
+
+
+Table S11. Episode constants varied one at a time: range of pre-
+cision and recall (%).
+SA-V test
+LVOS v2
+SeCVOS
+Setting
+prec.
+rec.
+prec.
+rec.
+prec.
+rec.
+Deployed
+44
+86
+58
+79
+34
+76
+θopen ∈[0.03, 0.12] 43–44 84–88 57–59 76–80 34–35 74–76
+κ ∈[0.05, 0.30]
+41–45 84–88 55–60 77–80 34–35 70–78
+W ∈[6, 72]
+43–44 84–87 57–58 76–79
+34 74–77
+η = 0 (rule off)
+38
+90
+52
+78
+34
+75
+η ∈[0.1, 0.3]
+41–44 83–90 55–60 78–79 34–35 74–76
+η ∈[0.4, 0.5]
+37–39 74–81
+59 70–75
+35 72–73
+0.1
+0.4
+0.7
+precision
+SAM 3
+SA-V test
+LVOS
+SeCVOS
+0.1
+0.4
+0.7
+precision
+SAM 2.1
+0.5
+0.7
+0.9
+0.1
+0.4
+0.7
+precision
+SeC
+0.5
+0.7
+0.9
+0.5
+0.7
+0.9
+recall of failures lasting 
+1 s
+C1A2 (ours)
+Dual-Agent
+random calls
+Figure S5. Failure localization and tracker transfer. Precision
+against recall of persistent failures. Arrows connect each detec-
+tor’s random baseline with the same number of calls (circle) to its
+precision and recall. C1A2 uses unchanged parameters.
+C.6. Transfer to SAM 2.1 and SeC
+Without refitting, C1A2 beats random calls on two other
+trackers, although the most informative single signal
+changes from tracker to tracker.
+C1A2 reads only signals that every SAM 2-family
+tracker computes.
+We therefore apply it, with SAM 3’s
+constants and thresholds unchanged, to the predictions of
+SAM 2.1 (Hiera-L) and SeC on the same three test sets
+(Tab. S12 and Fig. S5). SeC uses SAM 2.1’s prediction
+heads with a retrained memory.
+Findings.
+On every tracker and benchmark, C1A2 has
+higher precision and recall than random calls of the same
+number, with the largest margins on LVOS. Its precision
+also lies above the 97.5th percentile of the 1,000 random
+draws in every case.
+Signals that carry the transfer.
+Table S13 shows how
+well each signal alone separates failing from correct pre-
+dictions (failure AUROC), for every tracker, on annotated
+frames with a non-empty prediction. The strongest single
+signal differs between trackers. For SAM 3 and SAM 2.1,
+the propagation-state signals are most informative, led by
+the presence probability on SA-V and LVOS.
+For SeC, whose memory is retrained, the consistency
+checks work better, and the memory check is the strongest
+signal on SA-V and LVOS. The scores s1 and s2, which
+combine the signals of each group, outperform most sin-
+gle signals, and on SeC the target-consistency score s2 is
+clearly stronger than s1 on SA-V and LVOS. Their maxi-
+mum, which C1 accumulates, outperforms every single sig-
+nal in seven of the nine columns. Because C1A2 combines
+several signals and both evidence groups, it does not de-
+pend on any single tracker-specific signal, which is why it
+transfers well.
+C.7. Closed-loop evaluation with oracle corrector
+When corrections change the tracker’s memory, C1A2 still
+sends most of its updates to failing predictions and corrects
+more long failures than random calls.
+Setup.
+So far, SAM 3’s predictions were replayed with-
+out corrections. In the real system, each correction changes
+SAM 3’s memory and therefore all later predictions, includ-
+ing the signals the detector reads. To test the detector in this
+closed loop independently of the corrector’s quality, we an-
+swer every call with an oracle corrector that has access to
+the annotation and feed its correction back into SAM 3: if
+the object is present, it writes the annotated mask (a mask
+write, also when SAM 3 was already right); if the object
+is absent and SAM 3 shows a mask, it erases it; otherwise
+nothing happens (a no-op). A mask write or an erasure is
+an update. We compare C1A2 with random calls (the same
+number per object) under the same oracle (Tab. S14).
+Findings.
+On every benchmark, 50–60% of C1A2’s up-
+dates are made on a failing prediction, more than twice the
+fraction for random calls (Tab. S14). C1A2 also corrects
+more failures than random calls at every length, and longer
+failures more often (Fig. S6, right).
+The evidence scores keep working after corrections: on
+the corrected runs, s1, s2 and their maximum, which C1
+accumulates, separate failing from correct masks about as
+well as on SAM 3 alone (Fig. S6, left). With the frames
+on which a correction is applied left out, the AUROC is
+0.78–0.86 for s1, 0.78–0.85 for s2 and 0.78–0.86 for their
+maximum.
+13
+
+
+Table S12. Transfer to other trackers with SAM 3’s constants: precision and recall (%). Gray: random calls of the same number. Bold:
+C1A2 above random.
+SA-V test
+LVOS v2
+SeCVOS
+Tracker
+Precision
+Recall
+Precision
+Recall
+Precision
+Recall
+SAM 3
+44 (25)
+86 (72)
+58 (29)
+79 (57)
+34 (25)
+76 (68)
+SAM 2.1
+45 (32)
+87 (81)
+63 (36)
+91 (69)
+57 (44)
+89 (84)
+SeC
+55 (38)
+75 (66)
+61 (32)
+75 (53)
+49 (33)
+77 (74)
+Table S13. Failure AUROC of each signal. Bold: best per column; underlined: best single signal; s1, s2: evidence scores; max(s1, s2):
+evidence accumulated by C1.
+SAM 3
+SAM 2.1
+SeC
+Signal
+SA-V
+LVOS
+SeCVOS
+SA-V
+LVOS
+SeCVOS
+SA-V
+LVOS
+SeCVOS
+Propagation-state evidence V1
+Mask confidence ueff
+t
+0.835
+0.851
+0.763
+0.833
+0.776
+0.746
+0.752
+0.714
+0.746
+Presence probability pobj
+t
+0.841
+0.856
+0.762
+0.837
+0.853
+0.749
+0.794
+0.756
+0.714
+Identity continuity ct
+0.826
+0.828
+0.780
+0.802
+0.793
+0.771
+0.816
+0.747
+0.731
+Memory confidence mt
+0.826
+0.833
+0.728
+0.823
+0.768
+0.714
+0.745
+0.710
+0.713
+Target-consistency evidence V2
+Memory check rcond
+t
+0.824
+0.816
+0.714
+0.816
+0.757
+0.734
+0.844
+0.780
+0.661
+Backward check rback
+t
+0.764
+0.740
+0.665
+0.778
+0.726
+0.707
+0.802
+0.737
+0.701
+Hypothesis agreement rhyp
+t
+0.820
+0.832
+0.753
+0.829
+0.838
+0.763
+0.748
+0.754
+0.746
+s1
+0.858
+0.873
+0.783
+0.852
+0.820
+0.766
+0.817
+0.764
+0.750
+s2
+0.863
+0.860
+0.790
+0.858
+0.839
+0.787
+0.875
+0.830
+0.741
+max(s1, s2)
+0.868
+0.868
+0.799
+0.860
+0.844
+0.788
+0.878
+0.833
+0.745
+Table S14. Closed loop with an oracle corrector: updates on a
+failing prediction, precision (%).
+Calls from
+SA-V test
+LVOS v2
+SeCVOS
+C1A2
+50
+53
+60
+Random
+22
+12
+16
+D. Additional recovery results
+This section analyzes the complete system with the final
+corrector (Sec. 3.1.2). When the failure detector requests an
+inspection, the corrector verifies SAM 3’s current predic-
+tion, requests one or two zoomed crops of the query frame,
+and proposes one action: KEEP, RESEED with a corrected
+target box (a re-detection), or ERASE. Self-gated commit-
+ment applies a corrective action only if the verdict confi-
+dence p reaches the commit threshold, p ≥τ = 0.9.
+We report the system’s cost (Sec. D.1), how the gate se-
+lects corrections (Sec. D.2), what each part of the correc-
+tor’s training contributes (Sec. D.3), how active zoom con-
+tributes (Sec. D.4), how the corrector generalizes (Sec. D.5),
+and qualitative examples (Sec. D.6). All J&F values come
+from the official scorers.
+D.1. Efficiency
+Our system is faster than Dual-Agent, uses fewer FLOPs
+and is more accurate.
+Setup.
+We run SAM 3 alone, Dual-Agent and our sys-
+tem on the full SA-V test set, each on one RTX PRO 6000
+(Blackwell), and measure the wall-clock time per video,
+and the nominal FLOPs of all models per video (Tab. S15).
+Dual-Agent checks SAM 3 with an 8B reasoning verifier
+and corrects it with a 4B model; our system uses a single
+4B corrector. Our corrector and Dual-Agent’s verifier are
+both served by vLLM in bf16.
+Findings.
+Our system is 3.3 times faster than Dual-Agent
+while being more accurate. The difference lies in where
+the computation goes. Our corrector reads up to 22 images
+and two crops per call (Sec. B.2); the frames are encoded
+in parallel, each crop adds one short turn, and the answer
+is a short structured output. Dual-Agent’s verifier generates
+a long reasoning chain, and autoregressive decoding pro-
+cesses one token at a time. It also needs 2.6 times less GPU
+memory (18.4 vs 47.1 GiB) and fits on a 24 GB card. The
+failure detector itself adds only 18 ms per frame.
+14
+
+
+0.5
+0.6
+0.7
+0.8
+0.9
+1.0
+AUROC, failing vs. correct masks (0.5 = chance)
+SeCVOS
+LVOS v2
+SA-V test
+s1
+0.88
+s2
+0.86
+max
+0.87
+s1
+0.85
+s2
+0.83
+max
+0.84
+s1
+0.79
+s2
+0.78
+max
+0.79
+(a) Failure AUROC after corrections
+s1
+s2
+max(s1, s2)
+SAM 3 alone
+0
+25
+50
+75
+100
+failures that receive a correction (%)
+27% vs 10%
+65% vs 27%
+79% vs 62%
+14% vs 5%
+28% vs 12%
+66% vs 26%
+32% vs 15%
+59% vs 37%
+47% vs 44%
+(b) Failures that receive a correction, by length
+1 frame
+2 3
+4 (
+0.67 s)
+random calls
+Figure S6. Diagnosis on corrected trajectories (C1A2 with the oracle). Left: failure AUROC of s1, s2 and max(s1, s2) on the corrected
+run (95% intervals); gray tick: SAM 3 alone. Right: fraction of failures that receive a correction, by length; hatched: random calls.
+Table S15.
+System cost on SA-V test, one GPU per system.
+TFLOP: nominal, per video. GPU GiB: peak memory with all
+models loaded in PyTorch, without a serving engine. Bold: better
+of the two self-correcting systems.
+System
+s/video
+TFLOP
+GPU GiB
+J&F
+SAM 3 alone
+78.0
+5,410
+6.2
+84.4
+Dual-Agent [2]
+410.1
+8,641
+47.1
+81.7
+Ours
+122.7
+7,146
+18.4
+85.6
+D.2. Self-gated commitment
+The corrector’s confidence predicts whether a correction
+will help, so the gate p ≥0.9 keeps mainly helpful cor-
+rections.
+Setup.
+To relate the confidence p to the effect of a cor-
+rection, we also need the corrections that the gate would
+reject. We therefore run the final model ungated, applying
+every correction it proposes, on SA-V test and LVOS v2
+val. For each correction we measure the change in J of the
+target around the corrected frame: on SA-V from the last
+annotated frame before the correction to the next one, and
+on LVOS from the frame before to the corrected frame. A
+correction helps if J rises by more than 0.05 and hurts if J
+falls by more than 0.05.
+Findings.
+The more confident the corrector is, the more
+likely its correction helps: the share of helping corrections
+grows steadily with p on both benchmarks, and most cor-
+rections with p > 0.95 help (Fig. S7). The AUROC, i.e. the
+probability that a random helping correction has a higher
+confidence than a random hurting one, is 0.73 on SA-V and
+.5-.7
+.7-.8
+.8-.9 .9-.95 .95-1
+verdict confidence p
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+help / (help + hurt)
+SA-V test
+.5-.7
+.7-.8
+.8-.9 .9-.95 .95-1
+verdict confidence p
+LVOS v2 val
+Figure S7.
+Fraction of helpful corrections by verdict confi-
+dence: helping corrections among helping and hurting ones in
+the ungated runs, with Wilson 95% intervals. Dashed: threshold
+p = 0.9.
+0.77 on LVOS (Tab. S18), and the confidence separates the
+two for re-detections and erasures alike. The gate there-
+fore keeps mainly helpful corrections: among the correc-
+tions with p ≥0.9, those that help outnumber those that
+hurt two to one on SA-V and 2.6 to one on LVOS.
+D.3. Training ablations
+The verdict loss keeps the confidence calibrated, which
+makes the gate effective; identity contrasts teach the cor-
+rector to recognize the target by its appearance.
+Setup.
+The final corrector is trained in three stages
+(Sec. A): stage 1 teaches the verdict and the actions, stage 2
+the crop requests, and stage 3 refines the whole dialogue
+with a reward on the final answer. We train three variants,
+each with one component removed:
+• Without verdict loss. The stage-3 reward scores only the
+visibility and box, so the final model is also trained with a
+15
+
+
+Table S16. Ablations of the final model (J&F, gated at p ≥0.9
+unless stated).
+Corrector
+SA-V test
+LVOS v2 val
+Final model
+85.6
+89.8
+without the gate
+81.3
+87.7
+Without verdict loss
+84.8
+89.2
+Without zoom
+84.8
+89.7
+SAM 3 alone
+84.4
+88.2
+Table S17. Identity contrasts in stage 1 (J&F, gated at p ≥0.9).
+Stage-1 corrector
+SA-V test
+LVOS v2 val
+With identity contrasts
+85.1
+89.3
+Without identity contrasts
+84.9
+88.4
+Table S18. Confidence quality on the ungated runs. ECE: cali-
+bration error of the verdict confidence; Help: AUROC of the con-
+fidence for helping vs. hurting corrections.
+SA-V test
+LVOS v2 val
+Corrector
+ECE↓Help↑ECE↓Help↑
+Final model
+0.053
+0.727
+0.107
+0.774
+Without verdict loss 0.243
+0.621
+0.409
+0.481
+Without zoom
+0.061
+0.666
+0.090
+0.677
+cross-entropy loss on its verdict (the verdict loss), which
+ties its confidence to how often the verdict is correct. This
+variant drops that loss (λv = 0 in Eq. (S5)).
+• Without zoom. Stages 2 and 3 use the same examples with
+all crop turns removed; the corrector answers from the full
+frames only.
+• Without identity contrasts.
+Stage 1 is trained without
+the identity contrasts (Sec. A.2.5), which are replaced by
+other examples at equal corpus size; this variant is com-
+pared with the stage-1 model.
+We evaluate every model in closed loop with gate
+(Tabs. S16 and S17). We also measure how well its confi-
+dence is calibrated, i.e. how closely p matches the fraction
+of correct verdicts (Tab. S18). A verdict is correct if it says
+wrong exactly when SAM 3 is failing; ECE is the average
+gap between confidence and accuracy over ten confidence
+bins. We also report how well confidence separates helping
+from hurting corrections (Help, the AUROC of Sec. D.2),
+which is what the gate relies on. We measure both on the
+ungated runs, so that the gate does not filter the answers.
+The gate needs a calibrated confidence.
+The gate ap-
+plies a correction only when p is high, which is effective
+only if a high p indicates a likely correct verdict. The final
+model uses its confidence this way: it also proposes correc-
+tions in doubtful cases but assigns them a low p, leaving the
+decision to the gate. Without the gate, 452 answers on SA-
+V become corrections. The model assigns p ≥0.9 to 129
+of them. With the gate, the closed loop applies 80 correc-
+tions, fewer than 129 because later calls change once fewer
+corrections are applied. The gate raises J&F by 4.3 on SA-
+V and 2.1 on LVOS compared with applying every correc-
+tion (Tab. S16). With the gate, the final model outperforms
+SAM 3 alone on both benchmarks.
+The verdict loss keeps the confidence calibrated.
+When
+stage 3 uses the reward alone, the corrector becomes over-
+confident: 82% of its answers on SA-V have p ≥0.9,
+against 26% for the final model, and its ECE is 3.8–4.6
+times higher (Tab. S18). Its confidence also loses the infor-
+mation the gate relies on: it separates helping from hurting
+corrections less well, and on LVOS no better than chance.
+The verdict loss preserves both properties, so the gate can
+select the helpful corrections, and the final model outper-
+forms the variant without the verdict loss on both bench-
+marks (Tab. S16).
+Identity contrasts teach recognition by appearance.
+In
+an identity switch, SAM 3 moves from the target to a
+similar-looking object. The frames alone cannot reveal the
+error; only the exemplar, the annotated view of the target
+given at initialization, shows which of the two objects is
+the target. Identity contrasts are stage-1 training examples
+that force the corrector to use the exemplar: the same query
+frame appears twice, once with the target’s exemplar and
+once with the look-alike’s, and the two copies have opposite
+answers (Fig. S1c,d). In closed loop, identity contrasts im-
+prove J&F on both benchmarks, most on LVOS (Tab. S17).
+Since J&F mixes identity errors with all other failures,
+we also test this ability directly. The test uses annotated
+frames from LVOS v2 val, SA-V val or SA-V test (125
+videos) in which the target and a second annotated object
+are both visible. The corrector receives the exemplar of one
+of the two objects and, as at deployment, the earlier frames,
+the query frame and the later frames; no mask is drawn on
+any frame, so the tracker’s output cannot reveal the answer.
+The frames are the same for both exemplars, so only the
+exemplar can tell the corrector which object is the target.
+We compare the log-probabilities that the corrector as-
+signs to the two annotated boxes and take the higher one as
+its choice. A test is passed if the corrector chooses the first
+object when given its exemplar and the second object when
+given the other exemplar, i.e. if its choice follows the ex-
+emplar (Fig. S8). Identity contrasts raise the pass rate from
+68.1% to 74.6% overall (Tab. S19). The gain is largest, from
+46.8% to 58.4%, on the hardest tests: the two objects are of
+the same kind (same object category), and choosing the ob-
+ject closer to the exemplar in position or size would give
+16
+
+
+(a)
+Exemplar of green object
+Exemplar of blue object
+Query frame
+Same kind, position decides
+With identity contrasts:
+  green ex. 
+ green,  blue ex. 
+ blue  
+Without:
+  green ex. 
+ blue,  blue ex. 
+ blue  
+(b)
+Position and size do not decide
+With identity contrasts:
+  green ex. 
+ green,  blue ex. 
+ blue  
+Without:
+  green ex. 
+ blue,  blue ex. 
+ blue  
+(c)
+Same kind, position and size do not
+decide
+With identity contrasts:
+  green ex. 
+ green,  blue ex. 
+ blue  
+Without:
+  green ex. 
+ green,  blue ex. 
+ green  
+Figure S8. Identity tests. The corrector sees one object’s exemplar and the bare query frame; it passes if its choice follows the exemplar.
+Without identity contrasts, it picks the same object for both exemplars.
+Table S19. Identity test: tests passed (%) by the stage-1 corrector
+with and without identity contrasts.
+Tests
+N
+with
+without
+All
+894
+74.6
+68.1
+Same kind
+486
+63.1
+55.7
+Position and size do not decide
+245
+69.0
+58.5
+and same kind
+158
+58.4
+46.8
+the wrong answer, so only appearance can decide. With-
+out identity contrasts, the corrector often chooses the same
+object for both exemplars.
+D.4. Active zoom
+Zoom gives the corrector the resolution that small objects
+require: it places its crops on the target, the corrections it
+makes from them are reliable, and the gate becomes more
+selective.
+Setup.
+The corrector receives every frame downscaled to
+a fixed pixel budget (Sec. B.2). For an object that covers a
+small part of the frame, this leaves too few pixels to verify
+its identity or to localize it. Zoom lets the corrector request
+crops of the query frame at source resolution, enlarged up
+to 6×. We assess zoom by ablation (Sec. D.3) and by an-
+alyzing every correction that the gated final model applies,
+labeled by its action and by whether the requested crop cov-
+ers at least half of the annotated target.
+Crops on the target yield reliable corrections.
+A crop
+helps only if it shows the object to be judged. On LVOS, the
+crop covers at least half of the annotated target in 79% of the
+calls in which the target is present. The corrections made
+from these crops are reliable. When the crop shows the tar-
+get, the corrector re-detects it, and 26 of 30 re-detections
+help on LVOS and 13 of 15 on SA-V. When the target has
+left the view, the corrector erases SAM 3’s mask, and these
+erasures help or leave J unchanged in all 27 cases on LVOS
+and in 15 of 18 on SA-V. Figures S9 and S10 show exam-
+ples: in each, the crop enlarges an object that is too small to
+judge in the full frame, either the target or the wrong object
+that SAM 3 follows.
+The gains carry over to the full system.
+In closed loop,
+zoom adds 0.8 J&F on SA-V (Tab. S16). Zoom also makes
+the confidence more useful to the gate. Both models are
+similarly well calibrated, but with zoom the confidence sep-
+arates helping from hurting corrections better, with AUROC
+0.73 instead of 0.67 on SA-V and 0.77 instead of 0.68 on
+17
+
+
+Table S20. Closed-loop recovery on other trackers (J&F).
+Tracker
+SeCVOS
+LVOS v2 val
+SAM 2.1
+58.2
+84.1
++ ours
+73.6
+86.3
+SeC
+70.0
+86.5
++ ours
+76.5
+87.4
+LVOS (Tab. S18). The gate therefore admits a more reliable
+set of corrections.
+D.5. Generalization
+Without retraining or refitting, our detector and corrector
+improve SAM 2.1 and SeC on both benchmarks.
+Setup.
+The corrector is trained exclusively on SAM 3 tra-
+jectories, and the detector’s constants are fitted on SAM 3.
+We apply the detector, the corrector and self-gated commit-
+ment unchanged to SAM 2.1 (Hiera-L) and to SeC, which
+pairs SAM 2.1’s prediction heads with a retrained memory.
+Findings.
+Both trackers improve on SeCVOS and LVOS
+v2 val (Tab. S20).
+The largest gain is for SAM 2.1 on
+SeCVOS (+15.4 J&F), so that SAM 2.1 with our system
+surpasses SeC alone, despite an 11.8-point gap between the
+two trackers. SeC gains 6.5 J&F on SeCVOS, although its
+memory already incorporates vision-language reasoning.
+Why the system transfers.
+Both components interface
+with the tracker only through quantities that every SAM 2-
+family tracker exposes. The detector reads the objectness
+logit, the predicted mask IoU and the memory features
+(Secs. B.1 and C.6). The corrector receives the predicted
+mask, rendered as an outline on the frames, and acts through
+a box prompt or an empty-mask prompt. Neither compo-
+nent uses SAM 3-specific features, so the tracker can be
+replaced without retraining.
+D.6. Qualitative examples
+The examples illustrate the mechanism of Sec. D.4: in each
+success, one or two crops resolve a target or a wrong object
+that is too small to judge in the downscaled frame.
+Figures S9 to S11 compare SAM 3 alone with our sys-
+tem on five objects from LVOS and SeCVOS; the caption
+of Fig. S9 describes the layout. Examples (a)–(d) cover the
+main correction types: re-detection after a scene cut, erasure
+of a spurious mask, recovery from a switch to a look-alike,
+and re-detection of a very small target. Example (e) shows
+a case of occlusion by a look-alike.
+• (a) Re-detection after a cut. The car reappears after a
+scene cut, covering 1.5% of the frame, and SAM 3 does
+not re-acquire it (IoU 0.00). The corrector crops the car
+and issues RESEED; the track recovers (IoU 0.93, then
+0.98). J&F: 58.5 →98.8.
+• (b) Erasure of a spurious mask. After the target leaves the
+view, SAM 3 places a small mask on a spectator. The crop
+shows a different person, and the corrector issues ERASE.
+J&F: 64.2 →86.3.
+• (c) Recovery from a look-alike switch. After a cut, SAM 3
+follows the other LEGO figure (IoU 0.00). The correc-
+tor crops both figures and issues RESEED with a box on
+the target, which the track then follows (IoU 0.80–0.90).
+J&F: 27.2 →54.4.
+• (d) Re-detection of a very small target. The e-scooter cov-
+ers 0.2% of the frame and is lost by both systems. The
+crop resolves it, and the corrector issues RESEED (IoU
+0.85, then 0.88). J&F: 50.1 →87.0.
+• (e) Occlusion by a look-alike. The foal is occluded by
+an adult zebra and annotated absent; the crop shows only
+the adults, and the corrector re-seeds on an adult (orange
+frame). After the foal reappears, a later corrector call re-
+turns the track to it, 31 s later. J&F: 91.3 →60.3.
+18
+
+
+Figure S9. SAM 3 alone (top row, red) vs. our system (bottom row, blue), with our corrector’s zoom. Dashed white line: annotated
+target. Bar under each tile: mask IoU (green ≥0.5, red < 0.5), or, for a target annotated absent, whether a mask is shown. Green column
+header and arrow: the frame at which our corrector’s act is applied, with the action and the verdict confidence p (re-detect and new box:
+RESEED; erase: ERASE). Blue strip: our corrector’s turns at the act: the zoom regions it asked for (yellow, numbered), the crops it received,
+and its answer. Below each example: dataset, object and per-object J&F. (a) Re-detection of a small car after a scene cut. (b) Erasure of a
+small mask on another person after the target has left the view.
+19
+
+
+Figure S10. More examples, as in Fig. S9. (c) After a switch to a look-alike, two crops separate the target from the look-alike, and the
+corrector re-seeds on the target. (d) Re-detection of a target covering 0.2% of the frame.
+20
+
+
+Figure S11. A hard case, as in Fig. S9. (e) While the target (a zebra foal) is occluded, the crop shows only the adults and the corrector
+re-seeds on an adult zebra (orange). A later call, with two crops, places a new box on the foal (green), and the track follows it again.
+21

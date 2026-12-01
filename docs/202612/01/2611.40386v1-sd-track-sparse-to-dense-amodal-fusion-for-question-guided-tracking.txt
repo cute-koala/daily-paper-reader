@@ -1,0 +1,2267 @@
+SD-Track: Sparse-to-Dense Amodal Fusion for Question-Guided Tracking
+Minseon Park1†
+Changwoo Jeon2†
+Jian Kim3†
+Inhong Paek4†
+Jaeyun Shin5
+Jong Chul Ye5∗
+1Sungkyunkwan University
+2Yonsei University
+3Soongsil University
+4UC Berkeley
+5KAIST
+Time →
+Initial
+0.0 s
+Crossing
+10.0 s
+Occlusion
+11.0 s
+After mixing
+16.0 s
+Gemini
+Identity switch
+Identity switch
+SAM3
+Visible-only box
+SD-Track
+Identity preserved
+Full extent recovered
+Identity preserved
+Prediction
+Ground truth
+Figure 1. Complementary amodal and temporal cues in SD-Track. Columns follow the same target cup through initialization, crossing,
+occlusion, and subsequent mixing. Rows compare sparse Gemini predictions (1 fps), dense SAM3 tracking (10 fps), and SD-Track. Under
+partial occlusion, SAM3’s visible-region box underestimates the target’s full extent (11.0 s). Gemini captures amodal extent but loses
+identity consistency when similar cups interact, selecting a different cup at 10.0 s and 16.0 s. SD-Track propagates reliable Gemini amodal
+corrections along dense SAM3 trajectories, recovering occluded extent while preserving target identity. Orange solid and blue dashed
+boxes denote predictions and ground truth, respectively.
+Abstract
+Spatio-temporal video grounding (STVG) localizes objects
+in space and time from natural language queries, includ-
+ing direct descriptions and questions that require reason-
+ing over video events. While recent zero-shot approaches
+use multimodal large language models (MLLMs) to guide
+visual tracking, trackers that propagate visible masks can
+underestimate an object’s full extent under occlusion. We
+introduce SD-Track, a framework for amodal tracking that
+fuses sparse MLLM predictions with dense visual tracks. An
+MLLM identifies the queried objects and creates a shared
+tracking plan with instance identities, visibility intervals,
+and initial bounding boxes at reference frames. The plan
+guides a visual tracker to generate dense trajectories and
+the MLLM to estimate each object’s full extent (amodal)
+at sparse frames.
+Our fusion combines SAM3’s consis-
+tent tracking with Gemini’s full extent estimation.
+It in-
+terpolates coordinate corrections from spatially consistent
+box pairs along dense tracks to account for occluded re-
+gions.
+SD-Track formed the basis of our winning solu-
+tion in the Grounded VideoQA track of the Fourth Per-
+ception Test Challenge at ECCV 2026, where our team
+achieved first place with a HOTA score of 66.37. SD-Track
+achieves test-phase HOTA scores of 66.20 on Perception
+Test Grounded VideoQA and 13.31 on SVAG-Bench, out-
+performing the compared methods in HOTA. VidSTG re-
+sults also show substantial improvements over the com-
+pared methods.
+Code and reproduction materials are
+available at https://github.com/BananaBats/
+2026-ECCV-Grounded-VQA.
+1
+arXiv:2611.40386v1  [cs.CV]  30 Nov 2026
+
+
+1. Introduction
+Spatio-temporal video grounding (STVG) aims to localize
+objects in space and time from natural-language queries.
+These queries can be referring expressions [22, 33, 41, 49]
+or questions that require identifying relevant instances from
+video events [13, 25, 49].
+Spatio-temporal localization
+and tracking support applications such as autonomous driv-
+ing [40, 46, 48], traffic monitoring [20, 31, 32], sports ana-
+lytics [5, 6, 29], robot perception [24, 36], etc.
+Existing STVG approaches either learn grounding and
+tracking jointly [22, 41] or employ MLLMs to guide pre-
+trained visual models [2, 16, 18, 50]. However, tracking
+query-relevant objects becomes challenging when they are
+partially or fully occluded by other objects. In such cases,
+the tracker must preserve the target’s identity and estimate
+its full spatial extent despite limited visibility. Conventional
+localization based on visible regions may produce bounding
+boxes that shrink under occlusion, leading to inconsistent
+object trajectories. Amodal localization estimates the full
+extent of an object, including occluded regions, while tem-
+poral reasoning is needed to distinguish temporary occlu-
+sion from departure. Although MLLMs can reason about
+occluded objects using video context, applying them for
+frame-by-frame amodal localization incurs substantial com-
+putational or API costs. This motivates efficient approaches
+that maintain accurate amodal localization and consistent
+tracking throughout the video.
+To address these challenges, we propose SD-Track, a
+question-guided tracking framework that combines sparse
+amodal localization with dense visual tracking.
+Given a
+question, an MLLM identifies the target objects and gener-
+ates a shared tracking plan to guide both components. Fol-
+lowing this plan, SAM3 [1] produces dense visual tracks,
+while the MLLM estimates amodal bounding boxes at
+sparsely sampled frames, capturing the full extent of each
+target even under occlusion. By relying on visual track-
+ing between these sparse MLLM observations, SD-Track
+substantially reduces the API cost compared with frame-
+by-frame MLLM-based amodal localization.
+In particular, to combine these complementary predic-
+tions, we introduce a sparse-to-dense amodal fusion mech-
+anism (Fig. 2). Dense visual tracks provide continuous esti-
+mates of object motion, while sparse amodal boxes correct
+the visible-region estimates to account for occluded regions.
+These corrections are propagated along the visual trajecto-
+ries, enabling amodal localization at intermediate frames
+without additional MLLM calls. When visual predictions
+are unavailable, the sparse MLLM predictions are retained
+to preserve the available amodal observations. Our contri-
+butions are:
+• We introduce SD-Track, a framework for amodal track-
+ing from natural-language queries that coordinates sparse
+MLLM localization and dense visual tracking through a
+shared tracking plan.
+• We propose a sparse-dense fusion strategy that corrects
+visual trajectories using spatially consistent amodal ob-
+servations and retains sparse predictions where visual
+tracking is unavailable.
+• We evaluate SD-Track on Perception Test Grounded
+VQA, SVAG-Bench, VidSTG, and HC-STVG without
+benchmark-specific training.
+An accuracy and MLLM
+API cost analysis on the Perception Test validation sub-
+set measures the trade-off between dense MLLM-based
+amodal localization and sparse-dense fusion.
+2. Related Work
+Spatio-Temporal Video Grounding.
+Spatio-Temporal
+Video Grounding (STVG) aims to localize objects referred
+to by natural language queries across video frames, as stud-
+ied in VidSTG [49] and HC-STVG [33]. Referring multi-
+object tracking (RMOT) [41] extends this setting to multi-
+ple instances, while STORM [22] integrates grounding and
+tracking in an end-to-end framework. Beyond appearance-
+based descriptions, queries may specify targets through ac-
+tions, interactions, or temporal events, as reflected in Vid-
+STG [49], SVAG-Bench [13], and the Perception Test [25].
+SD-Track addresses these STVG tasks by combining sparse
+amodal localization with dense tracking in a zero-shot agen-
+tic framework.
+MLLM-Guided Video Grounding.
+Recent approaches
+use multimodal large language models (MLLMs) to guide
+visual grounding. AL-Ref-SAM2 [18] selects initialization
+frames and boxes for SAM 2 [27], while ReferGPT [2] and
+YesTrack [16] use MLLMs for target matching and track
+verification, respectively. ASTG [50] employs collabora-
+tive reasoning agents for spatio-temporal localization. In
+many modular methods, MLLM reasoning primarily sup-
+ports target selection or verification, while visual models
+provide dense localization. SD-Track extends this reason-
+ing to spatial prediction, using sparse amodal estimates to
+refine dense trajectories.
+Occlusion and Amodal Perception.
+Promptable video
+segmenters such as SAM 2 [27] and SAM 3 [1] propagate
+visible masks, which may shrink or disappear under occlu-
+sion. SAMURAI [43] and DAM4SAM [37] improve track-
+ing robustness but do not explicitly estimate occluded ob-
+ject extent. Amodal perception instead estimates the full
+object extent, including hidden regions. This representation
+supports reasoning about object size and continued pres-
+ence when visibility is limited. SAIL-VOS [17] provides
+amodal video annotations to support occlusion reasoning
+and object-size prediction. TAO-Amodal [15] studies full-
+object tracking through partial and complete occlusion, mo-
+2
+
+
+Video + Question
+Plan
+Anchor Frame & Boxes
+Q:
+Track the container
+from which the person
+pours the first time.
+Noun Phrase: Kettle
+Visibility Interval:
+t
+SD-TRACK Final Fused Track
+Visual Tracker (Dense Track)
+MLLM (Sparse Track)
+Fusion
+r
+residual r:
+Boxsparse - Boxdense
+if IoU ≥ τ
+Correction propagates
+Figure 2. Overview of SD-Track. Given a video and a question, an MLLM (Gemini 3.7 Flash) identifies the target objects and constructs
+a shared tracking plan containing instance identities, anchor boxes (yellow), and visibility intervals. Guided by this plan, a visual tracker
+(SAM3) produces dense trajectories of the visible extent (blue, bD), while the MLLM estimates sparse amodal bounding boxes (orange,
+bA). Reliability-aware fusion selects reference frames where IoU(bA, bD) ≥τ and propagates coordinate residuals r = bA −bD along
+dense trajectories. The bottom row shows the resulting fused track (green) across video frames.
+tivated by applications in motion planning and navigation.
+Diffusion-VAS [3] and Amodal SAM [47] explore amodal
+prediction. SD-Track applies amodal extent estimation to
+query-guided localization by refining dense visual trajecto-
+ries with sparse MLLM predictions.
+3. Method
+We formulate the task and outline SD-Track in Sec. 3.1.
+Sections 3.2, 3.3, 3.4 describe shared planning, sparse and
+dense localization, and trajectory fusion, respectively.
+3.1. Problem Formulation and Overview
+Given a video V = {It}T −1
+t=0 of T frames and a natural-
+language query q, our goal is to identify the referred object
+instances and predict their bounding-box trajectories. The
+output is ˆY = {ˆτk}K
+k=1, where K is the number of iden-
+tified target instances and ˆτk = {(t,ˆbk,t) | t ∈ˆTk} de-
+notes the predicted trajectory of instance k over the frame
+indices ˆTk ⊆{0, . . . , T −1}. Each bounding box b =
+[x1, y1, x2, y2]⊤∈[0, 1]4 is represented by normalized cor-
+ner coordinates, and the identifier k refers to the same phys-
+ical instance throughout the video. For occluded targets, we
+aim to predict amodal boxes that cover the full object extent,
+including hidden regions.
+SD-Track first uses video-level reasoning to construct a
+shared tracking plan P containing the target instance iden-
+tifiers and their anchor boxes (Fig. 2). This plan guides two
+complementary branches: sparse MLLM-based amodal lo-
+calization and dense visual tracking. We denote their pre-
+dictions by A = {Ak}K
+k=1 and D = {Dk}K
+k=1, respectively,
+where Ak and Dk contain the predicted boxes and frame
+indices for instance k. A fusion module Φ combines these
+predictions using the shared instance identifiers and prop-
+agates coordinate residuals from spatially consistent box
+pairs along the dense trajectories. When dense predictions
+are unavailable, the corresponding sparse predictions are re-
+tained.
+Let G denote the MLLM and S the visual tracker. The
+overall pipeline is
+P = Gplan(V, q),
+A = Gsparse(V, P),
+D = S(V, P),
+ˆY = Φ(A, D, P).
+(1)
+We use Gemini 3.7 Flash [9] for G and SAM3 [1] for S.
+3
+
+
+3.2. Shared Question-Guided Tracking Plan
+We first use video-level context to identify the physical in-
+stances referred to by the query. This may require reason-
+ing about interactions, appearance order, or repeated partic-
+ipation in an event. We encode the selected instances in a
+shared tracking plan:
+P = {(k, dk, Vk, Uk)}K
+k=1,
+(2)
+where k is an instance identifier, dk records distinguishing
+appearance cues, and Vk contains estimated visibility inter-
+vals. The set Uk = {(u, pk,u)} specifies selected source-
+frame indices u and initialization boxes pk,u covering the
+visible extent of instance k.
+Visibility intervals indicate
+when a target is visually observed.
+As illustrated in Fig. 2, the MLLM first produces a vi-
+sual description of the queried object.
+A separate critic
+call checks the answer from the video and query, revises
+the description when needed, and provides an estimated tar-
+get count as a hint for multi-instance planning. The an-
+chor planner assigns persistent instance IDs, records ap-
+pearance cues and visibility intervals, and prioritizes a com-
+mon frame where all targets are visible, separated, and min-
+imally occluded. If no suitable common frame is found, we
+request the smallest set up to three frames covering all tar-
+get identities. Each selected source image is then provided
+to the MLLM with the video context and identity to predict
+initialization boxes for exactly the requested IDs.
+We construct a uniformly sampled planning proxy with
+each frame labeled by its original source frame index. Off-
+grid anchor selections are snapped to the nearest permit-
+ted anchor frame.
+Selections aligned to the same frame
+are merged by uniting their target-ID lists, after which we
+recheck that every target is covered by at least one anchor.
+Each stage uses structured function outputs.
+For anchor
+boxes, we require an exact match to the requested ID set,
+coordinates within bounds, and positive area. The validated
+plan is saved and reused by both localization branches.
+3.3. Complementary Sparse and Dense Localization
+Dense visual tracking.
+We initialize SAM3 from the
+shared tracking plan. Each anchor box is encoded as two
+points at its top-left and bottom-right corners.
+SAM3
+uses box-corner labels to interpret these points as a box
+prompt. All targets share one tracking session and retain
+their planned instance identifiers.
+We first select regularly spaced source frames. We then
+add all anchor frames and additional frames near the bound-
+aries of the planned visibility intervals. After registering the
+anchor prompts, we propagate masks forward and backward
+over this frame sequence.
+SAM3 predicts instance masks at the sampled frames.
+Empty masks are discarded.
+For each remaining mask,
+SAM3 returns its enclosing bounding box.
+We express
+these boxes in normalized corner coordinates and associate
+each prediction with its original source-frame index. The
+resulting observations form Dk = {(t, bD
+k,t) : t ∈T D
+k }.
+We then apply visibility gating to each instance sepa-
+rately. Predictions are retained within its planned visibil-
+ity intervals, expanded by a temporal margin. This gate is
+intended to reduce drift onto distractors after the target dis-
+appears. Outside these intervals, the sparse branch can still
+estimate an occluded target’s box when temporal context
+supports its continued presence.
+Sparse amodal localization.
+The sparse branch uses the
+same tracking plan to localize targets on a coarser source-
+frame grid. Each MLLM call receives up to eight sampled
+images and a compact version of the plan. The plan pro-
+vides instance identifiers, appearance descriptions, visibil-
+ity intervals, and anchor boxes.
+The prompt requests a separate box for each target un-
+der its plan identifier. Each box represents one physical in-
+stance; occluders and neighboring objects are not treated
+as part of that instance. For partially occluded targets, the
+prompt asks for boxes covering the full extent, including
+hidden regions. For fully occluded targets, it asks the model
+to infer position and size from the temporal context in the
+sampled images. An instance should be omitted only when
+it has left the scene, rather than merely become occluded.
+We validate the returned frame indices and instance iden-
+tifiers.
+We also check identifier uniqueness, coordinate
+ranges, and positive box area. The validated predictions
+form Ak = {(t, bA
+k,t) : t ∈T A
+k }. Sampling settings are
+provided in Sec. 4.1.
+3.4. Reliability-Aware Amodal Fusion
+Our key idea is to decouple temporal object motion from
+amodal extent estimation. Dense visual tracks provide mo-
+tion estimates, while sparse MLLM predictions provide cor-
+rections to the visible-region boxes. Rather than interpolat-
+ing sparse amodal boxes directly, we propagate these cor-
+rections along the visual trajectories, preserving their tem-
+poral motion while recovering occluded object extent.
+As in Fig. 1, dense visual tracking follows the target
+across closely spaced frames, helping maintain its iden-
+tity among similar-looking objects.
+However, boxes de-
+rived from visible masks can underestimate the target’s ex-
+tent under occlusion. Sparse amodal localization estimates
+the full extent, including hidden regions, but provides fewer
+observations and may confuse target identities. Our fusion
+module therefore uses the visual track as the base trajectory
+and corrects its coordinates with spatially consistent amodal
+boxes.
+4
+
+
+Residual estimation.
+We match predictions by their
+shared plan identifier (k) and select correction frames,
+where both branches provide a box and their IoU is at least
+τ = 0.30. At each correction frame, we compute the coor-
+dinate residual from the visual box to the amodal box:
+Rk =
+
+s ∈T A
+k ∩T D
+k
+: IoU(bA
+k,s, bD
+k,s) ≥τ
+	
+,
+rk,s = bA
+k,s −bD
+k,s,
+s ∈Rk.
+(3)
+The overlap test allows the boxes to differ in extent while
+requiring spatial agreement.
+For a frame t between two consecutive correction frames
+u, v ∈Rk with u ≤t ≤v, we linearly interpolate their
+residuals:
+˜rk,t = v −t
+v −urk,u + t −u
+v −urk,v.
+(4)
+Before the first correction frame and after the last, we use
+the nearest residual. If no correction frame is available, we
+retain the original visual track.
+We add each interpolated or extended residual to bD
+k,t and
+clip the corrected coordinates to [0, 1]. If the resulting width
+or height is below 0.002, we restore the original visual box.
+At correction frames, we use the amodal box directly. This
+step adjusts boxes at existing visual observation frames.
+Gap interpolation.
+We retain the corrected visual box
+wherever a visual prediction exists and use the amodal box
+at frames without a visual prediction. At a shared frame,
+an amodal box that fails the overlap test neither defines a
+residual nor replaces the visual box. Fusion includes only
+identities present in the amodal output.
+Because both branches operate on sampled frames, the
+merged track may still contain missing frames. We fill these
+gaps by linearly interpolating box coordinates between con-
+secutive available observations, provided that the endpoint
+boxes have an IoU of at least τ = 0.30. Gaps that fail this
+test remain unfilled. We do not generate boxes before the
+first observation or after the last.
+4. Experiments
+4.1. Setup
+We
+evaluate
+SD-Track
+on
+question-guided
+tracking,
+referring-expression grounding, and multi-instance action
+grounding. Perception Test Grounded VideoQA [25] serves
+as our primary benchmark, requiring models to identify the
+objects that answer a question and recover their trajectories.
+Fig. 3 illustrates benchmark questions and their correspond-
+ing ground-truth answer trajectories. We additionally eval-
+uate declarative queries from VidSTG [49] for referring-
+expression grounding, and HC-STVG v1/v2 [33], both of
+which require localizing the person described by a query.
+Table 1. Comparison of Grounded VideoQA test HOTA on the
+Perception Test benchmark (932 videos and 1,859 questions).
+Baseline scores are taken from publicly reported results and cited
+references. SD-Track is evaluated on the same test set. All scores
+are scaled by 100.
+Method / team
+Test HOTA ↑
+MDETR+static [19]
+5.20
+Wind Rain Tower, Qwen3.8-Max [7]
+46.49
+SGVR@KAIST [30]
+49.68
+MR CAS [21]
+55.52
+SRUKR [28]
+65.22
+Huawei SpaceMind [35]
+65.41
+SD-Track, dense SAM3 (ours)
+62.63
+SD-Track, fusion (ours)
+66.20
+We use SVAG-Bench [13] to evaluate multi-instance action
+grounding.
+We use Gemini 3.7 Flash for MLLM inference, except on
+VidSTG and HC-STVG, where we use Gemini 3.8 Flash.
+We fix the fusion threshold at τ = 0.30 (Sec. 3.4). For
+Perception Test, dense SAM3 tracking samples every third
+source frame, while sparse MLLM localization samples ev-
+ery thirtieth frame. These correspond to 10 fps and 1 fps for
+30-fps videos. Each sparse call processes up to eight im-
+ages. Accuracy/cost and extent analyses use a 200-question
+subset of the Perception Test Validation set. We provide
+detailed settings for the remaining experiments in the sup-
+plementary material.
+4.2. Evaluation Metrics
+We use Higher Order Tracking Accuracy (HOTA) [23] as
+the metric.
+At a box-matching IoU threshold α, HOTA
+combines detection accuracy (DetA) and association ac-
+curacy (AssA). DetA measures the fraction of correctly
+matched detections relative to true positives, false posi-
+tives, and false negatives. AssA averages association IoU
+over matched detections, penalizing temporal identity er-
+rors. The final score averages their geometric mean over
+localization thresholds:
+HOTA =
+1
+|A|
+X
+α∈A
+p
+DetAα AssAα,
+(5)
+where A = {0.05, 0.10, . . . , 0.95}. Matching is recom-
+puted at each threshold, and the geometric mean is taken be-
+fore averaging over thresholds. The evaluation threshold α
+is distinct from the fusion threshold τ. We report question-
+wise mean HOTA on a 0 to 100 scale. Validation scores
+are computed on annotated frames with the local evaluator
+following the benchmark protocol.
+For VidSTG and HC-STVG, we report mean temporal
+IoU (m tIoU) and mean video IoU (m vIoU). Temporal IoU
+5
+
+
+(a)
+Track the object or objects that visibly prevent the box from closing.
+21.2 s
+23.2 s
+24.2 s
+25.2 s
+(b)
+Track the objects shown to the camera more than once.
+8.0 s
+12.0 s
+16.0 s
+20.0 s
+(c)
+Track the card of different colour
+6.0 s
+7.0 s
+16.0 s
+24.0 s
+Ground truth
+SD-Track prediction
+Figure 3. Question-guided tracking examples from Perception Test Grounded VideoQA validation. Each row shows a benchmark
+question and four video frames in temporal order. Blue dashed boxes denote ground truth, and orange solid boxes denote SD-Track fusion
+predictions. The examples show (a) a plush turtle partially occluded by a cardboard box lid and hands, (b) a book and a cup shown to the
+camera more than once, and (c) a card of a different colour.
+measures overlap between predicted and ground-truth inter-
+vals. Video IoU sums frame-wise box IoU over their tempo-
+ral intersection and divides by the number of frames in their
+temporal union. We report vIoU@0.3 and vIoU@0.5 as the
+percentages of queries exceeding each video IoU threshold.
+For SVAG-Bench, we follow the proposed evaluation
+protocol and report HOTA for spatial grounding. For tem-
+poral grounding, we match predicted and ground-truth track
+identities using the HOTA matches at α = 0.5, then re-
+port mean temporal IoU and top-1 recall at a temporal IoU
+threshold of 0.5 (R1@0.5). The primary metric, m-HIoU,
+averages HOTA and mIoU within each split and then aver-
+ages the three split scores.
+4.3. Results on Perception Test
+Table 1 compares SD-Track with baseline results re-
+ported in the official 2025 and 2026 Perception Test
+Grounded VideoQA leaderboards [19]. Baselines include
+static localization (MDETR+static), direct MLLM pre-
+diction (Wind Rain Tower [7]), and pipelines combining
+semantic reasoning with visual grounding and tracking
+(SGVR@KAIST [30], MR CAS [21], SRUKR [28], and
+Huawei SpaceMind [35]).
+SD-Track achieves 66.20 HOTA, setting a new state of
+the art.
+Fusion improves our dense SAM3 result from
+62.63 to 66.20, a gain of 3.57 points, showing that sparse
+MLLM localization complements dense tracking on this
+benchmark.
+6
+
+
+Table 2. Comparison with supervised and zero-shot methods on VidSTG Declarative and HC-STVG v1/v2. SD-Track leads the compared
+zero-shot methods on all metrics and achieves the best overall scores on VidSTG Declarative and HC-STVG v1. Bold marks the best
+zero-shot score. Asterisks (∗) and underlining mark the best and second-best overall scores, respectively.
+VidSTG Declarative
+HC-STVG v1
+HC-STVG v2
+Method
+m tIoU
+m vIoU
+vIoU
+@0.3
+vIoU
+@0.5
+m tIoU
+m vIoU
+vIoU
+@0.3
+vIoU
+@0.5
+m tIoU
+m vIoU
+vIoU
+@0.3
+vIoU
+@0.5
+Supervised task-specific models
+TubeDETR [42]
+48.1
+30.4
+42.5
+28.2
+43.7
+32.4
+49.8
+23.5
+53.9
+36.4
+58.8
+30.6
+CG-STVG [10]
+51.4
+34.0
+47.7
+33.1
+52.8
+38.4
+61.5
+36.3
+60.0
+39.5
+64.5
+36.3
+TA-STVG [11]
+51.7
+34.4
+48.2
+33.5
+53.0
+39.1
+63.1
+36.8
+60.4
+40.2
+65.8
+36.7
+ScanFocus [4]
+53.3
+36.5
+50.6
+36.0
+55.5
+41.8
+67.5
+42.2
+62.4
+41.7
+68.4
+39.3
+MLLMs trained for STVG
+SpaceVLLM [38]
+47.7
+27.4
+39.1
+26.2
+56.9
+39.3
+66.6
+36.9
+58.0
+34.0
+56.9
+24.7
+Bridge-STG [34]
+52.6
+37.2
+52.4
+37.4
+–
+–
+–
+–
+64.1∗
+41.5
+67.5
+38.6
+STVG-o1 [12]
+52.1
+33.5
+48.4
+32.0
+60.3
+44.1
+73.3
+43.5
+63.8
+41.2
+68.5
+39.6
+Locate Anything [26]
+53.7
+38.3
+53.0
+37.5
+59.4
+45.6
+73.8
+46.7
+63.1
+43.6∗
+71.0∗
+42.2∗
+Zero-shot methods
+LN-STVG [45]
+–
+18.0
+29.8
+12.2
+–
+24.8
+41.5
+16.3
+–
+27.7
+44.7
+19.5
+RealVG [39]
+37.4
+29.0
+35.0
+25.5
+–
+29.5
+40.0
+25.8
+–
+33.1
+42.3
+27.0
+ASTG [50]
+45.6
+29.2
+40.3
+27.8
+–
+32.3
+54.4
+28.2
+–
+34.8
+55.5
+31.4
+Ours (zero-shot)
+SD-Track
+55.62∗
+40.47∗
+57.61∗
+42.62∗
+62.05∗
+47.39∗
+77.24∗
+51.47∗
+63.65
+43.19
+69.80
+42.00
+Table 3. Comparison on the SVAG-Bench [13] test set (OVIS,
+MOT17, and MOT20). We compare SD-Track with SVAGFormer
+(competition setting) and LLaVA-Video [44]. HOTA measures
+spatial grounding, while mIoU and R1@0.5 evaluate temporal
+grounding. m-HIoU is the mean of HOTA and mIoU averaged
+across the three datasets. Higher is better.
+Method
+HOTA↑mIoU↑R1@0.5↑m-HIoU↑
+SVAGFormer [13]
+9.16
+19.14
+17.75
+14.15
+LLaVA-Video [44]
+10.73
+30.63
+22.89
+20.68
+SD-Track (ours)
+13.31
+36.28
+36.45
+24.80
+4.4. Results on Additional Benchmarks
+VidSTG and HC-STVG.
+VidSTG [49] evaluates spatial
+and temporal localization of referred objects in untrimmed
+videos. We evaluate its declarative queries, which describe
+targets through their appearance, actions, or relationships.
+Following prior work [10, 38], we report results on the HC-
+STVG v1 test set and the HC-STVG v2 validation set.
+The comparison includes supervised task-specific mod-
+els, supervised MLLMs, and zero-shot methods.
+Super-
+vised task-specific models, such as TubeDETR [42], CG-
+STVG [10], and TA-STVG [11], learn to predict temporal
+boundaries and box trajectories. MLLMs trained for STVG,
+including SpaceVLLM [38] and Bridge-STG [34], connect
+multimodal representations to learned spatial decoders. The
+zero-shot baselines use attention cues (LN-STVG [45]),
+query decomposition (RealVG [39]), or collaborative spa-
+tial and temporal reasoning (ASTG [50]). These methods
+generally underperform the supervised task-specific mod-
+els. For example, their m vIoU scores are lower across all
+three benchmarks in Table 2.
+SD-Track combines sparse MLLM amodal localiza-
+tion with dense tracking through a shared plan, without
+benchmark-specific training. As reported in Table 2, it leads
+the compared zero-shot methods on all three benchmarks
+and achieves the best overall scores across all four metrics
+on VidSTG Declarative and HC-STVG v1. Its m vIoU ex-
+ceeds ASTG, the strongest compared zero-shot baseline, by
+11.27, 15.09, and 8.39 points on VidSTG Declarative and
+HC-STVG v1/v2, respectively.
+SVAG.
+We
+further
+evaluate
+SD-Track
+on
+SVAG-
+Bench [13],
+which requires identifying and tracking
+all object instances matching a natural-language action
+description while localizing their corresponding temporal
+intervals.
+As shown in Table 3, we compare against
+SVAGFormer [13] and the training-free LLaVA-Video-
+based approach [44] on the official test set comprising
+OVIS, MOT17, and MOT20.
+SD-Track achieves an
+m-HIoU of 24.80, outperforming SVAGFormer (14.15) and
+LLaVA-Video (20.68). It also achieves the highest HOTA
+(13.31) and temporal mIoU (36.28), demonstrating strong
+7
+
+
+Table 4. Accuracy and estimated Gemini API cost [8] on a 200-
+question subset of the Perception Test validation set. Costs include
+planning for all configurations and amodal localization where
+used. SAM3 GPU compute is excluded.
+Configuration
+HOTA ↑
+API cost (USD) ↓
+Dense SAM3 (visual)
+66.86
+7.54
+Sparse Gemini (amodal)
+65.61
+20.91
+Direct Gemini (amodal)
+72.55
+206.18
+SD-Track (fusion)
+71.80
+20.91
+spatial and temporal grounding performance across the
+benchmark.
+4.5. Ablation Study
+4.5.1. Accuracy and API Cost
+We compare dense SAM3 tracking, two Gemini-only base-
+lines, and SD-Track on a 200-question subset of the Per-
+ception Test validation set. Sparse Gemini reuses the same
+amodal predictions sampled at 1 fps that are used by SD-
+Track, then linearly interpolates box coordinates between
+consecutive observations without using SAM3.
+Direct
+Gemini obtains amodal predictions covering each object’s
+full extent, including occluded regions, at every original
+video frame (approximately 30 fps). Both Gemini baselines
+therefore perform amodal localization, with inference at 1
+fps and approximately 30 fps, respectively. All output tra-
+jectories are indexed on the original video frame grid. SD-
+Track combines the same 1-fps Gemini amodal predictions
+with dense SAM3 tracks. It follows the dense trajectories to
+maintain temporal instance correspondence and interpolates
+residual corrections from spatially consistent sparse amodal
+observations along those tracks.
+Direct Gemini achieves the highest HOTA of 72.55 (Ta-
+ble 4). SD-Track scores 71.80, improving on dense SAM3
+by 4.94 points and falling 0.75 points below direct Gem-
+ini. Using the same planning and sparse localization calls, it
+outperforms sparse Gemini with linear interpolation (65.61)
+by 6.19 points.
+SD-Track and sparse Gemini each have an API cost of
+20.91 USD, 89.9% less than the 206.18 USD for direct
+Gemini. Dense SAM3 shares SD-Track’s plan and dense
+predictions, with an API cost of 7.54 USD for planning
+alone. Their shared SAM3 tracking and model loading take
+2.31 GPU-hours on the 200-question subset.
+This GPU
+compute is not needed by the sparse Gemini baseline and
+is excluded from the API cost comparison.
+4.5.2. Amodal Extent Correction
+SAM3 boxes can underestimate the target’s extent under
+partial occlusion. To measure the benefit of expanding these
+boxes using amodal predictions, we compare full fusion
+with a variant that removes increases in width or height
+Table 5. Effect of box expansion during fusion on the 200-question
+Perception Test validation subset. The ablated variant disables in-
+creases in box width or height while retaining center shifts, size
+reductions, and amodal boxes at frames without visual predictions.
+Output frames and interpolation endpoint frames are fixed to those
+of full fusion.
+Configuration
+HOTA ↑
+∆
+SD-Track fusion
+71.80
+0.00
+Without box expansion
+69.17
+−2.63
+from the fusion corrections. This variant retains shifts in
+box centers and decreases in width or height, and still uses
+amodal boxes at frames without visual predictions. In Ta-
+ble 5, disabling these expansion corrections reduces HOTA
+from 71.80 to 69.17, a drop of 2.63 points on the same 200-
+question validation subset.
+Figure 4 illustrates how SD-Track transfers sparse
+amodal corrections along dense visual trajectories for a
+moving remote control partially occluded by fingers. Gem-
+ini provides amodal boxes at frames 300 and 330. At these
+reference frames, we compute coordinate residuals between
+the sparse amodal and dense visual boxes. We then interpo-
+late the residuals and add them to existing SAM3 boxes at
+intermediate frames, including frames 306, 315, and 324,
+where Gemini is not queried. At frame 315, for example,
+the correction gives equal weight to the two reference resid-
+uals. This transfers the estimated hidden extent to frames
+between sparse observations while following the dense vi-
+sual trajectory.
+At the annotated reference frames, fusion improves box
+IoU from 0.384 to 0.869 at frame 300 and from 0.245 to
+0.655 at frame 330. Across all annotated frames for this
+question, fusion increases HOTA from 65.28 to 83.09, a
+gain of 17.81 points.
+5. Conclusion
+We introduced SD-Track, a zero-shot agentic framework
+that coordinates sparse MLLM amodal localization and
+dense visual tracking through a shared question-guided
+plan. SD-Track follows dense visual trajectories to maintain
+temporal instance correspondence and propagates residual
+corrections from spatially consistent sparse amodal obser-
+vations to recover object extent under occlusion. This com-
+bination allows the two branches to compensate for errors
+at different points in the trajectory.
+SD-Track achieves
+state-of-the-art HOTA scores of 66.20 on Perception Test
+Grounded VideoQA and 13.31 on SVAG-Bench, and im-
+proves referring-expression grounding on VidSTG. Our val-
+idation analysis further shows that sparse amodal fusion ap-
+proaches the accuracy of per-frame MLLM amodal local-
+ization at substantially lower API cost.
+8
+
+
+300
+frame
+Gemini
+SAM3
+SD-Track
+306
+No observation
+315
+No observation
+324
+No observation
+330
+Sparse to dense correction
+Ground truth
+Prediction
+Figure 4. Sparse-to-dense amodal correction for a remote control
+partially occluded by fingers (Perception Test validation). Rows
+show Gemini, SAM3, and SD-Track predictions. Gemini provides
+sparse amodal boxes at frames 300 and 330, while SD-Track prop-
+agates their coordinate corrections along the dense SAM3 trajec-
+tory. Solid boxes denote predictions, and blue dashed boxes denote
+ground truth at annotated frames.
+LLM Usage Statement
+Codex (OpenAI) assisted with drafting and revising
+manuscript text, organizing technical explanations, check-
+ing bibliographic references, and formatting LaTeX equa-
+tions, algorithms, and tables. Gemini 3.7 Flash/3.8 Flash
+are used as a component of SD-Track for target identifica-
+tion, critic verification, shared tracking-plan construction,
+and sparse amodal localization, as described in the Method-
+ology section. The authors retain full responsibility for the
+scientific claims, experimental results, references, and final
+manuscript.
+References
+[1] Nicolas Carion, Laura Gustafson, Yuan-Ting Hu, Shoub-
+hik Debnath, Ronghang Hu, Didac Suris Coll-Vinent, Chai-
+tanya Ryali, Kalyan Vasudev Alwala, Haitham Khedr, An-
+drew Huang, Jie Lei, Tengyu Ma, Baishan Guo, Arpit
+Kalla, Markus Marks, Joseph Greer, Meng Wang, Peize Sun,
+Roman R¨adle, Triantafyllos Afouras, Effrosyni Mavroudi,
+Katherine Xu, Tsung-Han Wu, Yu Zhou, Liliane Momeni,
+Rishi Hazra, Shuangrui Ding, Sagar Vaze, Francois Porcher,
+Feng Li, Siyuan Li, Aishwarya Kamath, Ho Kei Cheng, Piotr
+Doll´ar, Nikhila Ravi, Kate Saenko, Pengchuan Zhang, and
+Christoph Feichtenhofer. SAM 3: Segment anything with
+concepts. In International Conference on Learning Repre-
+sentations (ICLR), 2026. 2, 3
+[2] Tzoulio Chamiti, Leandro Di Bella, Adrian Munteanu, and
+Nikos Deligiannis. ReferGPT: Towards zero-shot referring
+multi-object tracking. In IEEE Conf. Comput. Vis. Pattern
+Recog. Worksh., 2025. 2
+[3] Kaihua Chen, Deva Ramanan, and Tarasha Khurana. Us-
+ing diffusion priors for video amodal segmentation. In IEEE
+Conf. Comput. Vis. Pattern Recog., 2025. 3
+[4] Kai Chen, Ming Dai, Wenxuan Cheng, and Wankou Yang.
+ScanFocus: A coarse-to-fine framework for spatio-temporal
+video grounding. In European Conference on Computer Vi-
+sion (ECCV), pages 262–279. Springer, 2026. 7
+[5] Anthony Cioppa, Silvio Giancola, Adrien Deli`ege, Le Kang,
+Xin Zhou, Zhiyu Cheng, Bernard Ghanem, and Marc
+Van Droogenbroeck.
+SoccerNet-Tracking:
+Multiple ob-
+ject tracking dataset and benchmark in soccer videos.
+In
+Proceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition Workshops, pages 3491–3502,
+2022. 2
+[6] Yutao Cui, Chenkai Zeng, Xiaoyu Zhao, Yichun Yang,
+Gangshan Wu, and Limin Wang. SportsMOT: A large multi-
+object tracking dataset in multiple sports scenes. In Proceed-
+ings of the IEEE/CVF International Conference on Com-
+puter Vision (ICCV), pages 9921–9931, 2023. 2
+[7] Jingtao Du. One reasoner, four perception tracks: Qwen3.8-
+Max reasoning with confidence gating. ECCV Perception
+Test Challenge technical report, 2026. 5, 6
+[8] Google Cloud.
+Agent platform pricing, 2026.
+Accessed
+November 8, 2026; Gemini 3.7 Flash Standard token rates. 8
+[9] Google DeepMind. Gemini 3.7 Flash: Model card, 2026.
+Published August 13, 2026. 3
+[10] Xin Gu, Heng Fan, Yan Huang, Tiejian Luo, and Libo Zhang.
+Context-guided spatio-temporal video grounding.
+In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 18330–18339, 2024.
+7
+[11] Xin Gu, Yaojie Shen, Chenxi Luo, Tiejian Luo, Yan Huang,
+Yuewei Lin, Heng Fan, and Libo Zhang. Knowing your tar-
+get: Target-aware transformer makes better spatio-temporal
+video grounding. In International Conference on Learning
+Representations (ICLR), 2025. 7
+[12] Xin Gu, Haoji Zhang, Qihang Fan, Jingxuan Niu, Zhipeng
+Zhang, Libo Zhang, Guang Chen, Fan Chen, Longyin Wen,
+and Sijie Zhu.
+Thinking with bounding boxes: Enhanc-
+ing spatio-temporal video grounding via reinforcement fine-
+tuning. arXiv preprint arXiv:2511.21375, 2025. 7
+[13] Tanveer Hannan, Shuaicong Wu, Mark Weber, Suprosanna
+Shit, Jindong Gu, Rajat Koner, Aljosa Osep, Laura Leal-
+Taixe, and Thomas Seidl.
+SVAG-Bench: A large-scale
+benchmark for multi-instance spatio-temporal video action
+grounding. arXiv preprint arXiv:2510.13016, 2025. 2, 5, 7,
+12, 15, 16
+[14] Joseph Heyward, Nikhil Parthasarathy, Tian Zhu, Arjun Ma-
+hendran, Joao Carreira, Dima Damen, Andrew Zisserman,
+and Viorica Patraucean. Perception Test 2025: Challenge
+summary and a unified VQA extension, 2026. 12
+[15] Cheng-Yen Hsieh, Kaihua Chen, Achal Dave, Tarasha
+Khurana, and Deva Ramanan.
+TAO-Amodal: A bench-
+mark for tracking any object amodally.
+arXiv preprint
+arXiv:2312.12433, 2023. 2
+[16] Quansheng Hu, Qin Sun, Qiansen Dai, Jin Ding, Wan Zhang,
+Xue Zhou, and Jianxiao Zou. YesTrack: Referring multi-
+object tracking via MLLM-based yes/no verification. arXiv
+preprint arXiv:2609.02318, 2026. 2
+9
+
+
+[17] Yuan-Ting Hu, Hong-Shuo Chen, Kexin Hui, Jia-Bin Huang,
+and Alexander G. Schwing. SAIL-VOS: Semantic amodal
+instance level video object segmentation – a synthetic dataset
+and baselines. In IEEE Conf. Comput. Vis. Pattern Recog.,
+2019. 2
+[18] Shaofei Huang,
+Rui Ling,
+Hongyu Li,
+Tianrui Hui,
+Zongheng Tang, Xiaoming Wei, Jizhong Han, and Si Liu.
+Unleashing the temporal-spatial reasoning capacity of GPT
+for training-free audio and language referenced video object
+segmentation. In AAAI, 2025. 2
+[19] Fedor Kitashov, Joao Carreira, Shiry Ginosar, Dima Damen,
+Andrew Zisserman, and Viorica Patraucean. Perception Test
+2026: Challenge summary and extension to city-scale audio-
+visual reasoning, 2026. 5, 6
+[20] Fei Li, Zhen Wang, Ding Nie, Shiyi Zhang, Xingqun Jiang,
+Xingxing Zhao, and Peng Hu. Multi-camera vehicle track-
+ing system for ai city challenge 2022.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR) Workshops, 2022. 2
+[21] Peng Li, Qianqian Xu, Shilong Bao, and Qingming Huang.
+A decoupled reasoning-tracking framework for the fourth
+perception test grounded VideoQA challenge. ECCV 2026
+Perception Test Challenge, Team MR CAS, 2026. 5, 6
+[22] Zijia Lu, Jingru Yi, Jue Wang, Yuxiao Chen, Junwen Chen,
+Xinyu Li, and Davide Modolo.
+STORM: End-to-end re-
+ferring multi-object tracking in videos. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR) Findings, 2026. 2
+[23] Jonathon Luiten, Aljosa Osep, Patrick Dendorfer, Philip
+Torr, Andreas Geiger, Laura Leal-Taixe, and Bastian Leibe.
+HOTA: A higher order metric for evaluating multi-object
+tracking.
+International Journal of Computer Vision, 129:
+548–578, 2021. 5, 12, 21
+[24] Roberto Mart´ın-Mart´ın, Mihir Patel, Hamid Rezatofighi,
+Abhijeet Shenoi, JunYoung Gwak, Eric Frankel, Amir
+Sadeghian, and Silvio Savarese. JRDB: A dataset and bench-
+mark of egocentric robot visual perception of humans in built
+environments. arXiv preprint arXiv:1910.11792, 2019. 2
+[25] Viorica Patraucean, Lucas Smaira, Ankush Gupta, Adri`a Re-
+casens, Larisa Markeeva, Dylan Banarse, Skanda Koppula,
+Joseph Heyward, Mateusz Malinowski, Yi Yang, Carl Do-
+ersch, Tatiana Matejovicova, Yury Sulsky, Antoine Miech,
+Alexandre Fr´echette, Hanna Klimczak, Raphael Koster, Jun-
+lin Zhang, Stephanie Winkler, Yusuf Aytar, Simon Osindero,
+Dima Damen, Andrew Zisserman, and Jo˜ao Carreira. Per-
+ception test: A diagnostic benchmark for multimodal video
+models. In Advances in Neural Information Processing Sys-
+tems, 2023. 2, 5, 12, 16, 19
+[26] Hanoona Rasheed, Haania Siddiqui, Ming-Hsuan Yang, Fa-
+had Shahbaz Khan, and Salman Khan.
+Locate anything
+in videos: Rethinking efficient generative spatio-temporal
+video grounding. arXiv preprint arXiv:2608.28192, 2026.
+7
+[27] Nikhila Ravi, Valentin Gabeur, Yuan-Ting Hu, Ronghang
+Hu, Chaitanya Ryali, Tengyu Ma, Haitham Khedr, Roman
+R¨adle, Chloe Rolland, Laura Gustafson, Eric Mintun, Junt-
+ing Pan, Kalyan Vasudev Alwala, Nicolas Carion, Chao-
+Yuan Wu, Ross Girshick, Piotr Doll´ar, and Christoph Feicht-
+enhofer. SAM 2: Segment anything in images and videos.
+In International Conference on Learning Representations
+(ICLR), 2025. 2
+[28] Samsung Research. Samsung R&D institute ukraine’s visual
+intelligence team at the ECCV 2026 Perception Test Chal-
+lenge, 2026. 5, 6
+[29] Atom Scott, Ikuma Uchida, Ning Ding, Rikuhei Umemoto,
+Rory Bunker, Ren Kobayashi, Takeshi Koyama, Masaki On-
+ishi, Yoshinari Kameda, and Keisuke Fujii.
+TeamTrack:
+A dataset for multi-sport multi-object tracking in full-pitch
+videos.
+In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition Workshops, pages
+3357–3366, 2024. 2
+[30] Jinhwan Seo, Yoonki Cho, Junhyug Noh, and Sung-eui
+Yoon. Pinpointing trigger moment for grounded video QA:
+Enhancing spatio-temporal grounding in multimodal large
+language models, 2025. 5, 6
+[31] Kyujin Shim, Sungjoon Yoon, Kangwook Ko, and Changick
+Kim.
+Multi-target multi-camera vehicle tracking for city-
+scale traffic management. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR) Workshops, pages 4193–4200, 2021. 2
+[32] Zheng Tang, Milind Naphade, Ming-Yu Liu, Xiaodong
+Yang, Stan Birchfield, Shuo Wang, Ratnesh Kumar, David
+Anastasiu, and Jenq-Neng Hwang. CityFlow: A city-scale
+benchmark for multi-target multi-camera vehicle tracking
+and re-identification.
+In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 8797–8806, 2019. 2
+[33] Zongheng Tang, Yue Liao, Si Liu, Guanbin Li, Xiaojie Jin,
+Hongxu Jiang, Qian Yu, and Dong Xu.
+Human-centric
+spatio-temporal video grounding with visual transformers.
+IEEE Transactions on Circuits and Systems for Video Tech-
+nology, 2022. 2, 5, 12, 16
+[34] Xuezhen Tu, Jingyu Wu, Fangyu Kang, Qingpeng Nong,
+Kaijin Zhang, Chaoyue Niu, and Fan Wu.
+Bridging time
+and space: Decoupled spatio-temporal alignment for video
+grounding, 2026. 7
+[35] Gabriel Turbinca, Yuheng Zhou, Jialei Xu, and Zizhuang
+Wei. Step-by-step grounding and box refinement for percep-
+tion test grounded VideoQA. ECCV Perception Test Chal-
+lenge technical report, 2026. 5, 6
+[36] Edward Vendrow, Duy Tho Le, Jianfei Cai, and Hamid
+Rezatofighi. JRDB-Pose: A large-scale dataset for multi-
+person pose estimation and tracking.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 4811–4820, 2023. 2
+[37] Jovana Videnovic, Alan Lukeˇziˇc, and Matej Kristan.
+A
+distractor-aware memory for visual object tracking with
+SAM2. In IEEE Conf. Comput. Vis. Pattern Recog., 2025.
+2
+[38] Jiankang Wang, Zhihan Zhang, Zhihang Liu, Yang Li, Jian-
+nan Ge, Hongtao Xie, and Yongdong Zhang. SpaceVLLM:
+Endowing multimodal large language model with spatio-
+temporal video grounding capability, 2025. 7
+[39] Hongchen Wei and Zhenzhong Chen. RealVG: Unleashing
+MLLMs for training-free spatio-temporal video grounding
+10
+
+
+in the wild. In Proceedings of the 33rd ACM International
+Conference on Multimedia, pages 4271–4280, 2025. 7
+[40] Xinshuo Weng, Jianren Wang, David Held, and Kris Kitani.
+AB3DMOT: A baseline for 3d multi-object tracking and new
+evaluation metrics. In Proceedings of the European Confer-
+ence on Computer Vision (ECCV) Workshops, 2020. 2
+[41] Dongming Wu, Wencheng Han, Tiancai Wang, Xingping
+Dong, Xiangyu Zhang, and Jianbing Shen. Referring multi-
+object tracking. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition, pages 14633–
+14642, 2023. 2
+[42] Antoine Yang, Antoine Miech, Josef Sivic, Ivan Laptev, and
+Cordelia Schmid. Tubedetr: Spatio-temporal video ground-
+ing with transformers.
+In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), 2022. 7, 12, 15, 16
+[43] Cheng-Yen Yang,
+Hsiang-Wei Huang,
+Wenhao Chai,
+Zhongyu Jiang, and Jenq-Neng Hwang.
+SAMURAI:
+Adapting segment anything model for zero-shot visual
+tracking with motion-aware memory.
+arXiv preprint
+arXiv:2411.11922, 2024. 2
+[44] Yi Yang, Yiming Xu, Timo Kaiser, Hao Cheng, Bodo Rosen-
+hahn, and Michael Ying Yang. Multi-object tracking retrieval
+with LLaVA-Video: A training-free solution to MOT25-
+StAG challenge. arXiv preprint arXiv:2511.03332, 2025. 7
+[45] Zaiquan Yang, Yuhao Liu, Gerhard Hancke, and Rynson
+W. H. Lau. Unleashing the potential of multimodal LLMs
+for zero-shot spatio-temporal video grounding. In Advances
+in Neural Information Processing Systems, 2025. 7
+[46] Fisher Yu, Haofeng Chen, Xin Wang, Wenqi Xian, Yingying
+Chen, Fangchen Liu, Vashisht Madhavan, and Trevor Dar-
+rell. BDD100K: A diverse driving dataset for heterogeneous
+multitask learning. In Proceedings of the IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+2020. 2
+[47] Bo Zhang, Zhuotao Tian, Xin Tao, Songlin Tang, Jun Yu,
+and Wenjie Pei.
+Amodal SAM: A unified amodal seg-
+mentation framework with generalization.
+arXiv preprint
+arXiv:2604.20748, 2026. 3
+[48] Wenwei Zhang, Hui Zhou, Shuyang Sun, Zhe Wang, Jian-
+ping Shi, and Chen Change Loy.
+Robust multi-modality
+multi-object tracking. In Proceedings of the IEEE/CVF In-
+ternational Conference on Computer Vision (ICCV), pages
+2365–2374, 2019. 2
+[49] Zhu Zhang, Zhou Zhao, Yang Zhao, Qi Wang, Huasheng
+Liu, and Lianli Gao. Where does it exist: Spatio-temporal
+video grounding for multi-form sentences. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 10668–10677, 2020. 2, 5,
+7, 12, 15, 16
+[50] Heng Zhao, Yew-Soon Ong, and Joey Tianyi Zhou. Agen-
+tic spatio-temporal grounding via collaborative reasoning.
+In Proceedings of the International ACM SIGIR Conference
+on Research and Development in Information Retrieval (SI-
+GIR), 2026. 2, 7
+11
+
+
+SD-Track: Sparse-to-Dense Amodal Fusion for Question-Guided Tracking
+Supplementary Material
+A. Additional Qualitative Comparisons
+We present six additional qualitative examples to examine the
+complementary behavior of SAM3 and Gemini. Figures S1a–
+S1f compare the three methods. Rows show SAM3 (blue),
+Gemini (orange), and SD-Track (green). Dashed white boxes
+indicate ground truth, and solid colored boxes denote predic-
+tions.
+Under occlusion, SAM3 can produce boxes that cover
+only part of the annotated target, whereas Gemini can pro-
+vide more complete target coverage but may confuse visually
+similar instances. Yellow crosses in the upper-left corners of
+the frames indicate incomplete target coverage under occlu-
+sion, while red crosses indicate object confusion.
+SD-Track retains the intended target identity while im-
+proving target coverage in the highlighted occlusion cases.
+These qualitative observations illustrate the complementary
+strengths of dense temporal tracking and sparse semantic
+guidance.
+B. Benchmark and Implementation Details
+We evaluate SD-Track on four benchmark families cover-
+ing question-guided tracking, single-object spatio-temporal
+grounding, and multi-instance action grounding, without
+benchmark-specific training. Table S1 reports the actual
+evaluation cohorts, inference schedules, and evaluation grids.
+HC-STVG v1 and v2 are listed separately because they use
+different evaluation partitions.
+B.1. Perception Test Grounded VideoQA
+Perception Test [25] requires identifying the objects that an-
+swer a question and predicting their box trajectories. We
+evaluate the full test partition of 1,859 questions over 932
+videos and use a fixed 200-question validation subset for
+development analyses. The full validation partition con-
+tains 3,051 questions over 1,545 videos [14]. Boxes are
+annotated at approximately 1 fps, including approximate lo-
+cations during occlusion. HOTA [23] is evaluated on the
+actual annotated frame indices and averaged over questions;
+GT boxes are not interpolated. This annotation cadence dif-
+fers from inference sampling. The task permits using later
+observations to resolve earlier identities.
+B.2. VidSTG
+VidSTG [49] pairs referring descriptions with a target ob-
+ject’s temporal interval and box trajectory. We evaluate all
+4,610 declarative test queries, covering 2,527 input clips;
+multiple queries can share a clip. Dense and sparse inference
+use source-clock rates of 10 fps and 1 fps, respectively. Eval-
+uation follows the TubeDETR-compatible 5-fps grid with
+at most 200 frames [42]; this cap applies to evaluation, not
+inference.
+B.3. HC-STVG v1 and v2
+HC-STVG [33] localizes a described person in a 20 s clip
+using appearance, actions, and interactions. Following Tube-
+DETR [42], we evaluate all 1,160 v1 test pairs and all 2,000
+v2 validation pairs, with one query per input clip. Evaluation
+uses the native source-frame grid. Dense and sparse infer-
+ence sample every third and thirtieth source frame. For the
+observed 15–30-fps clips, these correspond to 5–10 fps and
+0.5–1 fps rather than fixed 10 fps and 1 fps rates.
+B.4. SVAG-Bench
+SVAG-Bench [13] requires recovering every instance match-
+ing an action description and its temporal interval. Our test
+cohort contains 902 OVIS queries from 137 videos, 499
+MOT17 queries from seven videos, and 432 MOT20 queries
+from two videos. These are unique evaluated queries, distinct
+from the published totals of annotation records containing
+language variants and instance references. We follow the
+benchmark’s source partitions: its OVIS test subset comes
+from the original OVIS validation split, while its MOT20
+partitions divide the original MOT20 training split. The
+dense base grid targets min(fv, 10) fps, so all frames of the
+5-fps OVIS videos are used. Sparse localization targets 1 fps
+on the original video clock.
+B.5. Implementation and Reproducibility
+Models
+and
+input
+preparation.
+We
+use
+gemini-3.7-flash
+for
+planning
+and
+sparse
+lo-
+calization on Perception Test and SVAG-Bench, and
+gemini-3.8-flash on VidSTG and HC-STVG. Plan-
+ning uses a uniformly sampled proxy of at most 192 source
+frames, labeled with their original indices and resized with
+aspect ratio preserved to a maximum dimension of 512 pix-
+els. The proxy is encoded at 6 fps and supplied with Gemini
+video-sampling metadata of 4 fps; these proxy-clock settings
+are separate from the source-clock anchor grids in Table S1.
+Selected anchors are localized on the exact source images.
+Sparse localization receives native-resolution JPEGs without
+resizing, in groups of up to eight. For SVAG-Bench, the
+group size is min(8, max(1, ⌊64/K⌋)) for K saved target
+identities. Requests use temperature 0, schema-constrained
+outputs, and high thinking for sparse localization. Per-run
+generation settings and full prompt schemas accompany the
+code. Dense tracking uses the pretrained SAM3 sam3.pt
+checkpoint and its standard 1008 × 1008 internal input
+configuration.
+12
+
+
+Q: The person uses multiple similar or identical objects to play an occlusion game. Track these similar or identical objects.
+0
+120
+150
+450
+510
+660
+SAM3
+Gemini
+SD-Track
+(a) Purple-cup example. Comparison of the dense tracker, sparse MLLM localization, and their fusion.
+Q: The person uses multiple similar or identical objects to play an occlusion game. Track these similar or identical objects.
+780
+870
+900
+930
+990
+1020
+SAM3
+Gemini
+SD-Track
+(b) White-cup example. Occlusion may reduce visible-mask coverage while the amodal branch estimates a larger extent.
+Q: The person uses multiple similar or identical objects to play an occlusion game. Track the object that occludes the smaller object.
+0
+180
+210
+240
+570
+600
+SAM3
+Gemini
+SD-Track
+(c) Bowl example. Additional qualitative comparison among SAM3, Gemini, and SD-Track.
+Figure S1. Additional qualitative comparisons among SAM3, Gemini, and SD-Track. Examples are shown in source order: (a) Purple
+cup, (b) White cup, and (c) Bowl. Dashed white boxes denote ground truth, and colored boxes denote predictions. Yellow × marks occlusion
+frames, and red × marks object-confusion frames.
+13
+
+
+Q: The person uses multiple similar or identical objects to play an occlusion game. Track these similar or identical objects.
+450
+480
+780
+900
+960
+1020
+SAM3
+Gemini
+SD-Track
+(d) Transparent-glass example. Similar objects can produce identity confusion in sparse localization.
+Q: Track the card of different colour
+0
+330
+360
+450
+750
+780
+SAM3
+Gemini
+SD-Track
+(e) Card example. Target selection is tested during appearance changes and interactions.
+Q: The person uses multiple similar or identical objects to play an occlusion game. Track the object that occludes the smaller object.
+0
+300
+330
+450
+540
+600
+SAM3
+Gemini
+SD-Track
+Occlusion frame
+Object confusion frame
+Ground truth
+Prediction
+(f) Small-gray-cup example. SD-Track combines dense correspondence with sparse spatial corrections.
+Figure S1. Additional qualitative comparisons among SAM3, Gemini, and SD-Track (continued). Examples are shown in source order:
+(d) Transparent glass, (e) Card, and (f) Small gray cup. Dashed white boxes denote ground truth, and colored boxes denote predictions.
+Yellow × marks occlusion frames, and red × marks object-confusion frames.
+14
+
+
+Source frames and tracking.
+Perception Test uses source-
+frame strides of 10, 3, and 30 for anchor candidates, dense
+inference, and sparse localization, respectively. VidSTG
+dense and sparse grids use timestamp sampling fk
+=
+⌊kfv/h + 0.5⌋for target rate h. The dense grid addition-
+ally includes the saved sparse indices. All selected identities
+share a SAM3 session. Dense sampling additionally includes
+selected anchors and frames within ±15 source frames of
+the planned visibility boundaries, with a visibility-gating
+margin of 15 source frames, on Perception Test, VidSTG,
+and HC-STVG. SVAG-Bench uses ⌈0.5fv⌉frames for both
+settings. Visibility gating filters each identity’s predictions
+after propagation; it does not restrict the SAM3 propagation
+session to the planned interval.
+Temporal output and coordinates.
+For VidSTG and
+HC-STVG, the planner predicts a grounding segment,
+which is used to crop the final tube.
+The exporter ap-
+plies the saved clip-to-source frame offset.
+For SVAG-
+Bench, per-identity action segments are predicted sep-
+arately from visibility segments. Inclusive inter-
+vals [a, b] are exported as half-open intervals [a, b + 1); spa-
+tial boxes are serialized separately. GT intervals are not
+substituted for predicted intervals. MLLM boxes use the
+[ymin, xmin, ymax, xmax] order on a 0–1000 scale and are
+converted to normalized corner coordinates before fusion
+and to the benchmark’s required format at export.
+Validation subset and reproducibility.
+We construct
+val200 with seed 0 using six strata defined by annotated
+answer-track count (one versus two or more) and ques-
+tion area (physics, memory, or abstraction). Samples are
+allocated proportionally with largest-remainder rounding
+and drawn within lexicographically ordered strata using
+random.Random(0). The resulting 200 queries span
+190 videos: 120 are single-target and 80 multi-target; 174
+concern physics, 17 memory, and nine abstraction. Answer-
+count metadata is used only to form the subset and is not
+supplied to the runtime predictors. This fixed cohort sup-
+ports accuracy–cost comparisons, extent ablations, threshold
+exploration, observation-holdout diagnostics, and occlusion
+analysis; it is a development-validation cohort. The repro-
+duction materials provide the exact ordered query list, selec-
+tion code, configurations, prompts, frame maps, evaluator
+sources, and source-file hashes. The retained SVAGEval ver-
+sion is 65b1495. Archived source hashes identify executed
+versions independently of subsequent working-tree changes.
+B.6. Metric and Annotation Conventions
+Single-object spatio-temporal grounding.
+For VidSTG
+and HC-STVG, temporal IoU measures interval overlap,
+while video IoU also accounts for spatial localization:
+vIoU =
+X
+t∈Tp∩Tg
+IoU(bp
+t , bg
+t )
+|Tp ∪Tg|
+,
+(S1)
+where Tp and Tg are the evaluation-frame grids covered by
+the predicted and GT temporal intervals. A missing pre-
+dicted box contributes zero spatial IoU. We report query-
+wise m tIoU and m vIoU, and vIoU@0.3/0.5, the percent-
+ages of queries whose vIoU exceeds the respective thresh-
+old [42, 49].
+Multi-instance grounding.
+For SVAG-Bench, HOTA
+measures detection and identity association; mIoU and
+R1@0.5 measure temporal localization. The official evalua-
+tor uses HOTA matches at spatial IoU α = 0.5 and majority
+voting across frames to associate predicted and reference
+identities before temporal evaluation [13]. R1@0.5 tests
+whether the highest-ranked temporal prediction has temporal
+IoU ≥0.5. The aggregate score is
+m-HIoU =
+1
+|D|
+X
+d∈D
+HOTAd + mIoUd
+2
+,
+(S2)
+where D = {OVIS, MOT17, MOT20} and mIoU denotes
+temporal overlap. Each source receives equal weight, regard-
+less of its number of videos or queries.
+Annotation scope.
+All metrics use each benchmark’s pro-
+vided boxes and temporal labels. These standard protocols
+assess our amodal corrections but do not imply a uniform
+GT convention for full object extent under occlusion.
+C. Residual and Gap Interpolation
+Figure S2 illustrates the two interpolation steps in SD-Track.
+Residual interpolation corrects boxes at existing tracking
+frames, while gap interpolation creates boxes at missing
+source frames.
+Residual interpolation.
+Gemini provides sparse amodal
+observations at frames 420 and 450. At shared frames where
+the sparse amodal and dense visual boxes satisfy the overlap
+criterion, we compute their coordinate differences. We lin-
+early interpolate these residuals and add them to the existing
+SAM3 boxes. Frames 423, 435, and 447 therefore receive
+amodal corrections without additional Gemini queries. This
+combines SAM3’s dense temporal tracking with Gemini’s
+estimates of hidden object extent.
+Gap interpolation.
+After correction and merging, we fill
+missing source frames between consecutive observations
+15
+
+
+Table S1. Evaluation cohorts and sampling schedules. Counts refer to the queries and input videos or clips evaluated by SD-Track. A, D,
+and S denote the anchor-candidate, dense-base-grid, and sparse sampling rates in fps; fv is the source video frame rate. Dense sampling
+additionally includes selected anchors and visibility-boundary frames. Perception Test rates are nominal values for 30-fps videos. All
+metrics are higher-is-better and reported on a 0–100 scale.
+Benchmark
+Evaluation cohort
+A (fps)
+D (fps)
+S (fps)
+Evaluation grid
+Metrics
+Perception
+Test [25]
+Test: 1,859 queries; 932
+videos
+3
+10
+1
+Official test server
+HOTA
+Perception Test
+val200
+Validation: 200 queries; 190
+videos
+3
+10
+1
+Annotated GT
+frames
+HOTA
+VidSTG [49]
+Declarative test: 4,610
+queries; 2,527 clips
+fv/10
+10
+1
+5 fps; at most 200
+frames
+m tIoU, m vIoU,
+vIoU@0.3/0.5
+HC-STVG v1 [33]
+Test: 1,160 video–sentence
+pairs
+fv/10
+fv/3
+fv/30
+Native source
+frames
+m tIoU, m vIoU,
+vIoU@0.3/0.5
+HC-STVG
+v2 [33, 42]
+Validation: 2,000
+video–sentence pairs
+fv/10
+fv/3
+fv/30
+Native source
+frames
+m tIoU, m vIoU,
+vIoU@0.3/0.5
+SVAG-Bench [13]
+Test: 1,833 queries; 146
+videos
+3†
+min(fv, 10)
+1‡
+Official SVAGEval
+protocol
+HOTA, temporal mIoU,
+R1@0.5, m-HIoU
+†All frames are anchor candidates when fv ≤5. ‡A saved anchor can be added when a target has no visible observation on the 1-fps sparse grid. A describes
+the candidate grid, not the number of selected anchors.
+Frame
+420
+423
+Gemini
+1 fps
+SAM3
+10 fps
+Residual
+interpolation
+10 fps
+Gap
+interpolation
+30 fps
+420
+421
+422
+423
+⋯
+⋯
+435
+No query
+⋯
+⋯
+⋯
+⋯
+⋯
+⋯
+435
+447
+450
+447
+448
+449
+450
+Figure S2. Sparse-to-dense fusion on a Perception Test example with a nominal 30-fps source grid. Gemini provides sparse amodal boxes at
+1 fps (orange), and SAM3 provides visual tracks at 10 fps (blue). Residual interpolation corrects existing SAM3 boxes (green), including
+frames without Gemini observations. Gap interpolation fills eligible missing frames on the original grid. Both endpoint observations are
+available for this offline interpolation.
+when their endpoint boxes have an IoU of at least τ = 0.3.
+In the illustrated interval, this adds boxes at frames 421 and
+422 between frames 420 and 423, and at frames 448 and
+449 between frames 447 and 450. These boxes are obtained
+by linearly interpolating the corrected endpoint coordinates.
+This step represents the trajectory on the original 30-fps
+frame grid without additional model inference. Gaps that
+fail the overlap criterion remain unfilled.
+16
+
+
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Shared threshold τr = τg
+69.5
+70.0
+70.5
+71.0
+71.5
+72.0
+HOTA (points)
+(a) Complete 1,001-value sweep
+Reported: 0.3
+Observed maximum
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+0.8
+0.9
+Shared threshold τr = τg
+71.5
+71.6
+71.7
+71.8
+71.9
+HOTA (points)
+(b) Interior detail (expanded axes)
+Best minus 0.1 point
+Best minus 0.25 point
+Figure S3. Shared-threshold sensitivity on native Perception Test val200. (a) The complete 1,001-value curve. (b) The interior region with
+expanded axes; horizontal lines mark descriptive losses of 0.1 and 0.25 HOTA points from the observed maximum. The reported value 0.3 is
+0.048 points below that maximum. Both panels use the same stored evaluations.
+0
+1
+2
+3
+4
+Sparse-reference index (schematic)
+SAM
+Gemini
+(a) Withhold observations before fusion
+Score only actual GT frames
+with eligible SAM support
+Retained SAM support
+Retained Gemini
+Withheld Gemini
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Residual threshold τr
+75
+76
+77
+78
+79
+80
+Withheld-frame HOTA (points)
+(b) Residual transfer: 184 eligible queries
+Residual transfer
+Raw SAM, same support
+No positive extent correction (0.3)
+Reported threshold: 0.3
+Observed maximum: 0.8
+Figure S4. Residual transfer with withheld Gemini observations. (a) We remove alternating Gemini observations while keeping the
+underlying SAM3 trajectory fixed. The two runs use opposite groups of observations, and only eligible frames with original GT annotations
+are evaluated. (b) HOTA as the residual threshold τr varies on the same 184-query evaluation set. Gap interpolation and sparse fallback
+are disabled. Dashed and dotted lines indicate raw SAM3 and the variant without positive extent correction. The reported threshold of 0.3
+improves over raw SAM3, while the highest observed HOTA occurs at 0.8.
+Table S2. Shared-threshold sweep on Perception Test val200.
+All rows use 200 queries from 190 videos. Both thresholds vary
+together, and loss is measured against the observed maximum. All
+values are on the 0–100 HOTA scale.
+Shared τr = τg
+HOTA Loss to max.
+0
+69.400
+2.449
+0.201 (observed max.)
+71.849
+0.000
+0.3 (reported)
+71.802
+0.048
+1
+70.439
+1.410
+D. Threshold Analysis and Residual Transfer
+D.1. The two IoU gates
+We use τr = τg = 0.3 in the reported configuration. For a
+given target, let St and Gt denote its SAM and Gemini boxes
+at reference frame t, and let Ba, Bb be available output boxes
+at two different frames. The residual gate accepts coordinate-
+correction references according to
+IoU(St, Gt) ≥τr,
+(S3)
+17
+
+
+0
+5
+10
+15
+20
+25
+None (N)
+Partial (P)
+Full (F)
++2.13
++3.62
++19.10
+SD-Track − SAM3 mean IoU (points)
+Figure S5.
+SD-Track mean-IoU gains over
+dense SAM3 by occlusion degree. Points show
+paired differences in IoU points, and bars show
+95% video-cluster bootstrap confidence inter-
+vals. Uncertain and image-truncated observa-
+tions are excluded.
+SAM3 (IoU 0.018)
+Sparse Gemini + linear (IoU 0.951)
+SD-Track (IoU 0.022)
+Figure S6. A selected full-occlusion failure on Perception Test validation. A hand hides
+the white rectangle at frame 480 of video 11451 q3. The accurate sparse box is
+rejected as a residual reference because the SAM3 box has collapsed. Dense-priority
+merging retains the small corrected box. Dashed boxes denote GT, and solid boxes
+denote each method’s prediction. Values are frame-level IoU.
+Table S3. Residual transfer with withheld Gemini observations.
+Results on 184 queries from 178 videos in the Perception Test
+validation set. Odd- and even-numbered Gemini query frames are
+alternately withheld to evaluate residual transfer at frames without
+direct Gemini observations. Gap interpolation and sparse fallback
+are disabled.
+Method
+HOTA ∆vs. SAM
+Raw SAM
+78.690
++0.000
+Residual, τr = 0
+74.686
+−4.004
+Residual, τr = 0.3 (reported)
+79.405
++0.715
+Residual, τr = 0.8 (observed max.)
+79.996
++1.305
+Residual, τr = 1
+78.690
++0.000
+No positive extent correction (τr = 0.3)
+77.370
+−1.321
+whereas the gap gate admits interpolation between available
+endpoints when
+IoU(Ba, Bb) ≥τg.
+(S4)
+The former measures agreement between models at the same
+time; the latter measures agreement across time. A common
+numerical setting therefore does not imply a common opti-
+mum. We distinguish sensitivity to the tied setting from a
+controlled test of residual transfer.
+D.2. Sensitivity to a common threshold
+We reuse the complete sweep τr = τg ∈{0, 0.001, . . . , 1}
+on 200 Perception Test validation queries from 190 videos.
+Figure S3 and Table S2 show that 0.3 gives HOTA 71.802,
+while the observed maximum is 71.849 at 0.201, a differ-
+ence of 0.048 points. The connected intervals within 0.1
+and 0.25 points of this maximum are [0.155, 0.434] and
+[0.114, 0.906], respectively. Both endpoints perform worse:
+HOTA is 69.400 at zero and 70.439 at one. These small inte-
+rior differences support retaining 0.3 as a common operating
+value. The intervals are descriptive tolerances, not statistical
+equivalence margins. This tied sweep changes both gates
+and cannot attribute its differences to either gate individually.
+D.3. Residual Transfer with Withheld Gemini Ob-
+servations
+In Perception Test, 3,854 of the 4,139 annotated GT query-
+frame slots (93.114%) coincide with Gemini query frames.
+Evaluation therefore mostly covers times at which Gemini
+is queried, giving limited evidence about how well its cor-
+rections transfer to other frames. We test this transfer by
+withholding saved Gemini boxes and comparing the result-
+ing SAM3 predictions with the original GT at the withheld
+frames.
+For each video, we sort the queried Gemini frames
+chronologically and divide them into odd-numbered query
+frames (1st, 3rd, 5th, ...) and even-numbered query frames
+(2nd, 4th, 6th, ...). All Gemini boxes from the same frame are
+assigned to the same group. In the first run, we retain the odd-
+numbered frames and withhold the even-numbered frames.
+In the second run, we reverse this selection, retaining the
+even-numbered frames and withholding the odd-numbered
+frames. This interleaving creates withheld interior frames
+between retained observations and reduces the Gemini ob-
+servation rate supplied to fusion from approximately 1 fps to
+0.5 fps. Swapping the groups lets us evaluate eligible frames
+from both groups without supplying their own Gemini boxes
+to fusion.
+Both runs reuse predictions generated from the original
+video context; we change only the saved Gemini boxes sup-
+plied to fusion. At each retained reference, we compare
+the Gemini box with the SAM3 box at the same time. If
+their IoU is at least τr, their coordinate difference supplies
+a correction residual. We interpolate these residuals over
+time and add them to the SAM3 boxes at withheld frames.
+For example, if references t0 and t2 are retained and ac-
+cepted, their Gemini–SAM3 differences correct the SAM3
+box at the withheld frame t1. The Gemini box at t1 is absent
+throughout this calculation; the corrected box is evaluated
+18
+
+
+Table S4. Localization by external occlusion on all 200 validation questions. n counts question-conditioned GT object observations after
+uncertain and image-truncated observations are excluded. Scores are on a 0–100 scale. Unmatched GT objects receive zero IoU. Bold marks
+the best value for each metric in a row.
+Occlusion
+n
+Dense SAM3
+Sparse Gemini + linear
+SD-Track
+Direct Gemini
+mIoU ↑R0.5 ↑mIoU ↑
+R0.5 ↑mIoU ↑R0.5 ↑mIoU ↑R0.5 ↑
+None
+3,475
+83.19
+93.27
+82.03
+90.33
+85.32
+94.13
+85.43
+95.28
+Partial
+2,270
+71.13
+81.10
+74.55
+84.89
+74.74
+84.58
+76.87
+87.89
+Full
+444
+9.78
+3.83
+32.86
+29.05
+28.88
+23.20
+29.41
+26.58
+Table S5. Complete-question tracking by occlusion group. Here n counts questions, and scores are macro-averaged over complete question
+trajectories. Group membership uses confirmed observations without image truncation. Partial, no retained full means at least one retained
+partial observation and no retained full observation; uncertain or truncated observations may still occur elsewhere. Unresolved denotes
+questions with uncertain or truncated observations and no retained partial or full observation. All four groups sum to 200 questions.
+Question group
+n
+Dense SAM3
+Sparse Gemini + linear
+SD-Track
+Direct Gemini
+HOTA ↑AssA ↑HOTA ↑
+AssA ↑HOTA ↑AssA ↑HOTA ↑AssA ↑
+No external occlusion
+5
+85.79
+85.79
+82.57
+82.57
+87.45
+87.45
+80.94
+80.94
+Partial, no retained full 133
+75.02
+76.63
+70.29
+70.42
+78.82
+80.27
+78.95
+79.78
+Contains full
+48
+40.35
+41.84
+49.05
+48.83
+50.49
+51.75
+53.17
+53.82
+Unresolved
+14
+73.48
+73.53
+71.86
+71.93
+72.61
+72.67
+75.23
+75.41
+against the original GT at t1. Gap interpolation and sparse
+fallback are disabled, so the experiment isolates corrections
+to existing SAM3 predictions.
+We evaluate only withheld frames where SAM3 provides
+a prediction and both earlier and later frames have predic-
+tions from both SAM3 and Gemini. These evaluation frames
+are fixed before varying the residual threshold τr. After the
+two runs, each scored frame contributes the prediction from
+the run in which its Gemini boxes were withheld. We com-
+bine these predictions in temporal order and compute HOTA
+once per query. Raw SAM3 is evaluated on exactly the same
+frames as the baseline. The resulting evaluation set contains
+184 queries from 178 videos and 2,958 GT query-frame
+slots.
+Figure S4(a) illustrates the split, and panel (b) plots HOTA
+over the same evaluation set as τr varies. Table S3 lists se-
+lected points from this curve and the comparison controls.
+At the reported threshold τr = 0.3, residual transfer raises
+HOTA from 78.690 to 79.405, a gain of 0.715 points (95%
+CI: [0.231, 1.166]). Accepting all references (τr = 0) in-
+stead lowers HOTA to 74.686, showing that transferring
+unreliable corrections can harm the trajectory. The highest
+observed HOTA is 79.996 at τr = 0.8. This peak applies
+to the residual-only diagnostic with 0.5-fps Gemini observa-
+tions; the full pipeline uses approximately 1-fps observations
+together with gap interpolation.
+To test whether box expansion contributes to the improve-
+ment, we remove positive width and height corrections while
+preserving center shifts, size reductions, and the accepted ref-
+erences at τr = 0.3. HOTA then falls from 79.405 to 77.370,
+a difference of 2.035 points (95% CI: [1.729, 2.358]). On
+this evaluation set, residual interpolation therefore transfers
+useful size-expansion information from retained Gemini ob-
+servations to existing SAM3 boxes at frames that receive no
+Gemini box during fusion.
+E. Prompt Design and Rationale
+The planner first identifies the objects that answer the ques-
+tion. A second call checks that choice against the video. The
+planner then assigns each verified instance an ID and se-
+lects anchor frames where the instances can be distinguished
+(Figure S7).
+At each anchor, SAM3 starts from a box around the vis-
+ible part of the target. At sparse frames, Gemini uses the
+same ID and neighboring frames to estimate a box around
+the entire object, including any hidden part. It keeps a fully
+occluded target only when the surrounding frames support
+its presence and omits off-screen targets (Figure S8).
+F. Occlusion analysis on Perception Test
+F.1. Annotation and evaluation protocol
+We analyze all 200 questions from 190 videos in the Percep-
+tion Test validation subset [25]. The answers contain 342
+distinct GT object tracks and 6,826 distinct annotated object
+observations. A shared object can answer more than one
+question, so evaluating the question-conditioned predictions
+yields 6,932 observations. We reuse the saved outputs of
+dense SAM3, sparse Gemini with linear interpolation, direct
+Gemini, and SD-Track. Sparse Gemini uses the same 1-fps
+amodal observations as SD-Track. Direct Gemini predicts
+amodal boxes at every source frame. All trajectories use the
+19
+
+
+Planning
+Identify the target set
+Input Labeled planning video
+Watch the labeled video and answer {query}. Identify the
+physical instance or set of instances that satisfies the query.
+Use the action or relationship in the video to distinguish the
+target from other participants.
+Return one concise noun phrase with enough visible detail to
+recognize the target. Leave frame selection and localization
+to the later steps.
+Call submit_answer_noun_phrase exactly once.
+Return answer_noun_phrase, reasoning, confidence
+Verify the target set
+Input Labeled planning video
+Work out which target satisfies {query}, then compare your
+answer with {candidate}. Check who acts, what is acted on,
+and any temporal or counterfactual condition in the query.
+Count the distinct target instances. Return correct if the
+candidate identifies the set. Otherwise return wrong, give the
+corrected noun phrase, and cite the original frame labels that
+support it.
+Call submit_answer_verification exactly once.
+Return reasoning, verdict, expected_instance_count. On
+correction: corrected_noun_phrase, evidence_frames.
+Assign IDs and select anchors
+Input Labeled planning video
+Use {noun_phrase} as the verified answer to {query}. Give
+each instance a stable obj_id starting at 0, a label, and
+distinguishing visual features. Keep the same ID when it
+reappears. Account for {count_hint} when supplied.
+For each ID, list all visible intervals as inclusive pairs of
+original frame indices. Split intervals when the object
+disappears. Report the first and last visible frames of the
+whole set and the evidence for these bounds.
+Choose one frame from {allowed_frames} where all targets
+are visible, separated, and minimally occluded. If necessary,
+choose the smallest set of up to {max_anchor_frames}
+frames covering all targets. List the IDs visible in each chosen
+frame and explain the choice.
+Call submit_multi_anchor_selection exactly once.
+Return decision_summary, first_visible_frame_idx, last_
+visible_frame_idx, visibility_boundary_reason, targets[],
+anchors[]. targets: obj_id, object_label, visual_identity_
+description, visibility_segments[{first_frame_idx, last_frame_
+idx}]. anchors: frame_idx, obj_ids, reason.
+Figure S7. Planning prompts in SD-Track.
+Localization
+Draw visible boxes at anchor frames
+Input Planning video and exact anchor image
+The verified target for {query} is {noun_phrase}. In the exact
+source image at {frame_idx}, locate every ID in {obj_ids}
+using {identity_descriptions}. Keep each ID unchanged.
+Draw one tight box around the visible extent of each
+requested instance. Exclude cast shadows and surrounding
+occluders. Return positive-area integer boxes in [ymin, xmin,
+ymax, xmax] order, normalized to 0–1000.
+Call submit_multi_anchor_boxes exactly once.
+Return boxes[{obj_id, box_2d, reason, confidence}]
+Estimate amodal boxes across frames
+Input Ordered exact source images
+Process the {width} × {height} source images in the order
+given by {frame_indices}. Keep the identities in {compact_
+plan}. Use each target’s own pixels, scale, and motion across
+the sequence to infer its full physical extent.
+Include every ID listed in {visibly_confirmed_ids_by_frame}.
+During a gap in a visible interval, retain a hidden target when
+the surrounding frames support its presence. Omit targets
+that have left the image. Return one record per frame and an
+empty objects list when none remain.
+Use visible when no substantial part is hidden. Use partially_
+occluded when a substantial part is hidden and some target
+pixels remain. Use fully_occluded when no pixels are visible
+and the sequence supports an in-frame location. Contact
+alone does not establish occlusion.
+Return a separate amodal box for each present ID in the
+same integer coordinate format as the anchor call. Check
+each box against the target’s scale. Exclude the occluder’s
+extent and avoid copying a group box across IDs.
+JSON response frames[{frame_idx, objects[{object_id,
+visibility, box_2d, confidence}]}]
+Figure S8. Localization prompts in SD-Track.
+20
+
+
+original video frame grid.
+Occlusion labels.
+Codex assistants assigned labels from
+source frames with only GT boxes overlaid; predictions
+and method scores were not displayed. Labels were shared
+across questions referring to the same object in the same
+video. We distinguish none, where the object has no external
+occlusion; partial, where another object hides some of the
+target but part remains visible; and full, where the target is
+entirely hidden but video context indicates that it remains in
+the scene. Pose changes and self-occlusion do not count as
+external occlusion. We separately record image truncation
+and mark uncertain visibility or target identity as unresolved.
+These are coarse visual categories, without measured visible-
+area ratios.
+The primary frame analysis excludes unresolved and
+image-truncated observations, leaving 6,189 question-
+conditioned observations. A separate AI review covered
+361 distinct object observations and produced 395 paired
+label comparisons. Agreement on occlusion degree was
+93.16%, with Cohen’s κ = 0.887. Both reviews used the
+same model family. The labels have not been verified by hu-
+man annotators, so we treat this as an exploratory validation
+analysis.
+Metrics.
+At each annotated frame, we match all predicted
+objects to all answer objects before selecting an occlusion
+category. Mean IoU uses a one-to-one assignment that maxi-
+mizes total IoU, with unmatched GT objects assigned zero.
+Recall at IoU 0.5, denoted R0.5, uses a separate assign-
+ment that first maximizes the number of matches passing
+the threshold. Frame metrics are averaged over question-
+conditioned object observations. They measure localization
+and detection coverage. We evaluate temporal association
+separately using HOTA and AssA [23] on complete ques-
+tion trajectories. Paired 95% confidence intervals use video-
+cluster percentile bootstrap with 3,000 resamples, keeping
+observations from the same video together. These intervals
+condition on the assigned labels and do not quantify annota-
+tion uncertainty.
+F.2. Localization under different occlusions
+Table S4 reports localization by occlusion degree. Under
+partial occlusion, SD-Track raises mean IoU from 71.13
+to 74.74 relative to SAM3, a gain of 3.62 points (95% CI:
+[1.89, 5.73]). Recall also rises from 81.10 to 84.58. Sparse
+Gemini with interpolation reaches 74.55 mean IoU, close to
+SD-Track, while direct Gemini obtains the highest partial-
+occlusion score of 76.87. Thus, the frame results establish a
+gain over visible-mask tracking but do not establish a gain
+over sparse amodal localization.
+Figure S5 shows the mean-IoU gains over SAM3 and
+their paired confidence intervals for each occlusion degree.
+Full occlusion is more difficult. SD-Track improves mean
+IoU over SAM3 from 9.78 to 28.88, but sparse Gemini with
+interpolation reaches 32.86. The SD-Track minus sparse
+difference is −3.98 points (95% CI: [−7.65, −1.66]). Sparse
+amodal predictions can therefore be useful even when the
+fusion rule does not retain their full benefit.
+F.3. Tracking over complete trajectories
+For Table S5, we group questions using confirmed labels
+on observations without image truncation. We then evalu-
+ate each complete trajectory with all its original evaluation
+frames. This keeps association across time in the evaluation.
+The partial group contains 133 questions with a retained
+partial observation and no retained full observation. Uncer-
+tain or truncated full observations can still occur in these
+questions.
+On this group, SD-Track obtains 78.82 HOTA, compared
+with 75.02 for SAM3 and 70.29 for sparse Gemini with
+interpolation. Its gain over sparse is 8.53 points (95% CI:
+[6.65, 10.54]), and AssA increases from 70.42 to 80.27. The
+separate partial-observation analysis shows similar frame-
+level IoU for SD-Track and sparse Gemini. On these 133
+complete trajectories, however, combining the sparse obser-
+vations with dense tracking yields higher HOTA and AssA.
+Direct Gemini obtains 78.95 HOTA on the same questions.
+For the 48 questions containing a retained full-occlusion
+observation, SD-Track obtains 50.49 HOTA versus 49.05
+for sparse Gemini; the paired difference of 1.44 points has a
+confidence interval of [−1.21, 4.54].
+F.4. A failure case under full occlusion
+Figure S6 shows a selected failure at frame 480 of
+video 11451 q3. A hand fully hides the white rectan-
+gular target. The sparse box has IoU 0.951 with GT, while
+SAM3 leaves a small box with IoU 0.018. Their cross-
+branch IoU falls below τ = 0.3, so the sparse observation is
+excluded from the correction references. Interpolating the
+nearby residuals only slightly changes the collapsed SAM3
+box. Dense-priority merging then overwrites the accurate
+sparse box, leaving a fused IoU of 0.022. Reconstructing this
+calculation reproduces the saved fusion coordinates exactly.
+This case identifies a failure of the overlap check together
+with dense-priority merging; it does not measure how often
+the failure occurs.
+Hidden-object GT locations can also be approximate.
+These diagnostics assess overlap with those boxes and do not
+isolate the contribution of boundary expansion from changes
+in position or detection coverage. The validation subset was
+used during method development, and the AI-generated oc-
+clusion labels require human verification before they can be
+treated as validated annotations.
+21

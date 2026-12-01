@@ -1,0 +1,2163 @@
+Scaling Dataset Distillation to Large Vision–Language Models
+with Language–Label Mixing
+Bincheng Peng1†
+Guang Li1†∗
+Ping Liu2
+Takahiro Ogawa1
+Miki Haseyama1
+1Hokkaido University
+2University of Nevada, Reno
+†Equal contribution.
+∗Correspondence to Guang Li (guang@lmd.ist.hokudai.ac.jp).
+Abstract
+Dataset distillation for pre-trained models seeks a small
+synthetic set on which a lightweight head fitted on a frozen
+backbone matches a head fitted on the full training set. Ex-
+isting methods use one-hot labels, which ignore how classes
+relate, and remain well below full-data accuracy at one im-
+age per class.
+We distill through large vision–language
+models (VLMs) such as Qwen3-VL and DeepSeek-VL2,
+whose language models supply class semantics but which
+provide neither a global image embedding nor a text embed-
+ding aligned with visual features. Our method, Language–
+Label Mixing Dataset Distillation (LLM-DD), pools the vi-
+sual tokens at the input of the language model without ex-
+ecuting the decoder, and supervises a closed-form ridge
+adapter with targets that mix language-derived class an-
+chors with orthogonal label codes. We show that language
+guidance adds no cost to the closed-form solve, which de-
+pends on the language model only through a class-level ker-
+nel. On ImageNet-100 with one image per class, LLM-DD
+is within 2.41 points of full-data training, compared with
+5.6 points for the strongest prior method. Compared with
+gradient matching on the encoder parameters of the same
+VLMs, it is more accurate, up to 21.5× faster, and transfers
+better to unseen encoders.
+1. Introduction
+Large-scale pre-training has changed how visual recogni-
+tion models are built. A pre-trained backbone is kept frozen,
+and only a lightweight head is fitted for each downstream
+task. Dataset distillation (DD) [45, 50] in this regime seeks
+a small synthetic set on which the fitted head performs as
+well as a head fitted on the full training set. Linear Gradient
+Matching (LGM) [5] introduced this problem and showed
+that a single synthetic image per class, optimized by match-
+ing linear-probe gradients, outperforms real-image selec-
+tion. CLP-DD [36] replaced gradient matching with the
+closed-form ridge solution of the induced probe, which re-
+ImageNet-100
+ImageNet-1K
+0
+4
+8
+12
+Gap to full data (points)
+5.6
+7.7
+2.4
+12.1
+11.8
+6.3
+LGM
+CLP-DD
+LLM-DD (ours)
+Figure 1. Gap in Top-1 accuracy between one image per class and
+full-data training (lower is better), averaged over the backbones
+of each method. LGM [5] and CLP-DD [36] use four ViT-B en-
+coders, and LLM-DD uses Qwen3-VL and DeepSeek-VL2.
+duces distillation time by an order of magnitude.
+However, with one image per class, the strongest re-
+ported results remain, on average over four encoders, 5.6
+points below the full-data reference on ImageNet-100 [5]
+and 11.8 points below it on ImageNet-1K [36] (Figure 1).
+Moreover, both methods supervise the probe with one-hot
+labels, which treat every pair of classes as equally differ-
+ent, so the distilled set conveys little about how the classes
+are related to one another. This information is available in
+large vision–language models (VLMs) [26] such as Qwen3-
+VL [1] and DeepSeek-VL2 [48], whose language model
+represents every class name in a space that encodes such
+relationships, for example that two bird species are closer
+to each other than either is to a vehicle, and whose visual
+tokens are aligned with the input of this language model.
+Such a VLM, though, cannot be inserted into existing
+distillation pipelines, which assume an encoder that returns
+one embedding per image, and it raises three obstacles. The
+first is the interface: a generative VLM converts an image
+into a sequence of visual tokens whose length varies with
+the input resolution and passes them to a large language de-
+coder. No global image embedding is available, and differ-
+1
+arXiv:2611.35415v1  [cs.CV]  26 Nov 2026
+
+
+entiating through the decoder for every synthetic image is
+prohibitively expensive. The second is supervision: unlike
+contrastive models [37], a generative VLM has no text em-
+bedding aligned with a pooled visual feature, so class names
+cannot serve as a classifier directly. When text represen-
+tations are used as regression targets instead, semantically
+similar classes receive nearly identical targets and become
+harder to separate. The third is cost: language targets have
+the width of the language model, so a closed-form adapter
+must be solved for thousands of target coordinates instead
+of one per class.
+We propose Language–Label Mixing Dataset Distilla-
+tion (LLM-DD), which resolves these obstacles within the
+closed-form framework.
+First, a token-pooled interface
+fixes the input grid, pools the visual tokens at the input of
+the language model into a single feature, and does not ex-
+ecute the decoder on images. Second, language–label mix-
+ing builds targets that interpolate between language-derived
+class anchors and orthogonal label codes with a single coef-
+ficient. The language part carries the relationships between
+classes, and the orthogonal part bounds the pairwise target
+distance and the condition number of the target kernel for
+any text anchors. Third, we prove that closed-form ridge
+adaptation to these targets, followed by cosine classifica-
+tion, depends on the language representations only through
+a C × C class kernel. The solve therefore has C right-hand
+sides regardless of the width of the language model, and
+the kernel can accompany the images to adapt encoders that
+have no text tower. The synthetic images are optimized with
+a margin-based discriminative objective on real features.
+On ImageNet-100 with one image per class, LLM-
+DD reaches 92.35% with Qwen3-VL and 90.89% with
+DeepSeek-VL2, 1.98 and 2.84 points below full-data train-
+ing, whereas the smallest gap reported for a ViT-B en-
+coder is 3.7 points [5]. On ImageNet-1K, the gaps are 5.84
+and 6.84 points, compared with at least 7.4 points in prior
+work [36]. At five images per class, the gap on Qwen3-
+VL decreases to 0.21 points. On the same VLM backbones,
+LLM-DD improves over gradient matching on the encoder
+parameters by 6.62 points on ImageNet-100 while being up
+to 21.5× faster (Figure 4), and its images transfer better to
+four unseen ViT-B encoders (50.61% versus 45.57%).
+Our contributions are summarized as follows:
+• We extend dataset distillation for pre-trained models from
+vision encoders to large generative VLMs, and identify
+three obstacles specific to these models: the absence of a
+global image embedding, the absence of an aligned text
+embedding, and the width of language targets.
+• We propose LLM-DD, which combines a token-pooled
+visual interface, language–label mixing with a guaranteed
+minimum class separation, and an exact class-space re-
+formulation whose cost is independent of the language-
+model width and whose C × C kernel is the only
+language-side quantity required to adapt another encoder.
+• With Qwen3-VL and DeepSeek-VL2, LLM-DD reduces
+the gap to full-data training at one image per class to 2.41
+points on ImageNet-100 and 6.34 points on ImageNet-
+1K, smaller than every gap reported for ViT-B encoders.
+On the same backbones, it outperforms gradient matching
+on the encoder parameters in accuracy, in optimization
+time by up to 21.5×, and in transfer to unseen encoders.
+2. Related Work
+Dataset Distillation.
+DD methods [45, 50] optimize syn-
+thetic data by matching gradients [52, 54], training trajec-
+tories [3, 15], or feature distributions [44, 53]. Parameter-
+matching methods can prune parameters that are difficult to
+match [21] or learn how much weight each parameter re-
+ceives [20]. Distribution matching has also been extended
+to hyperbolic features to capture hierarchy [25] and to statis-
+tics conditioned on sample difficulty [30]. Kernel meth-
+ods fit predictors on synthetic examples by ridge regres-
+sion [27, 32, 33, 56].
+Other approaches change how the distilled images are
+represented or generated [4, 14, 17]. Generative methods
+balance global structure with local detail [22], use a mem-
+ory to track distribution alignment and guide diffusion sam-
+pling [23], or select generated examples by classification
+difficulty [24]. Color compensation combines real-image
+selection with diffusion-based refinement [46]. For fine-
+grained classes, FD2 uses class prototypes and attention
+constraints [29], while DeCO composes images from dis-
+criminative patches of the same class [10]. Several methods
+have scaled distillation to ImageNet-1K [7, 41, 49]. Most
+of these methods are designed for training networks from
+scratch.
+Dataset Distillation for Pre-trained Models.
+LGM [5]
+formulated DD for frozen pre-trained encoders such as
+CLIP [37], DINOv2 [35], MoCo-v3 [6], and EVA-02 [11]
+by matching the gradients of randomly initialized linear
+probes under repeated differentiable augmentation. CLP-
+DD [36] computes the induced probe in closed form and
+is about 14× faster at comparable ImageNet-1K accuracy.
+Both use ViT-B encoders and one-hot labels, which LLM-
+DD replaces with large VLMs and language-derived targets.
+Vision–Language Models and Language Supervision.
+Contrastive models [37] place images and text in one
+embedding space, which supports class-name classifiers,
+lightweight adapters [13, 51], and learned prompts [55].
+Generative VLMs [1, 26, 48] instead project visual tokens
+into the input space of a language model.
+Earlier work
+paired distilled medical images with soft labels [19]. Lan-
+guage has entered dataset distillation through image–text
+2
+
+
+pair distillation [47] and through vision–language proto-
+types or fusion in generative pipelines [2, 57]. In LLM-
+DD, the images remain the only learned variables, and lan-
+guage shapes the adapter targets, as in semantic label em-
+beddings [12].
+3. Method
+We consider dataset distillation with a frozen generative
+VLM that consists of a vision tower, a connector that maps
+patch features into the input space of the language model,
+and the language model itself.
+All parameters are fixed
+throughout distillation. Given real training data D with C
+classes, we optimize a synthetic set S of n = C × IPC im-
+ages whose fixed labels are encoded by the one-hot matrix
+H ∈{0, 1}n×C. Our goal is to optimize S such that an
+adapter fitted on its features performs well on real data.
+LLM-DD has four components (Figure 2): a token-
+pooled interface that provides differentiable visual features
+and class anchors (Section 3.1), language–label mixing
+that converts the anchors into well-separated targets (Sec-
+tion 3.2), a closed-form adapter solved in class space (Sec-
+tion 3.3), and a margin-based objective on real features that
+updates the synthetic images (Section 3.4). The full proce-
+dure is given in Algorithm 1.
+3.1. Token-Pooled VLM Interface
+Visual features.
+Encoders used in prior work return one
+embedding per image.
+A generative VLM returns a se-
+quence of visual tokens whose length depends on the image
+resolution, through native dynamic resolution in Qwen3-
+VL [1] and dynamic tiling in DeepSeek-VL2 [48], and con-
+sumes them with its language decoder. We fix the input to a
+single grid of constant resolution, so that every image yields
+the same number M of tokens u1(x), . . . , uM(x) ∈Rdv at
+the output of the connector, and define
+ϕ(x) = N
+
+M −1
+M
+X
+m=1
+um(x)
+
+,
+(1)
+where N(v) = v/ max(∥v∥2, ϵ) and ϵ > 0 is a numerical
+safeguard. This interface has three properties. The feature
+has a fixed size and is differentiable with respect to the pix-
+els, as required for optimizing synthetic images. The tokens
+are taken where the language model reads them, in a space
+that pre-training has aligned with language. The language
+decoder is not executed on images, so the forward and back-
+ward passes of distillation involve only the vision tower and
+the connector. We denote by Vs = ϕ(S) ∈Rn×dv the fea-
+tures of the synthetic images and by Vr ∈RNq×dv those of
+a batch of Nq real queries.
+Language anchors.
+The language model of a generative
+VLM has no embedding head for sentences, and the hidden
+states of different prompts share a dominant common com-
+ponent [9], which makes raw class representations nearly
+parallel. For each of the P = 4 prompts of class c, the rep-
+resentation gψ(pc,p) is the mean of the final-layer hidden
+states of the language model over all non-padding tokens.
+We average the prompt representations, remove the cross-
+class mean, and normalize:
+ec = P −1
+P
+X
+p=1
+gψ(pc,p),
+tc = N
+
+ec −C−1
+C
+X
+j=1
+ej
+
+.
+(2)
+Centering removes the shared component and leaves the di-
+rections along which classes differ. The rows of T ∈RC×dt
+are these unit-norm anchors, where dt is the width of the
+language model. The language model is executed once on
+CP prompts and is not needed afterwards.
+3.2. Language–Label Mixing
+The anchors cannot replace a classifier, since they are not
+aligned with ϕ, and they are imperfect regression targets,
+since anchors of semantically similar classes are close and
+the adapter must map different classes to nearly the same
+point. We therefore mix them with orthogonal label codes:
+Zη =
+p
+1 −η T, √η IC
+
+,
+Gη = ZηZ⊤
+η = (1 −η) TT ⊤+ ηIC,
+(3)
+where 0 ≤η ≤1 and dz = dt + C. We omit the subscript
+η when unambiguous. The coefficient η controls how much
+the targets rely on language: η = 0 uses the anchors alone,
+and η = 1 reduces to the one-hot labels of prior work. Each
+mixed target zc has unit norm, and, for i̸ = j,
+∥zi −zj∥2
+2 = (1 −η)∥ti −tj∥2
+2 + 2η,
+(4)
+so any η > 0 keeps two classes apart even when their an-
+chors coincide. The class kernel G is positive definite for
+η > 0, with an explicit bound on its condition number. If
+µj are the eigenvalues of TT ⊤, the eigenvalues of G are
+η + (1 −η)µj, and since tr(TT ⊤) = C,
+λmin(G) ≥η,
+κ2(G) ≤1 + C(1 −η)
+η
+.
+(5)
+A small η thus preserves the semantic relationships between
+classes while guaranteeing a minimum separation.
+3.3. Closed-Form Adapter in Class Space
+The inner problem fits a linear adapter W ∈Rdv×dz that
+maps synthetic features to the targets of their classes with
+3
+
+
+Class Prompts
+Synthetic Images
+Real Images
+“a photo of a {class}”
+“a sketch of a {class}”
+“an image of a {class}”
+pc,p
+queries
+K+1 views
+gψ
+ϕ
+ϕ
+Vr
+embed
+Vs
+embed
+T
+ec
++
+1–η
+IC
+η
+Gη
+Zη
+(1−η)TTT + ηIC
+Adapter A
+ridge solve
+RA = H  (closed form)
+Predictions B
+query features
+weights Vs
+TA
+B = VrVs
+TA
+Cosine
+Scores
+class kernel
+rows bi
+ℓmar
+si,c
+meta-gradient (through the solve and the encoder)
+Meta-Gradient
+Forward
+Frozen
+Figure 2. Overview of LLM-DD. Class prompts are encoded once by the language model gψ into anchors T, which are concatenated (⊕)
+with the scaled label codes IC into the targets Zη and the class kernel Gη = ZηZ⊤
+η . Real and synthetic images are embedded by the frozen
+visual interface ϕ. The ridge adapter A is solved in closed form on the synthetic features Vs and applied to the real features Vr, and the
+predictions B are scored against the classes through Gη. The margin loss ℓmar is backpropagated through the solve and the encoder to the
+synthetic images.
+the ridge objective [16]
+W ∗= arg min
+W
+1
+2∥VsW −HZ∥2
+F + λ
+2 ∥W∥2
+F ,
+λ > 0.
+(6)
+The problem is strongly convex, and its unique solution in
+sample-space form is
+W ∗= V ⊤
+s R−1HZ,
+R = VsV ⊤
+s + λIn.
+(7)
+Evaluating Eq. (7) as written requires solving for all dz =
+dt+C target coordinates, a number dominated by the width
+of the language model. The following result shows that this
+is unnecessary for cosine classification.
+Proposition 1 (Exact class-space equivalence). For fixed
+targets in Eq. (3), define
+RA = H,
+B = VrV ⊤
+s A.
+(8)
+The predictions of the adapter on the queries are BZ. For
+row bi of B, their cosine scores against the targets are
+si =
+biG
+max
+ p
+biGb⊤
+i , ϵ
+.
+(9)
+Consequently, any loss on these scores and the labels, and
+its gradient with respect to the synthetic features, depend on
+the targets only through G.
+Appendix A.4 gives the proof. Proposition 1 has three
+consequences.
+First, once R is factorized, the solve in
+Eq. (8) has C right-hand sides instead of dz, which reduces
+its cost from O(n2dz) to O(n2C). The cost is the same as
+with one-hot labels and does not grow with the width of the
+language model. Second, the language model enters distil-
+lation only through the C × C kernel G, which is computed
+once. Third, the same holds at adaptation time. The dis-
+tilled dataset consists of the images S and the kernel G, and
+any frozen encoder ϕ′ can be adapted by solving Eq. (8) on
+ϕ′(S) and scoring with Eq. (9). The encoder ϕ′ needs no
+text tower, which allows the class semantics of the source
+VLM to be used with vision-only models.
+3.4. Margin-Based Outer Objective
+To optimize the images, we evaluate the adapter induced by
+the current synthetic images on real training features. Given
+the scores si,c of query i with label yi, we apply an additive
+cosine margin [8, 43] to the true class:
+ℓi,c = si,c −m 1[c = yi]
+τ
+,
+Lmar = −1
+Nq
+X
+i
+log
+eℓi,yi
+P
+c eℓi,c ,
+(10)
+where m ≥0 is the margin and τ > 0 the temperature.
+The loss encourages each real sample to score higher on the
+target of its own class than on every competing class by a
+4
+
+
+margin m, and the margin is used during distillation only.
+Compared with a squared loss on the targets, this objective
+directly optimizes the class discrimination that determines
+the accuracy of the adapter. We additionally use an align-
+ment term Laux = N −1
+q
+P
+i(1 −si,yi) with weight β.
+To obtain images that remain informative under image
+transformations, we evaluate the objective on a clean branch
+k = 0 and K augmented branches. Each branch forms its
+own system RkAk = H, and the outer objective is
+Lout =
+K
+X
+k=0
+ωk
+
+L(k)
+mar + βL(k)
+aux
+
++ γ TV(S),
+(11)
+where ωk ≥0, P
+k ωk = 1, and TV(S) is a total-variation
+regularizer [31, 38] with weight γ ≥0. The gradient of
+Lout with respect to the synthetic features has a closed form
+that requires one additional solve with the same matrix R
+(see Appendix A.5). It is propagated through the vision
+tower to the images, which use a color-decorrelated pyra-
+mid parameterization [5, 34].
+4. Experiments
+We
+evaluate
+LLM-DD
+on
+ImageNet-100
+[42]
+and
+ImageNet-1K [39]. The dataset variants and the ImageNet-
+100 class subset follow CLP-DD [36]. The source mod-
+els are Qwen3-VL-4B-Instruct [1] and DeepSeek-VL2-
+Tiny [48], referred to as Qwen and DeepSeek.
+All pre-
+trained parameters remain frozen. Unless otherwise stated,
+the budget is one image per class (IPC = 1), and ex-
+periments are run on a single NVIDIA RTX A6000 GPU
+(48 GB), or an NVIDIA H100 GPU for ImageNet-1K. Fur-
+ther settings are given in Appendix C.
+Evaluation protocol.
+The metric is the Top-1 accuracy
+of the adapter induced by the final distilled images. For ev-
+ery method run on the VLM backbones, we fit the closed-
+form adapter of Section 3.3 on the frozen features of its im-
+ages, with the same class kernel and ridge coefficient and
+with margin-free cosine scoring, and evaluate it on the held-
+out split. We report the mean and standard deviation over
+three independently distilled sets. Hyperparameters are se-
+lected on a development split derived from the training set,
+with a fixed distillation endpoint and no checkpoint selec-
+tion on the evaluation split. Results of LGM [5] and CLP-
+DD [36] on ViT-B encoders are those reported in the respec-
+tive papers with a trained linear probe, and are compared
+through the gap to the full-data reference of each back-
+bone. For a comparison on the same backbone, we also
+include gradient-matching and feature-matching baselines
+in the same pipeline.
+Table 1.
+Comparison with distillation methods for pre-trained
+models at IPC = 1. Top-1 accuracy (%) with one image per class,
+with the full dataset, and their difference (lower is better). Results
+of LGM and CLP-DD are taken from [5] and [36].
+ImageNet-100
+ImageNet-1K
+Backbone IPC = 1
+Full
+Gap ↓IPC = 1
+Full
+Gap ↓
+LGM
+CLIP
+84.9
+92.5
+7.6
+63.0
+78.7
+15.7
+DINOv2
+91.5
+95.2
+3.7
+75.0
+83.0
+8.0
+EVA-02
+89.0
+94.1
+5.1
+70.3
+81.7
+11.4
+MoCo-v3
+83.4
+89.4
+6.0
+63.2
+76.5
+13.3
+Average
+87.2
+92.8
+5.6
+67.9
+80.0
+12.1
+CLP-DD
+CLIP
+79.2
+92.4
+13.2
+62.4
+78.7
+16.3
+DINOv2
+89.2
+95.1
+5.9
+75.6
+83.0
+7.4
+EVA-02
+87.6
+94.0
+6.4
+71.2
+81.7
+10.5
+MoCo-v3
+83.9
+89.3
+5.4
+63.4
+76.5
+13.1
+Average
+85.0
+92.7
+7.7
+68.2
+80.0
+11.8
+Ours
+Qwen
+92.35
+94.33
+1.98
+76.28
+82.12
+5.84
+DeepSeek
+90.89
+93.73
+2.84
+73.33
+80.17
+6.84
+Average
+91.62
+94.03
+2.41
+74.80
+81.14
+6.34
+4.1. Comparison with Prior Work
+Table 1 compares LLM-DD with the two existing meth-
+ods for pre-trained models. On ImageNet-100, LLM-DD
+reaches 92.35% with Qwen, above the highest accuracy re-
+ported at one image per class (91.5% for LGM with DI-
+NOv2).
+The gap to full-data training is 1.98 points on
+Qwen and 2.84 points on DeepSeek, whereas it ranges from
+3.7 to 7.6 points for LGM and from 5.4 to 13.2 points
+for CLP-DD. On ImageNet-1K, LLM-DD reaches 76.28%
+with Qwen, compared with 75.0% for LGM and 75.6% for
+CLP-DD with DINOv2, and its gaps of 5.84 and 6.84 points
+are below the smallest gap of either method (7.4 points).
+Averaged over backbones, LLM-DD reduces the gap of the
+strongest prior result from 5.6 to 2.41 points on ImageNet-
+100 and from 11.8 to 6.34 points on ImageNet-1K. The full-
+data reference of the VLMs is on average about one point
+higher than that of the ViT-B encoders, so the smaller gap is
+obtained against a stronger reference. Sections 4.2 and 4.7
+then examine the method with the backbone and the evalu-
+ation head held fixed.
+4.2. Controlled Comparison on VLM Backbones
+Table 2 compares methods on the same VLM backbone:
+Random samples real training images within each class,
+Centroid selects the images nearest to the class mean fea-
+ture, and Neighbor retrieves the real images nearest to the
+LLM-DD images. GM applies gradient matching [52, 54]
+to the frozen VLM: for each class, the gradients of a cross-
+entropy loss with respect to the visual encoder, the con-
+nector, and a randomly initialized linear head are matched
+between synthetic and real images, without updating any
+5
+
+
+Qwen
+DeepSeek
+Figure 3. Examples of IPC = 1 images distilled by LLM-DD on ImageNet-100. Rows correspond to the Qwen and DeepSeek backbones.
+Columns show, from left to right, head cabbage, pirate, milk can, cauliflower, and tabby.
+Table 2. Controlled comparison at IPC = 1 with the same backbone, pipeline, and evaluation head. GM is class-wise gradient matching
+with respect to the visual and head parameters and FM is feature matching, both in the pipeline of LLM-DD. Entries are the mean ±
+standard deviation of Top-1 accuracy (%) over three runs, and Avg. averages the two backbones.
+ImageNet-100
+ImageNet-1K
+Method
+Qwen
+DeepSeek
+Avg.
+Qwen
+DeepSeek
+Avg.
+Random
+68.83±2.5
+64.96±1.2
+66.90±1.8
+38.79±1.8
+36.83±2.2
+37.81±2.1
+Centroid
+78.25±0.1
+76.19±0.2
+77.22±0.2
+47.23±0.5
+43.76±0.3
+45.49±0.4
+Neighbor
+66.36±0.5
+59.45±0.7
+62.91±0.6
+40.13±0.4
+35.97±0.9
+38.05±0.6
+GM
+88.23±0.8
+81.77±1.5
+85.00±1.1
+69.37±1.2
+67.42±1.9
+68.39±1.6
+FM
+85.97±0.3
+82.94±0.7
+84.45±0.5
+66.73±0.2
+64.32±0.5
+65.52±0.4
+LLM-DD
+92.35±0.1
+90.89±0.3
+91.62±0.2
+76.28±0.1
+73.33±0.3
+74.80±0.2
+Full data
+94.33±0.1
+93.73±0.0
+94.03±0.0
+82.12±0.1
+80.17±0.0
+81.14±0.0
+weights. FM matches each synthetic feature to the class-
+wise mean of real features [53].
+Both replace only the
+objective of LLM-DD and keep its feature interface, im-
+age parameterization, initialization, augmentation branches,
+real-data sampling, and update budget. With the same aug-
+mentation, matching the linear-head gradients alone, as in
+LGM [5], gives lower mean accuracy than GM across the
+two VLMs on ImageNet-100 (Table F.1).
+On
+ImageNet-100,
+LLM-DD
+improves
+the
+two-
+backbone average over GM by 6.62 points (91.62% ver-
+sus 85.00%), FM by 7.17 points, and Centroid by 14.40
+points. On ImageNet-1K, the corresponding gains are 6.41,
+9.28, and 29.31 points (74.80% versus 68.39%, 65.52%,
+and 45.49%). GM is the stronger baseline on Qwen and FM
+on DeepSeek for ImageNet-100, whereas LLM-DD exceeds
+both on each backbone and dataset. Since GM and FM
+share the pipeline of LLM-DD, these gains are attributable
+to the objective. Figure 3 shows recognizable class-relevant
+content for both backbones: Qwen produces dense, class-
+related patterns, while DeepSeek tends to place individual
+objects in scene-like contexts. Appendix E analyzes the fea-
+ture space, and Appendix G shows further images.
+Table 3. Cross-model transfer on ImageNet-100 at IPC = 1. Im-
+ages are distilled with Qwen and evaluated on a different frozen
+encoder. GM and FM are the baselines of Table 2, and real images
+are random training images at the same budget.
+Method
+CLIP
+DINOv2
+EVA-02
+MoCo-v3
+GM
+43.75±0.1
+51.43±0.3
+49.32±0.1
+37.79±0.3
+FM
+32.17±0.2
+43.33±0.1
+37.19±0.6
+31.92±0.1
+LLM-DD
+46.92±0.2
+59.32±0.2
+54.14±0.3
+42.04±0.1
+Real images
+54.43±0.1
+77.82±0.3
+68.77±0.1
+59.96±0.1
+4.3. Cross-Model Transfer
+We evaluate whether images distilled with a VLM can be
+used to adapt other models. The ImageNet-100 sets distilled
+with Qwen at IPC = 1 are evaluated without modification
+on the four ViT-B encoders of prior work, CLIP [37], DI-
+NOv2 [35], EVA-02 [11], and MoCo-v3 [6], none of which
+is used during distillation. Each target encoder is adapted
+with the closed-form head on its own features of the images,
+using the class kernel G of the source model (Section 3.3),
+so the vision-only targets require no text tower.
+6
+
+
+Table 4. IPC scaling on ImageNet-100. Columns give the IPC.
+Each backbone is used for both distillation and evaluation.
+Qwen
+DeepSeek
+Method
+1
+3
+5
+1
+3
+5
+Random
+68.83
+84.14
+88.29
+64.96
+80.44
+85.51
+Centroid
+78.25
+86.35
+88.41
+76.19
+83.22
+86.27
+FM
+85.97
+89.22
+90.43
+82.94
+86.17
+88.79
+LLM-DD
+92.35
+93.79
+94.12
+90.89
+92.19
+92.94
+Table 5. Efficiency on ImageNet-100 at IPC = 1: time in seconds
+per 100 updates, peak memory in GiB, and Top-1 accuracy (%).
+Qwen
+DeepSeek
+Method
+Time
+Mem.
+Acc.
+Time
+Mem.
+Acc.
+GM
+8784.50
+7.25
+88.23 10841.19 12.24 81.77
+FM
+3097.41
+3.35
+85.97
+2086.80
+8.70
+82.94
+LLM-DD
+409.37
+8.47
+92.35
+2011.32
+9.61
+90.89
+Table 3 reports the results. LLM-DD transfers better than
+GM on every target encoder, with an average of 50.61%
+compared with 45.57%, and the gain is largest on DINOv2
+(7.89 points) and EVA-02 (4.82 points). FM transfers least
+(36.15%), 14.46 points below LLM-DD. The 50.61% aver-
+age of LLM-DD, obtained across model families, is com-
+parable to the 50.9% to 52.3% reported for CLP-DD be-
+tween ViT-B encoders [36]. However, real images at the
+same budget remain more transferable (65.2% on average),
+so the distilled images remain specific to the source model.
+4.4. IPC Scaling
+Table 4 reports ImageNet-100 results at IPC ∈{1, 3, 5},
+where every budget is optimized independently. LLM-DD
+outperforms Random, Centroid, and FM at each IPC on
+both backbones, and LLM-DD at IPC = 1 exceeds every
+baseline of Table 4 at IPC = 5. The gains over FM are
+6.38, 4.57, and 3.69 points on Qwen and 7.95, 6.02, and
+4.15 points on DeepSeek at IPC = 1, 3, and 5. At IPC = 5,
+LLM-DD is within 0.21 points of the full-data reference on
+Qwen (94.12% versus 94.33%) and within 0.79 points on
+DeepSeek (92.94% versus 93.73%). For comparison, CLP-
+DD with DINOv2 reaches 91.8% at IPC = 5, 3.3 points
+below its full-data reference [36]. From IPC = 1 to 5,
+Random improves by about 20 points on each backbone,
+whereas LLM-DD improves by 1.77 points on Qwen and
+2.05 points on DeepSeek, so most of its accuracy is already
+reached with one image per class.
+4.5. Efficiency Analysis
+Figure 4 and Table 5 compare LLM-DD with the shared-
+pipeline baselines in terms of time per 100 complete im-
+age updates after warm-up, peak allocated GPU memory,
+Table 6. Background-shift evaluation at IPC = 1, following the
+protocol of LGM [5]. Entries are means over three runs, and Avg.
+averages the two backbones.
+Spawrious
+Waterbirds
+Method
+Qwen DeepSeek
+Avg.
+Qwen DeepSeek
+Avg.
+Random
+27.73
+19.87
+23.80 65.62
+73.18
+69.40
+Centroid
+25.37
+32.07
+28.72 65.03
+60.99
+63.01
+Neighbor
+18.55
+37.41
+27.98 56.08
+68.00
+62.04
+GM
+32.33
+42.17
+37.25 67.12
+66.21
+66.67
+FM
+28.78
+29.62
+29.20 65.08
+64.72
+64.90
+LLM-DD 39.41
+54.38
+46.90 77.84
+74.23
+76.03
+Full data
+71.46
+68.00
+69.73 92.80
+91.27
+92.03
+and accuracy, with matched precision, resolution, and real-
+data sampling.
+Timing covers feature computation, the
+objective, backpropagation, and the image update. LLM-
+DD is both the fastest and the most accurate method on
+each backbone.
+On Qwen, it requires 409.37 s per 100
+updates, a 21.5× speedup over GM, which matches the
+gradients of the encoder parameters class by class and re-
+quires second-order backpropagation through the encoder,
+and a 7.6× speedup over FM, while improving accuracy
+by 4.12 and 6.38 points. On DeepSeek, LLM-DD is 5.4×
+faster than GM and uses 21.5% less peak memory (9.61 ver-
+sus 12.24 GiB), while improving accuracy by 9.12 points.
+Compared with FM on DeepSeek, it has a similar cost and
+gains 7.95 points. LLM-DD remains below 10 GiB on both
+backbones and uses more peak memory than FM, since the
+closed-form solve is differentiated for each branch.
+4.6. Background Shift
+Table 6 evaluates the distilled sets on Spawrious [28] and
+Waterbirds [40], in which the background–class associa-
+tion differs between training and evaluation. LLM-DD is
+the most accurate method on both benchmarks and both
+backbones. On Spawrious, it reaches 46.90% on average,
+compared with 37.25% for GM and 29.20% for FM. On
+Waterbirds, it reaches 76.03%, compared with 69.40% for
+Random, the strongest baseline, and 66.67% for GM. The
+margin is smallest on Waterbirds with DeepSeek (74.23%
+versus 73.18% for Random). The gaps to full-data training
+(22.83 and 16.00 points) are larger than on ImageNet.
+4.7. Ablation Study
+Ablations are conducted on ImageNet-100 at IPC = 1.
+Each variant changes one factor from the reference configu-
+ration and re-optimizes the images with paired initialization
+seeds, real minibatches, and augmentation draws.
+Language–label mixing.
+Table 7 varies the mixing coef-
+ficient η in Eq. (3) between pure language targets (η = 0)
+7
+
+
+0
+2000
+4000
+6000
+8000
+10000
+Time per 100 complete updates (s)
+80
+82
+84
+86
+88
+90
+92
+94
+Top-1 accuracy (%)
+faster, more accurate
+4 GiB
+8 GiB
+12 GiB
+Bubble area = peak GPU memory
+Qwen
+GM
+88.23%  ·  7.25 GiB
+FM
+85.97%  ·  3.35 GiB
+LLM-DD
+92.35%  ·  8.47 GiB
+0
+2000
+4000
+6000
+8000
+10000
+12000
+Time per 100 complete updates (s)
+faster, more accurate
+DeepSeek
+GM
+81.77%  ·  12.24 GiB
+FM
+82.94%  ·  8.70 GiB
+LLM-DD
+90.89%  ·  9.61 GiB
+GM
+FM
+LLM-DD
+Figure 4. Accuracy versus efficiency on ImageNet-100 at IPC = 1 on a single NVIDIA RTX A6000 (48 GB). LLM-DD attains the highest
+accuracy at the lowest time cost on both backbones. Bubble area denotes peak GPU memory.
+Table 7. Target ablation on ImageNet-100 at IPC = 1, from pure
+language targets (η = 0) to one-hot targets (η = 1).
+Targets
+Qwen
+DeepSeek
+η = 0 (language)
+91.04±0.2
+90.22±0.1
+η = 0.10
+91.78±0.3
+90.46±0.0
+η = 0.25
+92.35±0.1
+90.89±0.3
+η = 0.50
+91.54±0.1
+90.26±0.1
+η = 0.75
+91.12±0.2
+89.43±0.3
+η = 1 (one-hot)
+89.79±0.1
+88.34±0.2
+and the one-hot targets of prior work (η = 1). The ref-
+erence value η = 0.25 gives the highest accuracy on both
+backbones, and accuracy decreases monotonically on either
+side of it. Compared with one-hot targets, the mixed tar-
+gets improve accuracy by 2.56 points on Qwen and 2.55
+points on DeepSeek. Compared with pure language tar-
+gets, they improve it by 1.31 and 0.67 points. Pure lan-
+guage targets also outperform one-hot targets on both back-
+bones (91.04% versus 89.79%, and 90.22% versus 88.34%).
+Language-derived class relationships are therefore useful
+targets, and a moderate orthogonal component improves
+them further. With one-hot targets, LLM-DD remains above
+the shared-pipeline baselines of Table 2 (89.79% versus
+88.23% for GM on Qwen, and 88.34% versus 82.94% for
+FM on DeepSeek).
+Outer objective and components.
+Table 8 removes one
+component of LLM-DD at a time. Outer MSE replaces the
+classification and alignment terms with a squared target-
+regression loss while retaining the inner solve and the im-
+age regularizer. The remaining variants set the margin to
+m = 0, remove the alignment term (β = 0), use only
+Table 8. Component ablations on ImageNet-100 at IPC = 1. Each
+row changes one factor from the reference configuration.
+Variant
+Qwen
+DeepSeek
+LLM-DD (reference)
+92.35±0.1
+90.89±0.3
+Outer MSE
+90.13±0.2
+88.54±0.1
+No margin (m = 0)
+92.03±0.1
+90.51±0.1
+No alignment (β = 0)
+91.62±0.3
+89.82±0.2
+Clean branch only (K = 0)
+90.97±0.2
+89.88±0.2
+Single prompt (P = 1)
+91.78±0.3
+90.00±0.2
+Table 9. Sensitivity to Bcls, τ, and λ on ImageNet-100 with Qwen
+at IPC = 1. Bold marks the default.
+Bcls
+Acc.
+τ
+Acc.
+λ
+Acc.
+1
+91.98±0.1
+0.01 89.13±0.3
+0.05 92.07±0.1
+2
+92.35±0.1
+0.05 91.87±0.2
+0.07 92.27±0.1
+4
+92.35±0.2
+0.07 92.35±0.1
+0.10 92.35±0.1
+8
+92.35±0.2
+0.10 92.02±0.1
+0.20 90.97±0.2
+the clean branch (K = 0), or build each class anchor
+from a single prompt (P = 1).
+Every component con-
+tributes on both backbones, and the outer objective has the
+largest effect: replacing it with MSE lowers accuracy from
+92.35% to 90.13% on Qwen and from 90.89% to 88.54% on
+DeepSeek. Removing the augmented branch lowers accu-
+racy by 1.38 and 1.01 points, the alignment term by 0.73 and
+1.07 points, the prompt ensemble by 0.57 and 0.89 points,
+and the margin by 0.32 and 0.38 points. The alignment term
+and the prompt ensemble contribute more on DeepSeek,
+whereas the augmented branch contributes more on Qwen.
+8
+
+
+Hyperparameter sensitivity.
+Table 9 varies the number
+of real queries per class Bcls, the temperature τ, and the
+ridge coefficient λ on Qwen, one at a time. Accuracy sat-
+urates at Bcls = 2: a single query per class is 0.37 points
+lower, and larger batches give no further gain. For the tem-
+perature, τ = 0.07 is best. Setting τ = 0.01 makes the
+softmax overly sharp and lowers accuracy by 3.22 points,
+while τ = 0.05 and τ = 0.10 remain within 0.48 points of
+the best value. For the ridge coefficient, accuracy varies by
+0.28 points over λ ∈[0.05, 0.10] and drops by 1.38 points
+at λ = 0.20, where the adapter is over-regularized.
+5. Conclusion
+We introduced LLM-DD, which extends dataset distillation
+for pre-trained models from vision encoders to large gen-
+erative vision–language models through a token-pooled in-
+terface, language–label mixing, and an exact class-space re-
+formulation that reduces the role of the language model to
+a class kernel. At one image per class, LLM-DD is within
+2.41 points of full-data training on ImageNet-100 and 6.34
+points on ImageNet-1K, about half the gap of prior methods
+on ViT-B encoders. On the same VLMs, it is more accurate
+than gradient matching on the encoder parameters and up to
+21.5× faster, and at five images per class it is within 0.21
+points of full-data training on ImageNet-100 with Qwen.
+Its images transfer to unseen encoders better than those of
+matching objectives, though less well than real images, and
+closing this gap is left for future work, together with larger
+models and larger budgets.
+References
+[1] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, Zesen Cheng, et al. Qwen3-VL technical report. arXiv
+preprint arXiv:2511.21631, 2025. 1, 2, 3, 5
+[2] Wenqi Cai, Yawen Zou, Guang Li, Chunzhi Gu, and Chao
+Zhang. EVLF: Early vision-language fusion for generative
+dataset distillation. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition, pages
+33953–33962, 2026. 3
+[3] George Cazenavette, Tongzhou Wang, Antonio Torralba,
+Alexei A. Efros, and Jun-Yan Zhu.
+Dataset distillation
+by matching training trajectories.
+In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 4750–4759, 2022. 2
+[4] George Cazenavette, Tongzhou Wang, Antonio Torralba,
+Alexei A. Efros, and Jun-Yan Zhu.
+Generalizing dataset
+distillation via deep generative prior.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 3739–3748, 2023. 2
+[5] George Cazenavette, Antonio Torralba, and Vincent Sitz-
+mann. Dataset distillation for pre-trained self-supervised vi-
+sion models. In Advances in Neural Information Processing
+Systems, 2025. 1, 2, 5, 6, 7, 13, 14, 15
+[6] Xinlei Chen, Saining Xie, and Kaiming He.
+An empiri-
+cal study of training self-supervised vision transformers. In
+Proceedings of the IEEE/CVF International Conference on
+Computer Vision, pages 9640–9649, 2021. 2, 6
+[7] Justin Cui, Ruochen Wang, Si Si, and Cho-Jui Hsieh. Scaling
+up dataset distillation to ImageNet-1K with constant mem-
+ory.
+In International Conference on Machine Learning,
+2023. 2
+[8] Jiankang Deng, Jia Guo, Niannan Xue, and Stefanos
+Zafeiriou. ArcFace: Additive angular margin loss for deep
+face recognition. In Proceedings of the IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition, 2019. 4
+[9] Kawin Ethayarajh. How contextual are contextualized word
+representations? comparing the geometry of BERT, ELMo,
+and GPT-2 embeddings. In Conference on Empirical Meth-
+ods in Natural Language Processing, pages 55–65, 2019. 3
+[10] Chuixuan Fan, Guang Li, Shijie Wang, Dongzhan Zhou,
+Baoli Sun, Takahiro Ogawa, Miki Haseyama, and Zhihui
+Wang. DeCO: Discriminative evidence composition for fine-
+grained dataset distillation. In NeurIPS Workshop on Foun-
+dations of Efficient Deep Learning, 2026. 2
+[11] Yuxin Fang, Quan Sun, Xinggang Wang, Tiejun Huang, Xin-
+long Wang, and Yue Cao. EVA-02: A visual representation
+for neon genesis. Image and Vision Computing, 149:105171,
+2024. 2, 6
+[12] Andrea Frome, Greg S. Corrado, Jonathon Shlens, Samy
+Bengio, Jeffrey Dean, Marc’Aurelio Ranzato, and Tomas
+Mikolov.
+DeViSE: A deep visual-semantic embedding
+model. In Advances in Neural Information Processing Sys-
+tems, 2013. 3
+[13] Peng Gao, Shijie Geng, Renrui Zhang, Teli Ma, Rongyao
+Fang, Yongfeng Zhang, Hongsheng Li, and Yu Qiao.
+CLIP-Adapter: Better vision-language models with feature
+adapters.
+International Journal of Computer Vision, 132:
+581–595, 2024. 2
+[14] Jianyang Gu, Saeed Vahidian, Vyacheslav Kungurtsev, Hao-
+nan Wang, Wei Jiang, Yang You, and Yiran Chen. Efficient
+dataset distillation via minimax diffusion. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 2024. 2
+[15] Ziyao Guo, Kai Wang, George Cazenavette, Hui Li, Kaipeng
+Zhang, and Yang You. Towards lossless dataset distillation
+via difficulty-aligned trajectory matching. In International
+Conference on Learning Representations, 2024. 2
+[16] Arthur E. Hoerl and Robert W. Kennard. Ridge regression:
+Biased estimation for nonorthogonal problems. Technomet-
+rics, 12(1):55–67, 1970. 4
+[17] Jang-Hyun Kim, Jinuk Kim, Seong Joon Oh, Sangdoo
+Yun, Hwanjun Song, Joonhyun Jeong, Jung-Woo Ha, and
+Hyun Oh Song. Dataset condensation via efficient synthetic-
+data parameterization. In International Conference on Ma-
+chine Learning, 2022. 2
+[18] Diederik P. Kingma and Jimmy Ba.
+Adam: A method
+for stochastic optimization. In International Conference on
+Learning Representations, 2015. 13
+[19] Guang Li, Ren Togo, Takahiro Ogawa, and Miki Haseyama.
+Compressed gastric image generation based on soft-label
+9
+
+
+dataset distillation for medical data sharing. Computer Meth-
+ods and Programs in Biomedicine, 227:107189, 2022. 2
+[20] Guang Li, Ren Togo, Takahiro Ogawa, and Miki Haseyama.
+Importance-aware adaptive dataset distillation. Neural Net-
+works, page 106154, 2024. 2
+[21] Guang Li, Ren Togo, Takahiro Ogawa, and Miki Haseyama.
+Dataset distillation using parameter pruning. IEICE Transac-
+tions on Fundamentals of Electronics, Communications and
+Computer Sciences, E107-A(6):936–940, 2024. 2
+[22] Longzhen Li, Guang Li, Ren Togo, Keisuke Maeda,
+Takahiro Ogawa, and Miki Haseyama. Generative dataset
+distillation: Balancing global structure and local details. In
+Proceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition Workshops, pages 7664–7671,
+2024. 2
+[23] Mingzhuo Li, Guang Li, Jiafeng Mao, Takahiro Ogawa, and
+Miki Haseyama. Diversity-driven generative dataset distilla-
+tion based on diffusion model with self-adaptive memory. In
+IEEE International Conference on Image Processing, pages
+415–420, 2025. 2
+[24] Mingzhuo Li, Guang Li, Jiafeng Mao, Linfeng Ye, Takahiro
+Ogawa, and Miki Haseyama.
+Task-specific generative
+dataset distillation with difficulty-guided sampling. In Pro-
+ceedings of the IEEE/CVF International Conference on
+Computer Vision Workshops, pages 6853–6860, 2025. 2
+[25] Wenyuan Li, Guang Li, Keisuke Maeda, Takahiro Ogawa,
+and Miki Haseyama. Hyperbolic dataset distillation. In Ad-
+vances in Neural Information Processing Systems, 2025. 2
+[26] Haotian Liu, Chunyuan Li, Qingyang Wu, and Yong Jae Lee.
+Visual instruction tuning. In Advances in Neural Information
+Processing Systems, 2023. 1, 2
+[27] Noel Loo, Ramin Hasani, Alexander Amini, and Daniela
+Rus. Efficient dataset distillation using random feature ap-
+proximation. In Advances in Neural Information Processing
+Systems, 2022. 2
+[28] Aengus Lynch, Gbètondji J-S Dovonon, Jean Kaddour,
+and Ricardo Silva.
+Spawrious:
+A benchmark for fine
+control of spurious correlation biases.
+arXiv preprint
+arXiv:2303.05470, 2023. 7, 15
+[29] Hongxu Ma, Guang Li, Shijie Wang, Dongzhan Zhou, Baoli
+Sun, Takahiro Ogawa, Miki Haseyama, and Zhihui Wang.
+FD2: A dedicated framework for fine-grained dataset distil-
+lation. In European Conference on Computer Vision, 2026.
+2
+[30] Hongxu Ma, Guang Li, Shijie Wang, Dongzhan Zhou,
+Suorong Yang, Baoli Sun, Takahiro Ogawa, Miki Haseyama,
+and Zhihui Wang. Difficulty-aware statistical matching for
+dataset distillation. arXiv preprint arXiv:2609.34299, 2026.
+2
+[31] Aravindh Mahendran and Andrea Vedaldi. Understanding
+deep image representations by inverting them. In Proceed-
+ings of the IEEE Conference on Computer Vision and Pattern
+Recognition, 2015. 5
+[32] Timothy Nguyen, Zhourong Chen, and Jaehoon Lee. Dataset
+meta-learning from kernel ridge-regression. In International
+Conference on Learning Representations, 2021. 2
+[33] Timothy Nguyen, Roman Novak, Lechao Xiao, and Jaehoon
+Lee. Dataset distillation with infinitely wide convolutional
+networks.
+In Advances in Neural Information Processing
+Systems, pages 5186–5198, 2021. 2
+[34] Chris Olah, Alexander Mordvintsev, and Ludwig Schubert.
+Feature visualization. Distill, 2017. 5, 13, 15
+[35] Maxime Oquab, Timothée Darcet, Théo Moutakanni, Huy
+Vo, Marc Szafraniec, Vasil Khalidov, Pierre Fernandez,
+Daniel Haziza, Francisco Massa, Alaaeldin El-Nouby, Mah-
+moud Assran, Nicolas Ballas, Wojciech Galuba, Russell
+Howes, Po-Yao Huang, Shang-Wen Li, Ishan Misra, Michael
+Rabbat, Vasu Sharma, Gabriel Synnaeve, Hu Xu, Hervé Jé-
+gou, Julien Mairal, Patrick Labatut, Armand Joulin, and Pi-
+otr Bojanowski. DINOv2: Learning robust visual features
+without supervision. Transactions on Machine Learning Re-
+search, 2024. 2, 6
+[36] Bincheng Peng, Guang Li, Ping Liu, Takahiro Ogawa, and
+Miki Haseyama. Closed-form linear-probe dataset distilla-
+tion for pre-trained vision models. In Advances in Neural
+Information Processing Systems, 2026. 1, 2, 5, 7, 14
+[37] Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya
+Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry,
+Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen
+Krueger, and Ilya Sutskever.
+Learning transferable visual
+models from natural language supervision. In International
+Conference on Machine Learning, pages 8748–8763, 2021.
+2, 6
+[38] Leonid I. Rudin, Stanley Osher, and Emad Fatemi. Nonlinear
+total variation based noise removal algorithms. Physica D:
+Nonlinear Phenomena, 60(1–4):259–268, 1992. 5
+[39] Olga Russakovsky, Jia Deng, Hao Su, Jonathan Krause, San-
+jeev Satheesh, Sean Ma, Zhiheng Huang, Andrej Karpathy,
+Aditya Khosla, Michael Bernstein, Alexander C. Berg, and
+Li Fei-Fei.
+ImageNet large scale visual recognition chal-
+lenge.
+International Journal of Computer Vision, 115(3):
+211–252, 2015. 5
+[40] Shiori Sagawa, Pang Wei Koh, Tatsunori B. Hashimoto, and
+Percy Liang.
+Distributionally robust neural networks for
+group shifts: On the importance of regularization for worst-
+case generalization. In International Conference on Learn-
+ing Representations, 2020. 7, 15
+[41] Peng Sun, Bei Shi, Daiwei Yu, and Tao Lin. On the diversity
+and realism of distilled dataset: An efficient dataset distilla-
+tion paradigm. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition, pages 9390–
+9399, 2024. 2
+[42] Yonglong Tian, Dilip Krishnan, and Phillip Isola.
+Con-
+trastive multiview coding. In Proceedings of the European
+Conference on Computer Vision, 2020. 5, 14
+[43] Hao Wang, Yitong Wang, Zheng Zhou, Xing Ji, Dihong
+Gong, Jingchao Zhou, Zhifeng Li, and Wei Liu. CosFace:
+Large margin cosine loss for deep face recognition. In Pro-
+ceedings of the IEEE Conference on Computer Vision and
+Pattern Recognition, 2018. 4
+[44] Kai Wang, Bo Zhao, Xiangyu Peng, Zheng Zhu, Shuo Yang,
+Shuo Wang, Guan Huang, Hakan Bilen, Xinchao Wang, and
+Yang You. CAFE: Learning to condense dataset by aligning
+features. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition, 2022. 2
+10
+
+
+[45] Tongzhou Wang, Jun-Yan Zhu, Antonio Torralba, and
+Alexei A. Efros.
+Dataset distillation.
+arXiv preprint
+arXiv:1811.10959, 2018. 1, 2
+[46] Huyu Wu, Duo Su, Junjie Hou, and Guang Li. Dataset con-
+densation with color compensation.
+Transactions on Ma-
+chine Learning Research, 2025. 2
+[47] Xindi Wu, Byron Zhang, Zhiwei Deng, and Olga Rus-
+sakovsky. Vision-language dataset distillation. Transactions
+on Machine Learning Research, 2024. 3
+[48] Zhiyu Wu, Xiaokang Chen, Zizheng Pan, Xingchao Liu,
+Wen Liu, Damai Dai, Huazuo Gao, et al.
+DeepSeek-
+VL2:
+Mixture-of-experts
+vision-language
+models
+for
+advanced multimodal understanding.
+arXiv preprint
+arXiv:2412.10302, 2024. 1, 2, 3, 5
+[49] Zeyuan Yin, Eric Xing, and Zhiqiang Shen. Squeeze, re-
+cover and relabel: Dataset condensation at ImageNet scale
+from a new perspective. In Advances in Neural Information
+Processing Systems, 2023. 2
+[50] Ruonan Yu, Songhua Liu, and Xinchao Wang. Dataset dis-
+tillation: A comprehensive review. IEEE Transactions on
+Pattern Analysis and Machine Intelligence, 46(1):150–170,
+2024. 1, 2
+[51] Renrui Zhang, Wei Zhang, Rongyao Fang, Peng Gao, Kun-
+chang Li, Jifeng Dai, Yu Qiao, and Hongsheng Li.
+Tip-
+Adapter: Training-free adaption of CLIP for few-shot clas-
+sification. In Proceedings of the European Conference on
+Computer Vision, 2022. 2
+[52] Bo Zhao and Hakan Bilen. Dataset condensation with differ-
+entiable siamese augmentation. In International Conference
+on Machine Learning, pages 12674–12685, 2021. 2, 5, 14
+[53] Bo Zhao and Hakan Bilen. Dataset condensation with dis-
+tribution matching. In Proceedings of the IEEE/CVF Win-
+ter Conference on Applications of Computer Vision, pages
+6514–6523, 2023. 2, 6, 14
+[54] Bo Zhao, Konda Reddy Mopuri, and Hakan Bilen. Dataset
+condensation with gradient matching. In International Con-
+ference on Learning Representations, 2021. 2, 5, 14
+[55] Kaiyang Zhou, Jingkang Yang, Chen Change Loy, and Ziwei
+Liu. Learning to prompt for vision-language models. In-
+ternational Journal of Computer Vision, 130(9):2337–2348,
+2022. 2
+[56] Yongchao Zhou, Ehsan Nezhadarya, and Jimmy Ba. Dataset
+distillation using neural feature regression. In Advances in
+Neural Information Processing Systems, pages 9813–9827,
+2022. 2
+[57] Yawen Zou, Guang Li, Duo Su, Zi Wang, Jun Yu, and Chao
+Zhang. Dataset distillation via vision-language category pro-
+totype. In Proceedings of the IEEE/CVF International Con-
+ference on Computer Vision, pages 2941–2950, 2025. 3
+11
+
+
+Appendix
+A. Derivations
+This section derives the closed-form adapter, the properties
+of the mixed targets, the class-space equivalence, and the
+gradient with respect to the synthetic features.
+A.1. Notation
+Rows index samples. Vs ∈Rn×dv and Vr ∈RNq×dv are
+the frozen visual features of the n synthetic images and of
+Nq real queries. H ∈{0, 1}n×C is the one-hot label matrix
+of the synthetic set, with Hjc = 1 if image j has label c.
+Z ∈RC×dz contains the mixed targets with rows zc, G =
+ZZ⊤is the class kernel, and dz = dt + C.
+A.2. Closed-form adapter
+The objective in Eq. (6) is strongly convex for λ > 0. Set-
+ting its gradient to zero gives
+(V ⊤
+s Vs + λIdv) W = V ⊤
+s HZ,
+(A.1)
+whose coefficient matrix is positive definite, so the mini-
+mizer is unique. The push-through identity
+(V ⊤
+s Vs + λIdv)−1V ⊤
+s = V ⊤
+s (VsV ⊤
+s + λIn)−1
+(A.2)
+yields the sample-space form used in the main paper,
+W ∗= V ⊤
+s R−1HZ,
+R = VsV ⊤
+s + λIn.
+(A.3)
+Both systems are nonsingular even when Vs is rank defi-
+cient. In practice we solve with a Cholesky factorization of
+R and do not form R−1.
+A.3. Properties of the mixed targets
+Let the rows tc of T
+have unit norm and Z
+=
+[√1 −η T, √η IC] with 0 ≤η ≤1. The two blocks oc-
+cupy disjoint coordinates, hence
+∥zc∥2
+2 = (1 −η)∥tc∥2
+2 + η = 1,
+(A.4)
+G = ZZ⊤= (1 −η) TT ⊤+ ηIC.
+(A.5)
+For i̸ = j,
+∥zi −zj∥2
+2 = (1 −η)∥ti −tj∥2
+2 + 2η ≥2η,
+(A.6)
+so a positive η separates distinct classes even when their
+text anchors coincide. If µj ≥0 are the eigenvalues of
+TT ⊤, the identity commutes with TT ⊤and the eigenvalues
+of G are η + (1 −η)µj. Therefore λmin(G) ≥η. Since
+tr(TT ⊤) = C implies µmax ≤C, for η > 0
+κ2(G) ≤η + (1 −η)C
+η
+= 1 + C(1 −η)
+η
+.
+(A.7)
+For fixed Vs, the matrix R does not depend on η, so the
+choice of targets leaves the conditioning of the visual ridge
+system unchanged.
+A.4. Proof of Proposition 1
+By Eq. (A.3), the predictions on the queries are
+VrW ∗= VrV ⊤
+s R−1HZ = BZ,
+(A.8)
+with RA = H and B = VrV ⊤
+s A. For a row bi of B, the
+prediction is biZ. Its inner products with the targets and its
+squared norm are
+(biZ)Z⊤= biG,
+∥biZ∥2
+2 = biGb⊤
+i .
+(A.9)
+Since every target has unit norm, the cosine scores are
+si =
+biG
+max
+ p
+biGb⊤
+i , ϵ
+,
+(A.10)
+where ϵ > 0 is the numerical safeguard of the normaliza-
+tion. The scores, and therefore any loss of the scores and
+the labels, depend on Z only through G. The same holds
+for the gradients wherever the loss is differentiable. As a
+corollary, the scores are invariant to any orthogonal trans-
+formation Z 7→ZO with OO⊤= Idz, since it leaves G
+unchanged.
+Adaptation of another encoder.
+The derivation uses no
+property of the features other than their role in R and B.
+For a frozen encoder ϕ′ with features V ′
+s = ϕ′(S) and V ′
+r of
+dimension d′
+v, the adapter fitted to the same targets yields
+the scores of Eq. (9) with R′ = V ′
+sV ′⊤
+s
++ λIn, R′A′ = H,
+and B′ = V ′
+rV ′⊤
+s A′. Adapting ϕ′ therefore requires the
+images and the kernel G, and neither the targets Z nor a
+text tower for ϕ′.
+A.5. Gradient with respect to the synthetic features
+Loss and score gradients.
+For one branch, let ℓi,c =
+(si,c −m 1[c = yi])/τ and pi = softmax(ℓi).
+With
+L = Lmar + βLaux,
+gi = ∇s⊤
+i L = pi −eyi
+Nqτ
+−β eyi
+Nq
+,
+(A.11)
+where ey is a one-hot vector. Write ci = b⊤
+i , ui = Gci, and
+ri =
+p
+c⊤
+i Gci, so that s⊤
+i = ui/ri for ri > ϵ. Differentiat-
+ing gives
+∇ciL =
+G
+ri
+−uiu⊤
+i
+r3
+i
+
+gi,
+(A.12)
+and the Jacobian is G/ϵ when ri < ϵ. Stacking these rows
+gives E = ∇BL ∈RNq×C.
+Adjoint through the solve.
+With B = VrV ⊤
+s A, RA =
+H, and R = VsV ⊤
+s + λIn,
+dB = Vr(dVs)⊤A + VrV ⊤
+s dA,
+(A.13)
+dA = −R−1(dR)A,
+(A.14)
+dR = (dVs)V ⊤
+s + Vs(dVs)⊤.
+(A.15)
+12
+
+
+The
+direct
+term
+contributes
+⟨E, Vr(dVs)⊤A⟩
+=
+⟨AE⊤Vr, dVs⟩.
+For the indirect term, define P by
+the adjoint system RP = VsV ⊤
+r E. Since R is symmetric,
+⟨E, VrV ⊤
+s dA⟩= −⟨PA⊤, dR⟩
+= −⟨(PA⊤+ AP ⊤)Vs, dVs⟩.
+(A.16)
+Collecting both terms gives
+RP = VsV ⊤
+r E,
+∇VsL = AE⊤Vr −(PA⊤+ AP ⊤)Vs.
+(A.17)
+The adjoint system reuses the Cholesky factor of R, so the
+gradient requires one additional solve of the same size. The
+kernel G couples the errors of related classes through E,
+while R is unaffected by the choice of targets. The gradient
+is then propagated through the feature normalization, the
+token pooling, the connector and vision tower, the augmen-
+tation of the branch, and the image parameterization. Each
+branch has its own Rk, Ak, and Pk, and the total-variation
+term is evaluated once on the clean images.
+A.6. Computational cost
+Per branch, forming R costs O(n2dv) and its factoriza-
+tion O(n3). Solving for the C right-hand sides of H costs
+O(n2C), compared with O(n2dz) for the dz = dt+C right-
+hand sides of HZ. Computing B costs O(Nqndv +NqnC)
+and scoring O(NqC2). The kernel G is formed once at
+cost O(C2dt). The adjoint adds one solve of the same size.
+These counts exclude the forward and backward passes of
+the vision tower, which are common to all objectives that
+optimize pixels.
+B. Algorithm
+Algorithm 1 summarizes LLM-DD. The class kernel is
+computed once from the prompts, and each iteration per-
+forms one closed-form solve per branch.
+C. Implementation Details
+VLM
+interface.
+We
+use
+Qwen/Qwen3-VL-4B-Instruct
+for
+Qwen
+and
+deepseek-ai/deepseek-vl2-tiny for DeepSeek.
+All pre-trained parameters are frozen. Synthetic images are
+optimized at 256 × 256 pixels for both models. For Qwen,
+the image is encoded as a single 256 × 256 grid, which
+replaces the native dynamic resolution. For DeepSeek, the
+image is resized to 384 × 384 and encoded as a single
+global view, which replaces dynamic tiling.
+The visual
+tokens at the output of the connector are averaged and
+L2-normalized as in Eq. (1), and the language decoder
+is not executed on images.
+Table C.1 lists the resulting
+dimensions.
+Algorithm 1 LLM-DD
+Require: Frozen VLM with token-pooled visual interface ϕ and
+language model gψ; class prompts {pc,p}; synthetic images S
+with one-hot labels H; real training data D; ridge coefficient
+λ; mixing coefficient η; margin m; temperature τ; branch
+weights {ωk}K
+k=0; loss weights β, γ
+Ensure: Optimized synthetic set S
+1: Compute class anchors T from the prompts using Eq. (2)
+2: Form the class kernel: G ←(1 −η) TT ⊤+ ηIC
+3: for t = 1, . . . , 4,000 do
+4:
+Sample a class-balanced real batch from D; Vr ←ϕ(·)
+5:
+for k = 0, . . . , K do
+▷k = 0: clean branch
+6:
+Synthetic features: Vs ←ϕ(ak(S))
+7:
+Closed-form adapter: Ak ←(VsV ⊤
+s + λIn)−1H
+8:
+Class-space predictions: Bk ←VrV ⊤
+s Ak
+9:
+Cosine scores si from Bk and G using Eq. (9)
+10:
+Compute L(k) ←L(k)
+mar + β L(k)
+aux using Eq. (10)
+11:
+end for
+12:
+Lout ←PK
+k=0 ωkL(k) + γ TV(S)
+13:
+Backpropagate through the solves and ϕ to obtain ∇SLout
+14:
+Update the synthetic images S
+15: end for
+16: return S
+Table C.1. Token-pooled interface of the two source models.
+Qwen
+DeepSeek
+Encoder input
+256 × 256
+384 × 384
+Visual tokens M
+64
+196
+Feature dimension dv
+2560
+1280
+Anchor dimension dt
+2560
+1280
+Language decoder on images
+not executed
+not executed
+Language anchors and targets.
+Each class is described
+by P = 4 prompts built from the class name with fixed
+templates. The prompts are encoded by the language model
+of the same VLM. For each prompt, the final-layer hid-
+den states are mean-pooled over all non-padding tokens.
+The prompt representations are then averaged within each
+class, centered across classes, and L2-normalized as in
+Eq. (2).
+With η = 0.25, the mixed target of class c is
+zc = [
+√
+0.75 tc, 0.5 ec]. The prompts contain no informa-
+tion from evaluation images.
+Optimization.
+Synthetic images use the multiscale pyra-
+mid parameterization with color decorrelation [5, 34] and
+are updated with Adam [18] for 4,000 steps. The learning
+rate is 0.05 for the first 3,000 steps and then follows a cosine
+decay to 0.005. We use one clean branch and K = 1 mildly
+augmented branch with equal weights ω0 = ω1 = 0.5, and
+no differentiable Siamese augmentation. Each step samples
+Bcls = 2 real queries per class. The margin m = 0.05 is
+applied during distillation only, and evaluation uses m = 0.
+13
+
+
+Table C.2. Default configuration of LLM-DD.
+Setting
+Value
+Qwen checkpoint
+Qwen3-VL-4B-Instruct
+DeepSeek checkpoint
+DeepSeek-VL2-Tiny
+Image resolution
+256 × 256
+Encoder input (DeepSeek)
+384 × 384
+Images per class (IPC)
+1
+Prompts per class P
+4
+Mixing coefficient η
+0.25
+Ridge coefficient λ
+0.10
+Temperature τ
+0.07
+Margin m (distillation / evaluation)
+0.05 / 0
+Alignment weight β
+0.2
+TV weight γ
+10−5
+Augmented branches K
+1
+Branch weights ω0, ω1
+0.5, 0.5
+Queries per class Bcls
+2
+Optimizer
+Adam
+Learning rate
+0.05, cosine to 0.005
+Image updates
+4,000
+Independent distillation runs
+3
+GPU (all but ImageNet-1K)
+RTX A6000, 48 GB
+GPU (ImageNet-1K)
+NVIDIA H100
+Table C.2 summarizes the configuration.
+D. Baselines and Evaluation Protocol
+Real-image baselines.
+Random samples one real training
+image per class. Centroid selects, for each class, the train-
+ing image whose feature is nearest to the class mean in the
+source backbone. Neighbor selects the same-class training
+image nearest to the final LLM-DD image in feature space.
+Published results.
+The results of LGM and CLP-DD in
+Table 1 are taken from [5] and [36]. Both use the ViT-B
+variants of CLIP, DINOv2, EVA-02, and MoCo-v3 at 224×
+224 resolution and evaluate with a linear probe trained on
+the distilled images. The LGM results use differentiable
+augmentation.
+Shared-pipeline objectives.
+GM and FM keep the im-
+age parameterization, initialization, augmentation branches,
+real-data sampling, and update budget of LLM-DD and
+replace only the objective.
+GM applies gradient match-
+ing [52, 54] to the frozen VLM. At every update a 100-way
+linear head is randomly re-initialized, and for each class the
+gradients of the cross-entropy loss with respect to the head
+and to the parameters of the visual encoder and connector
+are matched between the synthetic and real images. The
+distance is the cosine distance computed per output unit of
+each parameter tensor and averaged, and the class losses
+Table D.1.
+Same-backbone comparison on ImageNet-100 at
+IPC = 1 with the closed-form head and with a trained linear probe.
+Closed-form head
+Linear probe
+Method
+Qwen DeepSeek Qwen DeepSeek
+GM
+88.23
+81.77
+85.23
+75.46
+FM
+85.97
+82.94
+82.87
+79.94
+LLM-DD
+92.35
+90.89
+90.11
+87.79
+are averaged. The model weights are not updated, but gra-
+dients with respect to them are required, so each update in-
+volves second-order backpropagation through the encoder.
+FM follows distribution matching [53]: it minimizes the
+squared L2 distance between the L2-normalized feature of
+each synthetic image and the mean L2-normalized feature
+of the real images of the same class. FM uses no classifica-
+tion head and needs no gradients with respect to the model
+parameters. Learning rates are selected separately for each
+objective with a search of equal size on the development
+split.
+Evaluation head.
+All sets distilled or selected on the
+VLM backbones are evaluated with the same closed-form
+head.
+For each method and backbone, we fit the ridge
+adapter of Eq. (6) on the frozen features of the images and
+their labels, using the mixed targets with η = 0.25 and
+λ = 0.10, and classify the evaluation images by margin-
+free cosine scores (Eq. (9) with m = 0). No network is
+trained for evaluation.
+Cross-model evaluation.
+For Table 3, the images dis-
+tilled with Qwen are passed through each target encoder
+with its own preprocessing. The target encoders are the
+ViT-B variants of CLIP, DINOv2, EVA-02, and MoCo-v3
+used in [5, 36]. The head is fitted on the target features
+with the class kernel G of the source model, as described
+in Appendix A.4. The target encoders are neither trained
+nor used during distillation. The real-image reference uses
+random training images at the same budget.
+Data splits.
+ImageNet-100 uses the class subset of [42]
+with the ImageNet validation images of these classes for fi-
+nal evaluation. Hyperparameters are selected on a develop-
+ment split held out from the training set. For Spawrious and
+Waterbirds, we follow the benchmark variants, splits, and
+evaluation protocol of LGM [5], and class prompts exclude
+background labels.
+Reporting.
+Each entry is the mean and standard deviation
+over three independently distilled sets. Efficiency is mea-
+sured after warm-up as described in Section 4.5, and timing
+14
+
+
+-0.4
+-0.2
+0.0
+0.2
+0.4
+PC1 (15.7% variance)
+-0.4
+-0.2
+0.0
+0.2
+0.4
+0.6
+PC2 (9.0% variance)
+Real training image
+Class mean
+Distilled image
+Figure E.1. PCA of L2-normalized Qwen features on ImageNet-
+100 for 10 classes (32 real images per class), fitted on real features
+only. Stars are the LLM-DD images at IPC = 1.
+covers feature computation, the objective, backpropagation,
+and the image update.
+E. Additional Analysis
+Background shift.
+Table E.1 repeats the background-
+shift evaluation of the main paper with standard deviations.
+We follow the benchmark variants, splits, and protocol of
+LGM [5] for Spawrious [28] and Waterbirds [40], and class
+prompts exclude background labels.
+On Waterbirds, the
+gain over GM is larger on Qwen (77.84% versus 67.12%)
+than on DeepSeek (74.23% versus 66.21%).
+Feature-space visualization.
+Figure E.1 projects Qwen
+features of real images, class means, and distilled images
+onto the first two principal components of the real features.
+Each distilled image lies in or near the region of its own
+class but does not coincide with the class mean. For robin,
+little blue heron, and African hunting dog, whose real fea-
+tures overlap, the distilled images are displaced from the
+overlapping means. The images are thus optimized for the
+classifier they induce and not for matching class-wise fea-
+ture statistics. The ten classes are robin, little blue heron,
+Chesapeake Bay retriever, African hunting dog, ambulance,
+Dutch oven, mixing bowl, reel, tripod, and stinkhorn. The
+projection is fitted on 32 real training images per class and
+explains 24.7% of the variance with two components.
+Color decorrelation.
+Following LGM [5], LLM-DD
+optimizes the synthetic images in a decorrelated color
+space [34]. Figure E.2 compares images of the same class
+optimized without and with this component. Without it, the
+images on both backbones are dominated by saturated high-
+frequency color noise, whereas with it the same objective
+Qwen
+DeepSeek
+Figure E.2.
+Effect of color decorrelation on ImageNet-100 at
+IPC = 1 (head cabbage) for the Qwen and DeepSeek backbones.
+Left: without color decorrelation. Right: with color decorrelation.
+produces coherent images in which the object is recogniz-
+able. Accuracy is unchanged on both backbones (92.35%
+on Qwen and 90.89% on DeepSeek), so the component im-
+proves the interpretability of the images at no cost in accu-
+racy on the source model.
+Limitations.
+LLM-DD targets low-IPC adaptation of
+frozen models. Under background shift, the distilled sets
+remain well below the full-data reference (Table E.1), so
+stronger in-distribution adaptation does not by itself provide
+robustness. The comparison with LGM and CLP-DD in the
+main paper uses their published results on ViT-B encoders.
+Images distilled with LLM-DD transfer to other encoders
+less well than real images (Table 3). The targets depend on
+the prompt set, and LLM-DD uses more peak memory than
+feature-mean matching. All methods are evaluated with the
+closed-form head, and nonlinear heads, partial fine-tuning,
+and larger budgets are not evaluated.
+F. Additional Comparisons
+Prior methods on VLM backbones.
+Table D.1 adds GM
+and FM on the token-pooled features of the two VLMs and
+evaluates all methods with both the closed-form head and a
+trained linear probe.
+Linear gradient matching.
+Table F.1 reports gradient
+matching restricted to the linear head, as in LGM [5], on
+the two VLMs.
+F.1. Alternative Language-Guidance Mechanisms
+We compare three alternative language-guidance mecha-
+nisms for dataset distillation on ImageNet-100 at IPC =
+1 using Qwen: text-guided token pooling, which aggre-
+gates visual tokens using text-derived importance weights;
+FiLM, which applies text-conditioned channel-wise scaling
+and shifting to pooled visual features; and cross-attention,
+15
+
+
+Table E.1. Background-shift evaluation at IPC = 1 with standard deviations over three runs. Avg. averages the two backbones.
+Spawrious
+Waterbirds
+Method
+Qwen
+DeepSeek
+Avg.
+Qwen
+DeepSeek
+Avg.
+Random
+27.73±7.1
+19.87±8.7
+23.80±7.9
+65.62±9.1
+73.18±5.7
+69.40±7.4
+Centroid
+25.37±4.1
+32.07±7.4
+28.72±5.7
+65.03±6.2
+60.99±5.7
+63.01±5.9
+Neighbor
+18.55±11.1
+37.41±8.9
+27.98±10.1
+56.08±4.7
+68.00±3.6
+62.04±4.2
+GM
+32.33±6.7
+42.17±4.1
+37.25±5.4
+67.12±2.1
+66.21±4.9
+66.67±3.5
+FM
+28.78±6.7
+29.62±7.1
+29.20±6.9
+65.08±3.9
+64.72±2.2
+64.90±3.0
+LLM-DD
+39.41±3.1
+54.38±2.9
+46.90±3.0
+77.84±1.9
+74.23±2.2
+76.03±2.0
+Full data
+71.46±0.1
+68.00±0.0
+69.73±0.1
+92.80±0.0
+91.27±0.0
+92.03±0.0
+Table F.1. Linear gradient matching on the VLM backbones on
+ImageNet-100 at IPC = 1. Time is in seconds per 100 updates on
+Qwen.
+Method
+Qwen DeepSeek
+Time
+LGM, augmentation of LLM-DD
+84.22
+83.91
+642.17
+LGM, repeated augmentation
+91.19
+87.79
+3218.31
+GM
+88.23
+81.77
+8784.50
+LLM-DD
+92.35
+90.89
+409.37
+Table F.2.
+Alternative language-guidance mechanisms on
+ImageNet-100 at IPC = 1 using Qwen. Results are Top-1 ac-
+curacy (%), reported as mean ± standard deviation.
+Language-guidance mechanism
+Top-1 accuracy
+Text-guided token pooling
+57.14±1.3
+FiLM
+72.33±0.2
+Cross-attention
+86.20±0.1
+LLM-DD
+92.35±0.1
+which integrates visual and textual information through at-
+tention. As shown in Table F.2, our method achieves the
+highest accuracy of 92.35%, outperforming these alterna-
+tives by 35.21, 20.02, and 6.15 percentage points, respec-
+tively.
+F.2. Bidirectional Transfer between VLM Back-
+bones
+We further evaluate whether images distilled using one
+VLM backbone remain useful when evaluated using the
+other backbone. On ImageNet-100 at IPC = 1, we consider
+both Qwen-to-DeepSeek and DeepSeek-to-Qwen transfer,
+where the arrow denotes the distillation backbone followed
+by the evaluation backbone.
+Table F.3 shows that Qwen-distilled images achieve
+78.12% accuracy when evaluated with DeepSeek, while
+DeepSeek-distilled images achieve 71.83% when evaluated
+with Qwen. The 6.29-percentage-point difference indicates
+that transfer performance is asymmetric. Both directions
+Table F.3. Bidirectional cross-backbone transfer on ImageNet-100
+at IPC = 1. The arrow indicates the distillation backbone followed
+by the evaluation backbone. Results are Top-1 accuracy (%), re-
+ported as mean ± standard deviation.
+Transfer direction
+Top-1 accuracy
+Qwen →DeepSeek
+78.12±1.2
+DeepSeek →Qwen
+71.83±1.7
+retain classification utility across backbones, although their
+accuracies depend on the source–target pairing.
+G. Additional Distilled Images
+This section provides additional distilled images for both
+backbones.
+16
+
+
+Figure G.1. Images distilled by LLM-DD on ImageNet-100 with the Qwen backbone.
+17
+
+
+Figure G.2. Images distilled by LLM-DD on ImageNet-100 with the DeepSeek backbone.
+18
+
+
+Figure G.3. Images distilled by LLM-DD without color decorrelation on ImageNet-100 with the Qwen backbone.
+19
+
+
+Figure G.4. Images distilled by LLM-DD without color decorrelation on ImageNet-100 with the DeepSeek backbone.
+20
+
+
+Figure G.5. Images distilled by LLM-DD on ImageNet-1K with the Qwen backbone.
+21
+
+
+Figure G.6. Images distilled by LLM-DD on ImageNet-1K with the DeepSeek backbone.
+22

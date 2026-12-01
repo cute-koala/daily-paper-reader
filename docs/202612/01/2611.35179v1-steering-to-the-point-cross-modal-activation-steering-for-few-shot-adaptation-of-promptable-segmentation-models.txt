@@ -1,0 +1,3034 @@
+Steering to the Point: Cross-Modal Activation Steering
+for Few-Shot Adaptation of Promptable Segmentation Models
+Nuren Zhaksylyk
+Philipp Christmann
+Mario Fritz
+CISPA Helmholtz Center for Information Security
+{nuren.zhaksylyk, philipp.christmann, fritz}@cispa.de
+Project page: https://zhnuren.github.io/cmas-project-page/
+Abstract
+Promptable segmentation models can identify and delin-
+eate objects from text descriptions alone. However, even
+domain-adapted models remain vulnerable to seemingly mi-
+nor distribution shifts (e.g., different imaging protocols or
+target structures). We first investigate segmentation errors
+under such distribution shifts and find that they are often
+subtle, arising from calibration errors or slight misinter-
+pretations of text prompts.
+Our analysis shows that, in
+many cases, a single click is sufficient to correct these er-
+rors, demonstrating how cross-modal guidance can over-
+come limitations of text-only prompting. Based on these ob-
+servations, we introduce Cross-Modal Activation Steering
+(CMAS) for few-shot adaptation of promptable segmenta-
+tion models.
+Rather than introducing the cost and bur-
+den of additional expert clicks at inference time, we derive
+cross-modal steering vectors from activation differences in-
+duced by adding a click to the text prompt. The inference
+itself remains text-only, and applies the derived steering
+vectors to the model’s activations.
+With only five anno-
+tated images, CMAS improves performance by up to 27.1
+Dice points across six datasets compared to text-only infer-
+ence. We demonstrate that cross-modal steering generalizes
+across datasets and models, supports bidirectional transfer
+between text and point prompts, and enables test-time adap-
+tation. Together, these results establish cross-modal steer-
+ing as a general paradigm for adapting promptable segmen-
+tation models without parameter updates.
+1. Introduction
+Motivation. Recent promptable segmentation models have
+substantially expanded the scope of image segmentation [4].
+Rather than requiring a dedicated model for each segmen-
+tation task, they can identify and segment arbitrary con-
+cepts specified through natural-language prompts. Domain-
+specific adaptations further extend these capabilities to spe-
+Text prompt
+Medical-SAM3
+T “left gluteus medius”
+Text prompt + one click
+Medical-SAM3
+Cross-Modal Activation Steering (CMAS)
+T +
+T
+Medical-SAM3
+T “left gluteus medius” +
+click
+T “left gluteus medius” +
+click
+Figure 1. Overview of Cross-Modal Activation Steering (CMAS),
+providing the guidance of a click
+for text-only inference.
+cialized applications. For instance, Medical-SAM3 [11, 15]
+enables segmentation of anatomical structures in medical
+scans, reducing the need for task-specific models.
+Despite these advances, strong segmentation perfor-
+mance does not necessarily transfer to new datasets, even
+within the same domain. Even for domain-adapted models
+such as Medical-SAM3, seemingly minor changes in ac-
+quisition conditions or target structures, such as different
+imaging protocols or segmenting teeth instead of organs,
+can be challenging. General-purpose models face similar
+challenges in specialized visual settings, including camou-
+flaged animals, rare object categories, and aerial imagery.
+Prior work. A natural response to these failures is further
+model adaptation, for instance through parameter-efficient
+fine-tuning such as LoRA [10]. However, collecting suf-
+1
+arXiv:2611.35179v1  [cs.CV]  25 Nov 2026
+
+
+ficient annotations is challenging in domains requiring ex-
+pert knowledge. In practice, only a handful of annotated
+examples may be available, making conventional adapta-
+tion prone to overfitting. Alternative approaches based on
+prompt learning or confidence re-scoring avoid extensive
+model fine-tuning, but do not consistently address the un-
+derlying segmentation failures.
+Crucially, these failures do not always reflect a lack of
+segmentation capabilities.
+Our failure-mode analysis re-
+veals that errors frequently concern object presence, seman-
+tic identification, or mask delineation. We further observe
+that providing a single click inside the requested structure
+often substantially improves the prediction. This raises the
+key research question: Can the corrective information pro-
+vided by cross-modal guidance be exploited without requir-
+ing such guidance at inference time?
+Our approach. We address this question through Cross-
+Modal Activation Steering (CMAS), which derives steer-
+ing vectors from activation differences induced by addi-
+tional cross-modal guidance. Activation steering modifies
+a model’s behavior through interventions on internal repre-
+sentations [14, 28, 32, 49]. While predominantly studied
+in language models, we extend this principle to promptable
+segmentation and introduce a cross-modal variation: steer-
+ing vectors are derived from activation differences induced
+by additional prompt modalities.
+Our key idea is to extract the representational changes in-
+duced by corrective spatial prompts and reuse them during
+inference with text prompts alone. Given a small set of an-
+notated examples, we optimize point-prompt embeddings to
+improve segmentation. We then compute activation differ-
+ences between inputs with and without the optimized point
+prompts. These differences are averaged into class-specific
+steering vectors. The intervention site and strength are se-
+lected automatically using leave-one-out validation. At in-
+ference time, the steering vectors are added to the frozen
+model’s activations, requiring neither additional clicks nor
+parameter updates. This allows us to steer to the point, with-
+out requiring the point itself.
+Benefits of cross-modal steering.
+We evaluate CMAS
+across challenging segmentation benchmarks spanning
+medical imaging, camouflage, long-tail objects, and aerial
+imagery. With only five annotated images, CMAS improves
+segmentation performance by 5.0–27.1 Dice points across
+six datasets, compared to text-only prompting. Moreover,
+CMAS provides complementary gains when combined with
+existing adaptation approaches, and provides fewer false
+positives than baselines when the target class is absent.
+More broadly, cross-modal steering introduces a way to
+exploit interactions between input modalities without re-
+quiring all modalities at inference time. While we instanti-
+ate this principle for promptable segmentation, its formula-
+tion is independent of a particular segmentation architecture
+or prompt modality. Our experiments demonstrate that the
+idea generalizes across datasets and models. We also find
+that cross-modal steering helps in the reverse direction with
+textual cross-modal guidance distilled into steering vectors
+for click-only inference, and that it also enables test-time
+adaptation. Finally, CMAS enables learning from clicks-
+only, without access to ground-truth segmentation masks.
+Contributions.
+• Conducting an in-depth failure-mode analysis of prompt-
+able segmenters under distribution shifts, revealing the
+corrective potential of cross-modal guidance.
+• Introducing cross-modal steering as a general approach
+for transferring information between input modalities
+through activation interventions.
+• Proposing CMAS for low-resource segmentation via
+cross-modal steering, with lightweight prompt optimiza-
+tion and automated steering site and strength selection.
+• Demonstrating
+the
+effectiveness
+of
+CMAS
+across
+datasets, models, and prompt modalities, and releasing
+our framework to facilitate adoption and reproducibility.
+2. Related Work
+Promptable segmentation.
+Foundation segmentation
+models enable segmentation of arbitrary objects through
+spatial prompts, such as points, boxes, or masks. SAM [12]
+and SAM2 [27] established strong general-purpose seg-
+mentation capabilities, while models such as SEEM [50],
+GLEE [36] and SAM3 [4] additionally support textual
+prompts. Domain-specific adaptations further extend these
+capabilities to specialized settings. One particular applica-
+tion is medical imaging, with specialized models through
+full training [44, 45] or fine-tuning [11, 15, 21, 22, 34]
+or lightweight adapters [5, 37].
+Despite these advances,
+promptable segmentation models can struggle with unfa-
+miliar structures and visual conditions, motivating adapta-
+tion with limited annotations.
+Few-shot adaptation.
+Existing approaches adapt pre-
+trained segmentation models through several mechanisms.
+Parameter-efficient fine-tuning updates selected model pa-
+rameters [10, 23, 39], while prompt learning optimises input
+embeddings with frozen model weights [25, 33, 40, 46, 47].
+Reference-based approaches exploit annotated examples
+through masks [1, 18, 42, 43], visual prompts [30, 35], or
+in-context segmentation [3, 26]. Other methods adjust pre-
+diction scores through calibration [7, 13] or class proto-
+types [29]. In contrast, CMAS adapts internal activations
+without updating model weights or requiring additional in-
+ference prompts.
+Activation steering. Activation steering modifies model
+behavior through interventions on internal representations,
+often using activation differences between contrasting in-
+puts, and has been primarily explored in language models
+2
+
+
+[14, 28, 32, 49].
+Related work investigates task vectors
+derived from in-context examples [16, 31], learned repre-
+sentation interventions [38], and steering for low-resource
+adaptation [24]. In vision, activation interventions have
+been used to reduce hallucinations in vision-language mod-
+els [17], while visual task vectors [9] capture task informa-
+tion from in-context examples. We extend activation steer-
+ing to promptable segmentation models, deriving interven-
+tions from the representational changes induced by addi-
+tional prompt modalities.
+Cross-modal transfer. Multimodal prompting combines
+complementary inputs, such as text and spatial prompts [4,
+50]. Related work has shown that task representations can
+transfer across modalities through activation interventions
+in vision-language models
+[19].
+CMAS distills cross-
+modal guidance into steering vectors, enabling inference
+without additional modalities or model updates.
+3. Failure-Mode Analysis
+Despite their broad capabilities, promptable segmentation
+models may struggle when applied to tasks that differ
+from their training distribution. Such shifts can arise from
+changes in acquisition conditions, target structures, object
+appearance, or class frequencies. This section investigates
+how these seemingly subtle shifts affect segmentation and
+which failure modes arise. We then test wether cross-modal
+guidance can correct these errors.
+3.1. Datasets
+We select six challenging datasets representing different
+types of distribution shifts, including settings requiring spe-
+cialized knowledge or fine-grained visual understanding.
+For medical imaging, we consider RAOS [20], Tooth-
+Fairy2 [2], and MRISegmenter [48], which are outside
+the training pool of the domain-specific segmenter Medical-
+SAM3 [11]. RAOS introduces differences in anatomical
+coverage and CT acquisition characteristics, ToothFairy2
+shifts to dental structures and cone-beam CT, and MRISeg-
+menter introduces different anatomical targets and MRI ac-
+quisition conditions.
+For the general-purpose model SAM3, we consider
+MoCA-Mask [6], featuring camouflaged animals whose
+appearance closely resembles their surroundings; LVIS-
+92i [8], targeting rare and long-tailed object categories; and
+iSAID-5i [41], featuring aerial imagery with small, densely
+arranged objects and substantial scale variation.
+Together, these datasets expose complementary chal-
+lenges
+in
+acquisition
+conditions,
+anatomical
+targets,
+foreground-background similarity, class frequencies, and
+object scale. They allow us to examine how segmentation
+failures vary across different forms of seemingly subtle dis-
+tribution shift.
+Medical (Medical-SAM3)
+Camouflage Long-tail
+Aerial
+RAOS
+ToothFairy2 MRISeg. MoCA-Mask LVIS-92i
+iSAID-5i
+Text prompt
+0.553
+0.016
+0.463
+0.351
+0.545
+0.389
+Presence
+Presence FN
++0.045
++0.419
++0.085
++0.573
++0.352
++0.447
+Presence FP
++0.180
++0.404
++0.248
+NA
+NA
+NA
+Confusion
+Semantic mismatch
++0.102
++0.036
++0.109
+NA
++0.019
++0.040
+Mask quality
+FN area
++0.105
++0.080
++0.064
++0.022
++0.049
++0.066
+FP area
++0.013
++0.045
++0.029
++0.053
++0.036
++0.058
+Cross-modal guidance 0.595±.013 0.202±.012 0.562±.015
+0.636±.059
+0.771±.049 0.568±.079
+Table 1. Dice decomposition into five failure modes. FN/FP: false-
+negative/positive; NA: not applicable. Cross-modal guidance is
+averaged over three random clicks (with ± standard deviation).
+3.2. Failure Modes
+Let P and G denote the predicted and ground-truth masks
+for a given prompt, and O the pixels of all other annotated
+structures in the image or slice. We distinguish five failure
+modes:
+• Presence false-positive: P̸ = ∅, G = ∅; the model
+predicts a structure although the target is absent.
+• Presence false-negative: P = ∅, G̸ = ∅; the model
+misses a target that is present.
+• Semantic mismatch: (P \ G) ∩O̸ = ∅; predicted pix-
+els that belong to a different annotated structure than re-
+quested (e.g., the left instead of the right femoral head).
+• Mask false-positive area: (P \ G) \ O̸ = ∅; the predic-
+tion extends into unannotated regions.
+• Mask false-negative area: G \ P̸ = ∅; the prediction
+omits regions of the target.
+As these failure modes may overlap, we employ hierarchi-
+cal attribution to decompose the Dice deficit. Presence er-
+rors take precedence over semantic mismatches, which in
+turn take precedence over mask delineation errors. Let Ek
+denote the erroneous pixels attributed to failure mode k,
+such that Ei ∩Ej = ∅for i̸ = j and S5
+k=1 Ek = P△G,
+where △denotes the symmetric difference. This yields
+2|P ∩G|
+|P| + |G|
+|
+{z
+}
+Dice
++
+5
+X
+k=1
+|Ek|
+|P| + |G|
+|
+{z
+}
+wk
+= 1,
+(1)
+where wk quantifies the contribution of failure mode k to
+the Dice deficit. We average wk across predictions.
+Findings. Table 1 decomposes the Dice deficit into individ-
+ual failure modes. We make two key observations.
+First, presence errors account for a substantial fraction
+of the performance loss. Missed structures alone contribute
+0.419 Dice points on ToothFairy2, 0.573 on MoCA-Mask,
+and 0.447 on iSAID-5i.
+On the medical datasets, false-
+positive presence predictions further contribute between
+3
+
+
+0.180 and 0.404 Dice points. This shows that models of-
+ten fail to even detect the requested structures.
+Second, semantic confusion and mask-quality errors also
+contribute considerably.
+On RAOS and MRISegmenter,
+semantic mismatches account for 0.102 and 0.109 Dice
+points, respectively, while mask-quality errors contribute
+another 0.118 and 0.093 Dice points.
+Thus, even when
+structures are detected, models may identify the wrong tar-
+get or produce inaccurate masks.
+Implications for adaptation.
+The diversity of failure
+modes poses challenges for adaptation approaches that only
+adjust confidence scores or re-rank existing predictions.
+While such methods can correct selection errors, they can-
+not recover suitable masks that the model fails to produce.
+3.3. Cross-Modal Guidance
+Our analysis indicates shortcomings of promptable segmen-
+tation models under seemingly minor distribution shifts. A
+common strategy for improving text-prompted segmenta-
+tion is to provide additional inputs, such as expert clicks,
+which offer cross-modal guidance.
+Simulating expert clicks. As actual expert clicks are un-
+available, we simulate them by randomly sampling a posi-
+tive point from the ground-truth mask. While these simu-
+lated clicks may not reflect actual expert interactions, they
+provide a proxy for evaluating cross-modal guidance. To
+account for variability in click placement, we repeat the ex-
+periment three times and report the mean Dice score and
+standard deviation. We evaluate the same six datasets as
+before, comparing against text-only prompting.
+Cross-modal guidance recovers errors. The last row of
+Table 1 reports the results.
+Adding a single click sub-
+stantially improves segmentation performance on all six
+dataset, even though this click is randomly sampled from
+the ground-truth mask and potentially suboptimal. For ex-
+ample, performance on MoCA-Mask improves from 0.351
+to 0.636, on LVIS-92i from 0.545 to 0.771, and on iSAID-5i
+from 0.389 to 0.568. These results demonstrate that cross-
+modal guidance, even through a single click, can substan-
+tially improve segmentation across diverse settings.
+4. Cross-Modal Activation Steering (CMAS)
+Our failure-mode analysis in Section 3 reveals that text-only
+prompting frequently fails at identifying or delineating the
+requested structures. Yet, providing cross-modal guidance
+via a single additional click often corrects these errors, sug-
+gesting that the model possesses segmentation capabilities
+that text-only prompting fails to elicit.
+Motivated by this observation, we introduce Cross-
+Modal Activation Steering (CMAS), which transfers the
+corrective effect of spatial guidance to text-only prompt-
+ing. Using only a few annotated examples, we extract cross-
+modal steering vectors from activation changes induced by
+corrective clicks (Section 4.2). These vectors are applied
+to the frozen model, without requiring spatial guidance at
+inference time. In addition, we develop a mechanism for
+optimising point embeddings to account for potentially sub-
+optimal points (Section 4.3). Our steering intervention is
+configured automatically to avoid costly and cumbersome
+tuning (Section 4.4). Section 4.1 introduces our notation.
+An overview of CMAS is provided in Figure 2.
+4.1. Notation
+Modalities. Let x = {m1, . . . , mK} denote an input con-
+sisting of K modalities available at inference. For example,
+m1 could be an image and m2 a text prompt. Each modality
+mj is processed by a modality-specific encoder Ej, yielding
+the embedding Ej(mj). The promptable segmenter model
+M predicts y = M(x) = M({m1, . . . , mK}), from which
+the final segmentation mask P is obtained.
+Sites. For an intervention site ℓ, such as the cross-attention
+of a fusion-encoder layer, let Hℓdenote the model compu-
+tation up to this site, yielding the activation hℓ= Hℓ(x).
+We denote the remaining model computation by Fℓ, such
+that y = M(x) = Fℓ(hℓ).
+4.2. Cross-Modal Steering Vectors
+Our central idea is to exploit an additional input modality
+to derive steering vectors, without requiring that modality
+at inference time. Formally, let x+ = x ∪{m+} denote the
+input x augmented with an additional modality m+. For ex-
+ample, for text-prompted segmentation, x contains the im-
+age and text prompt, while m+ may represent a click.
+Derivation of steering vectors.
+We derive cross-modal
+steering vectors from activation differences between inputs
+with and without additional modality guidance.
+For an
+adaptation example x(i), we obtain:
+v(i)
+ℓ
+= Hℓ(x(i)
++ ) −Hℓ(x(i))
+(2)
+This difference captures the representational changes in-
+duced by the additional modality, which we aim to trans-
+fer to inference without it. This is different from conven-
+tional intra-modal steering that typically contrasts activa-
+tions from inputs yielding positive and negative model out-
+comes, given the same input modalities: Hℓ(xP )−Hℓ(xN).
+In contrast, cross-modal steering derives activation differ-
+ences from inputs with and without cross-modal guidance.
+Given B adaptation examples, we average their activa-
+tion differences into a steering vector for class c:
+Vℓ(c) = 1
+B
+B
+X
+i=1
+v(i)
+ℓ.
+(3)
+As activation differences may capture instance-specific spa-
+tial information, we aggregate them across examples of the
+same class to obtain usable steering vectors.
+4
+
+
+1
+Prompt Optimisation
+2
+Cross-Modal Steering
+3 Auto-Steering Config
+Image + text + one click
++
+δ
+Point embedding
+LDice(ŷ, y)
+∇δ
+δ*
+Choose Steering Site ℓ
+self
+cross
+mlp
+blk
+★
+0
+5
+site ℓ*
+gain > 0
+gain < 0
+unreachable
+Adjust Steering Strength α
+α = rms(hℓ) / rms(Vℓ)
+For each annotated slice i
++
+Activations with
+cross-modal guidance
+v (i)
+Average over B slices of class c
+mean
+V (c)
+Steering vector
+for class c
+Activations without
+cross-modal guidance
+Activation difference
+Optimized
+point embedding
+T
+T
+4 slices →V (c)
+held out
++
+Figure 2. Overview of CMAS. (1) Prompt embeddings are optimised using annotated examples. (2) Cross-modal steering vectors are
+derived from activation differences with and without additional modality guidance, and averaged across examples. (3) The steering site and
+strength are configured automatically. At inference, the resulting vectors steer the frozen model without requiring the additional modality.
+Steering at inference. At test time, the input x is restricted
+to modalities in K, without guidance through x+. We apply
+the steering vector at site ℓ:
+h∗
+ℓ= Hℓ(x) + α Vℓ(c),
+(4)
+where α controls the steering strength. ℓand α are chosen
+automatically (Section 4.4). The prediction is then obtained
+from the remaining model computation:
+y∗= Fℓ
+ h∗
+ℓ
+
+(5)
+The final segmentation mask is obtained from y∗as before.
+At image-token sites, Vℓ(c) ∈RT ×d contains one d-
+dimensional vector per image token. Rather than applying
+the same direction at every position, the steering vector pre-
+serves spatial variations in the activation changes induced
+by cross-modal guidance.
+4.3. Prompt Optimization
+The effectiveness of cross-modal steering depends on the
+quality of the guidance used to derive steering vectors.
+However, expert clicks are rarely annotated, and randomly
+sampling point from the ground-truth mask can lead to sub-
+optimal guidance. This can limit the corrective information
+captured in the steering vectors. We therefore optimise the
+prompt embeddings of the additional modality to strengthen
+their cross-modal guidance during steering.
+Let δ denote a continuous perturbation applied exclu-
+sively to this modality’s embedding, such that x+δ replaces
+Ej(mj) with Ej(mj) + δ. All other embeddings are left un-
+changed. Given a target mask G and task loss D, we obtain
+δ∗= arg min
+δ∈P
+D
+ M(x + δ), G
+
+.
+(6)
+The optimized cross-modal steering direction becomes
+v(i)
+ℓ
+= Hℓ(x(i)
++ + δ(i)∗) −Hℓ(x(i)).
+(7)
+Point optimization.
+For each annotated mask, we ran-
+domly sample a positive click from the target region and
+optimise its point-token and geometry-CLS embeddings.
+Note that the optimised embeddings need not correspond
+to a valid point in the original input space. We use Adam
+for 40 steps with a learning rate of 0.1, minimising the soft
+Dice loss between the merged prediction and the ground-
+truth mask, and retain the best optimisation step. The model
+weights remain frozen, and the per-example perturbation is
+discarded after extracting the activations. We evaluate the
+benefit over unmodified clicks in Section 5.
+Generality. While we optimise point prompts in our main
+experiments, our formulation permits optimisation of other
+modalities as well. We also investigate the reverse direction
+of cross-modal steering, using text guidance for point-only
+inference in our experiments.
+4.4. Auto-Steering Configuration
+The effectiveness of activation steering depends critically
+on the intervention site and steering strength.
+However,
+suitable configurations can vary substantially across mod-
+els and datasets, making manual tuning cumbersome and
+computationally expensive. This poses a challenge, espe-
+cially in few-shot settings where no separate validation set
+is available. We therefore introduce an approach for auto-
+matic configuration of the steering, which determines both
+parameters using only the available adaptation examples.
+Site. Different intervention sites capture different aspects of
+the model’s internal representations, and not all are equally
+5
+
+
+suitable for steering.
+We therefore select suitable sites
+through leave-one-out validation on the annotated exam-
+ples. Given an adaptation budget B, for each candidate site
+ℓand held-out example, we construct class vectors from the
+remaining B −1 examples and evaluate steered predictions
+on the held-out example. We select the site with the high-
+est mean Dice gain relative to the text-only baseline across
+held-out examples and classes, applying steering only when
+this gain is positive. The selected site is then used for test
+inference (Eq. (4)). For SAM3, we consider 54 candidate
+sites across the fusion encoder and decoder, including indi-
+vidual layers and their attention and MLP sub-modules.
+Strength. The effectiveness of steering also depends on the
+strength α of the intervention. However, activation magni-
+tudes can vary substantially across sites and models, mak-
+ing a fixed strength unreliable and manual tuning cumber-
+some. Searching for suitable strengths at every candidate
+site would further increase the configuration cost. We in-
+stead compute α by matching the magnitude of the steering
+intervention to that of the original activations:
+α = rms(hℓ)
+rms(Vℓ),
+(8)
+where rms(hℓ) denotes the mean RMS (root mean square)
+of text-only activations over annotated examples, and
+rms(Vℓ) the mean RMS of the class-specific steering vec-
+tors at site ℓ. This provides scale-aware steering across sites
+and models without additional hyperparameter tuning.
+4.5. Computational Costs
+Constructing the steering vectors requires one text-only for-
+ward pass, 40 forward–backward passes for prompt op-
+timisation (one for each optimization step), and one for-
+ward pass with the optimised prompt per annotated exam-
+ple. Auto-Steering requires one steered forward pass per
+held-out example and candidate site. At inference, CMAS
+introduces only a single activation addition, with negligible
+computational overhead relative to text-only inference.
+5. Experiments
+5.1. Setup
+Datasets. We use the same six datasets as in Section 3:
+RAOS [20], ToothFairy2 [2], MRISegmenter [48], from
+the medical domain, and MoCA-Mask [6] (camouflaged
+animals) LVIS-92i [8] folds 0-2 (rare and long-tail object
+categories) and iSAID-5i [41] (aerial images).
+Budget. For CMAS and all baselines, the adaptation budget
+is restricted to five slices per dataset-class, randomly drawn
+from the training split (seed 42). For volumes in the medical
+domain, only the middle slice is annotated.
+Medical (Medical-SAM3)
+Camouflage Long-tail
+Aerial
+RAOS ToothFairy2 MRISeg. MoCA-Mask LVIS-92i iSAID-5i
+Text-only inference
+Default
+0.553
+0.016
+0.463
+0.351
+0.545
+0.389
+CMAS (click →text) 0.642
+0.132
+0.513
+0.622
+0.657
+0.523
+∆Dice (CMAS)
++0.089
++0.116
++0.050
++0.271
++0.112
++0.134
+Click-only inference
+Default
+0.692
+0.375
+0.640
+0.659
+0.679
+0.562
+CMAS (text →click) 0.745
+0.484
+0.680
+0.592
+0.697
+0.593
+∆Dice (CMAS)
++0.053
++0.109
++0.040
+-0.067
++0.018
++0.031
+Table 2. Benefits of cross-modal steering for text-only and click-
+only inference, using five annotated images per class. ∆Dice de-
+notes improvement of CMAS over text-only/click-only inference.
+Segmentation models. For the medical datasets, we use
+Medical-SAM3 V21 and SAM32 for all others.
+Baselines.
+We compare CMAS against representative
+few-shot adaptation methods with the same budget B.
+These include prompt learning, reference-based adaptation,
+parameter-efficient fine-tuning, and prediction re-scoring.
+We additionally evaluate intra-modal steering and combi-
+nations of CMAS with LoRA and PrAda.
+Metrics. We report Dice as the primary metric, and Nor-
+malized Surface Dice (NSD) in the supplement. Statisti-
+cal significance is assessed using paired Wilcoxon signed-
+rank tests. ↑/↓indicate improvements/degradations relative
+to text-only prompting (p < 0.05).
+5.2. Benefits of Cross-Modal Steering
+We investigate whether cross-modal steering provides a
+general mechanism for adapting promptable segmentation
+models.
+Beyond text-only inference through click guid-
+ance, we examine its effectiveness in the reverse direction,
+across model architectures, and under different supervision
+settings, including test-time adaptation.
+Improving text-only segmentation.
+Table 2 compares
+cross-modal steering from clicks against text-only infer-
+ence. CMAS improves performance across all six datasets
+by 5.0–27.1 Dice points, with the largest gains on MoCA-
+Mask (+27.1), iSAID-5i (+13.4), and ToothFairy2 (+11.6).
+These results demonstrate that cross-modal steering sub-
+stantially improves promptable segmentation, without up-
+dating any model parameters. Notably, this improvement is
+achieved with only five annotated images per class.
+Generalization across prompt modalities. We also inves-
+tigate the reverse direction, demonstrating the versatility of
+cross-modal steering. Specifically, we derive steering vec-
+tors from text guidance and apply them during click-only
+inference. As shown in Table 2, this also improves perfor-
+mance on five of six datasets, including ToothFairy2 (+10.9)
+1AIM-Research-Lab/Medical-SAM3
+2facebookresearch/sam3
+6
+
+
+Medical (Medical-SAM3)
+Camouflage Long-tail
+Aerial
+RAOS
+ToothFairy2 MRISeg. MoCA-Mask LVIS-92i
+iSAID-5i
+Text-only prompt
+0.553
+0.016
+0.463
+0.351
+0.545
+0.389
+CMAS: Text-only inference
+1 click/image
+0.552±.005 0.063±.027 0.486±.006
+0.549±.009
+0.676±.001 0.537±.005
+3 clicks/image
+0.552±.006 0.096±.031 0.488±.001
+0.580±.024
+0.684±.004 0.570±.008
+5 clicks/image
+0.568±.002 0.120±.011 0.435±.031
+0.583±.007
+0.686±.004 0.585±.003
+Cross-modal guidance: Text + clicks at inference (oracle guidance)
+1 click/image
+0.595±.013 0.202±.012 0.562±.015
+0.636±.059
+0.771±.049 0.568±.079
+3 clicks/image
+0.650±.010 0.267±.013 0.597±.013
+0.735±.044
+0.839±.030 0.710±.060
+5 clicks/image
+0.672±.008 0.296±.013 0.606±.011
+0.759±.039
+0.846±.024 0.746±.047
+Table 3.
+Adaptation from clicks alone, without ground-truth
+masks. CMAS derives steering vectors from 1–5 clicks per sup-
+port image (five images per class), retaining text-only inference.
+For reference, cross-modal guidance uses clicks directly on test
+images. Results show mean Dice ± standard deviation over three
+random click samples.
+and RAOS (+5.3). Only MoCA-Mask exhibits a perfor-
+mance decrease (-6.7). Upon closer investigation, we find
+that even oracle cross-modal guidance does not help on this
+dataset (details are provided in Section S4.3).
+Adaptation from clicks alone. Unlike conventional few-
+shot adaptation methods, CMAS can derive steering vectors
+from clicks alone, without requiring ground-truth masks.
+Table 3 evaluates this setting with 1–5 clicks per support im-
+age. Even with a single click, CMAS improves performance
+on five of six datasets, with gains of up to 19.8 Dice points.
+Performance further improves for 3 and 5 clicks (except for
+MRISeg.). Direct cross-modal guidance at inference serves
+as an oracle reference for the information available from this
+additional modality. Depending on the dataset, CMAS re-
+covers up to 83% of the gains achieved by oracle guidance,
+while retaining text-only inference.
+Generalization across models. To assess whether cross-
+modal steering generalizes beyond SAM3-based architec-
+tures, we evaluate CMAS with GLEE on MoCA-Mask,
+LVIS-92i and iSAID-5i. CMAS improves Dice from 0.167
+to 0.287 on MoCA-Mask, from 0.544 to 0.576 on LVIS-
+92i, and from 0.122 to 0.394 on iSAID-5i, demonstrating
+that cross-modal steering generalizes across models.
+Test-time adaptation. At inference time, there might be no
+prior adaptation data available at all. In this experiment, we
+investigate whether cross-modal steering can enable test-
+time adaptation for such cases. Specifically, given three ex-
+pert clicks on one slice/frame of the given volume/video,
+we derive a case-specific steering vector.
+This vector is
+then applied to the remaining slices/frames. This improves
+Dice over text-only prompting on all four datasets with vol-
+umes/videos, including ToothFairy2 (0.016 to 0.201) and
+MoCA-Mask (0.351 to 0.573). These results demonstrate
+that cross-modal steering enables immediate expert guid-
+ance at inference without updating model weights (details
+are provided in Section S4.4 in the supplement).
+Medical-SAM3
+SAM3
+Steering configuration
+RAOS
+TF2
+MRI
+MoCA LVIS iSAID
+Text-only prompt (no steering)
+0.553
+0.016 0.463
+0.351
+0.545
+0.389
+RAOS: enc.0.cross (α = 1.68)
+*
+0.097 0.514
+0.305
+0.552
+0.465
+TF2: enc.1 (α = 2.79)
+0.591
+*
+0.481
+0.248
+0.367
+0.325
+MRI: enc.0.cross (α = 1.84)
+0.643
+0.103
+*
+0.302
+0.549
+0.466
+MoCA: enc.4 (α = 3.24)
+0.553
+0.023 0.429
+*
+0.617
+0.443
+LVIS: enc.3.self (α = 3.15)
+0.629
+0.033 0.489
+0.186
+*
+0.519
+iSAID: enc.1 (α = 3.61)
+0.560
+0.123 0.439
+0.243
+0.282
+*
+CMAS + Auto-Steering
+0.642
+0.132 0.513
+0.622
+0.657
+0.523
+Table 4. Impact of our Auto-Steering Configuration. Each row
+transfers the site and strength selected on one dataset to the others
+(test Dice). Diagonal entries (*) correspond to the Auto-Steering
+results in the last row. TF2: ToothFairy2; MRI: MRISegmenter;
+MoCA: MoCA-Mask.
+RAOS
+TF2
+MRI
+MoCA
+LVIS
+iSAID
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Dice (mean)
+Text-only
++Random click on ground-truth mask
++Optimized point embedding
+Figure 3. Ablation on our prompt optimization strategy.
+5.3. Understanding Cross-Modal Steering
+Cross-modal vs. intra-modal steering. To isolate the ben-
+efit of cross-modal guidance, we replace the optimised click
+with an optimised text embedding, retaining the same steer-
+ing protocol. This adapts intra-modal steering to segmen-
+tation. As shown in Table 5, cross-modal steering shows
+stronger performance on all six datasets, with particularly
+large gains on MRISegmenter (+7.9), LVIS-92i (+7.7), and
+MoCA-Mask (+6.5). These results highlight the importance
+of cross-modal guidance beyond activation steering alone.
+Prompt optimization. We further ablate our prompt opti-
+mising step, to verify that it enables stronger cross-modal
+guidance than clicks sampled from the ground-truth mask.
+As shown in Figure 3, optimisation improves segmentation
+across most datasets (except for MoCA). Gains are particu-
+larly large on ToothFairy2 and MRISegmenter. We can also
+see the positive impact over raw clicks on RAOS (0.642 vs.
+0.552), ToothFairy2 (0.132 vs. 0.063 and MRISegmenter
+(0.513 vs 0.486) when comparing results with one click
+in Table 3 against CMAS in Table 5. Overall, this shows
+that the effectiveness of cross-modal steering depends on
+the guidance from which its vectors are derived.
+7
+
+
+Medical (Medical-SAM3)
+Camouflage (SAM3)
+Long-tail (SAM3)
+Aerial (SAM3)
+RAOS
+ToothFairy2
+MRISegmenter
+MoCA-Mask
+LVIS-92i
+iSAID-5i
+Default
+0.553
+0.016
+0.463
+0.351
+0.545
+0.389
+Prompt learning
+Geometry embedding
+0.627↑
+0.163↑
+0.462
+0.351
+0.548
+0.403↑
+FS-CPL [33]
+0.626↑
+0.113↑
+0.487↑
+0.392
+0.441↓
+0.278↓
+M2C [47]
+0.570↑
+0.236↑
+0.458
+0.563↑
+0.740↑
+0.673↑
+Reference-based
+PerSAM [43] (original)
+0.425↓
+0.109↑
+0.453
+0.379
+0.642↑
+0.539↑
+PerSAM [43] (enhanced)
+0.548↓
+0.101↑
+0.493↑
+0.395
+0.637↑
+0.521↑
+Fine-tuning
+LoRA [10]
+0.593↑
+0.287↑
+0.490↑
+0.639↑
+0.755↑
+0.721↑
+Re-scoring
+Global threshold
+0.520↓
+0.031↑
+0.435↓
+0.267↓
+0.602↑
+0.435↑
+Per-class threshold
+0.531↓
+0.035↑
+0.434↓
+0.267↓
+0.606↑
+0.436↑
+PrAda [29]
+0.641↑
+0.062↑
+0.534↑
+0.634↑
+0.388↓
+0.219↓
+Steering
+Intra-modal steering
+0.630↑
+0.131↑
+0.434↓
+0.557↑
+0.580↑
+0.488↑
+CMAS (ours)
+0.642↑
+0.132↑
+0.513↑
+0.622↑
+0.657↑
+0.523↑
+Hybrid
+LoRA + CMAS (ours)
+0.634↑
+0.291↑
+0.507↑
+0.638↑
+0.759↑
+0.718↑
+PrAda + CMAS (ours)
+0.658↑
+0.117↑
+0.549↑
+0.625↑
+0.454↓
+0.222↓
+Table 5. Comparison with few-shot adaptation baselines and their combinations with CMAS, using five annotated images per class.
+Auto-Steering configuration.
+Table 4 investigates how
+steering performance varies with the intervention site and
+strength. While configurations sometimes transfer between
+related datasets, such as RAOS and MRISegmenter, others
+substantially degrade performance. For example, transfer-
+ring the iSAID-5i configuration to LVIS-92i reduces Dice
+from 0.545 to 0.282.
+Our Auto-Steering procedure in-
+stead selects suitable configurations using only the available
+adaptation examples, achieving improvements over text-
+only prompting across all six datasets.
+5.4. Comparison and Combination with Baselines
+Performance under matched adaptation budget.
+We
+compare CMAS against representative few-shot adaptation
+methods using the same five annotated images per class
+(Tab. 5). CMAS achieves competitive performance across
+the six datasets, outperforming most baselines on RAOS
+and MRISegmenter. LoRA and M2C achieve higher Dice
+scores on non-medical datasets, which does not require
+the model to refrain from predictions.
+This is required
+in volumes in the medical domain, which often have the
+target class only on some slices (further analysis on ab-
+sent classes below). Unlike parameter-based fine-tuning,
+CMAS adapts internal activations without updating model
+weights, requiring substantially fewer floating-point opera-
+tions (FLops) than LoRA (Section S6 in the supplement).
+Complementarity with existing approaches.
+We fur-
+ther investigate whether cross-modal steering can comple-
+ment existing adaptation methods. Combining LoRA with
+CMAS improves performance on four of six datasets. On
+the other two datasets, cross-modal guidance itself is not
+improving segmentation for LoRA (Section S3.3). Combin-
+ing PrAda with CMAS yields further gains on RAOS (0.641
+to 0.658) and MRISegmenter (0.534 to 0.549), achieving
+the overall best performance on these datasets.
+LVIS-92i
+iSAID-5i
+Present Present (Top-1) Absent Present Present (Top-1) Absent
+M2C
+81.3
+81.8
+54.9
+69.9
+74.4
+48.0
+LoRA
+83.9
+84.0
+36.6
+80.3
+80.3
+16.3
+CMAS (ours)
+79.2
+83.7
+84.5
+46.4
+64.3
+78.6
+Table 6. Segmentation of present and rejection of absent classes
+(in %). Top-1: Dice when retaining the highest-scoring mask even
+below the confidence threshold. Absent: correct empty predictions
+for challenging negative prompts.
+Recognizing absent classes. Few-shot adaptation improve
+segmentation of present classes at the cost of predicting ab-
+sent structures (i.e. false positives). Table 6 illustrates this
+trade-off on negative prompts (details in Section S4.2 in the
+supplement). While LoRA and M2C achieve higher Dice
+for present classes, their correctness when the class is ab-
+sent drops substantially, reaching only 16.3% for LoRA on
+iSAID-5i. In contrast, CMAS retains 84.5% and 78.6% cor-
+rectness on LVIS-92i and iSAID-5i, respectively. The re-
+sults for the top-1 mask (without threshold-based pruning)
+show that many of the remaining errors of CMAS stem from
+thresholding, preventing false positives.
+6. Conclusion
+Cross-modal steering offers a different perspective on
+adapting multimodal models: rather than updating model
+parameters, we can exploit capabilities elicited by addi-
+tional modalities and transfer their effects to inference with-
+out those modalities. Our results show that this principle
+works across different segmentation architectures, prompt
+modalities, supervision settings, and even enables test-time
+adaptation. By enabling adaptation from only a few anno-
+tations or even sparse clicks, cross-modal steering offers a
+practical way to specialize existing models without costly
+8
+
+
+fine-tuning or additional inference-time guidance.
+The code and a demo for CMAS is part of this submis-
+sion and will be publicly released upon acceptance. Due to
+simple setup, consistent performance gains, and low com-
+putational cost, we expect wide-spread interest and adop-
+tion of our method among researchers and practitioners.
+References
+[1] Lev Ayzenberg, Raja Giryes, and Hayit Greenspan. Proto-
+SAM for automated one shot medical image segmentation
+using foundational models.
+Scientific Reports, 15:41482,
+2025. 2
+[2] Federico Bolelli, Luca Lumetti, Niels van Nistelrooij,
+Shankeeth Vinayahalingam, Mattia Di Bartolomeo, Kevin
+Marchesini, Arrigo Pellacani, Ettore Candeloro, Gabriele
+Rosati, Tong Xi, Fabian Isensee, Yannick Kirchhoff, Lars
+Kr¨amer, Maximilian Rokuss, Constantin Ulrich, Klaus
+Maier-Hein, Yuxian Jiang, Yusheng Liu, Lisheng Wang,
+Haoshen Wang, Siyu Chen, Zhiming Cui, Pengcheng Shi,
+Zhaohong Pan, Xiaokun Liang, Qi Ma, Ender Konukoglu,
+Marek Wodzinski, Henning M¨uller, Haipeng Mai, Xiaob-
+ing Dang, Shrajan Bhandary, Radu Grosu, Stefaan Berg´e,
+Alexandre Anesi, and Costantino Grana. Multi-structure seg-
+mentation in CBCT volumes: The ToothFairy2 challenge.
+Medical Image Analysis, 112:104095, 2026. 3, 6, 12
+[3] Victor Ion Butoi, Jose Javier Gonzalez Ortiz, Tianyu Ma,
+Mert R. Sabuncu, John Guttag, and Adrian V. Dalca.
+UniverSeg:
+Universal medical image segmentation.
+In
+IEEE/CVF International Conference on Computer Vision
+(ICCV), pages 21381–21394, 2023. 2
+[4] Nicolas Carion, Laura Gustafson, Yuan-Ting Hu, Shoub-
+hik Debnath, Ronghang Hu, Didac Suris Coll-Vinent, Chai-
+tanya Ryali, Kalyan Vasudev Alwala, Haitham Khedr, An-
+drew Huang, et al. SAM 3: Segment anything with con-
+cepts. In International Conference on Learning Representa-
+tions (ICLR), pages 138846–138923, 2026. 1, 2, 3
+[5] Cheng Chen, Juzheng Miao, Dufan Wu, Aoxiao Zhong,
+Zhiling Yan, Sekeun Kim, Jiang Hu, Zhengliang Liu, Lichao
+Sun, Xiang Li, et al. MA-SAM: Modality-agnostic SAM
+adaptation for 3D medical image segmentation. Medical Im-
+age Analysis, 98:103310, 2024. 2
+[6] Xuelian Cheng, Huan Xiong, Deng-Ping Fan, Yiran Zhong,
+Mehrtash Harandi, Tom Drummond, and Zongyuan Ge. Im-
+plicit motion handling for video camouflaged object detec-
+tion. In IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 13854–13863, 2022. 3, 6
+[7] Chuan Guo, Geoff Pleiss, Yu Sun, and Kilian Q. Wein-
+berger. On calibration of modern neural networks. In In-
+ternational Conference on Machine Learning (ICML), pages
+1321–1330, 2017. 2
+[8] Agrim Gupta, Piotr Doll´ar, and Ross Girshick.
+LVIS:
+A dataset for large vocabulary instance segmentation.
+In
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 5351–5359, 2019. 3, 6
+[9] Alberto Hojel, Yutong Bai, Trevor Darrell, Amir Globerson,
+and Amir Bar. Finding visual task vectors. In European Con-
+ference on Computer Vision (ECCV), pages 257–273, 2024.
+3
+[10] Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-
+Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen.
+LoRA: Low-rank adaptation of large language models. In In-
+ternational Conference on Learning Representations (ICLR),
+2022. 1, 2, 8, 16, 19
+[11] Chongcong Jiang, Tianxingjian Ding, Chuhan Song, Jiachen
+Tu, Ziyang Yan, Yihua Shao, Zhenyi Wang, Yuzhang Shang,
+Tianyu Han, and Yu Tian. Medical SAM3: A foundation
+model for universal prompt-driven medical image segmenta-
+tion. arXiv preprint arXiv:2601.10880, 2026. 1, 2, 3
+[12] Alexander Kirillov, Eric Mintun, Nikhila Ravi, Hanzi Mao,
+Chloe Rolland, Laura Gustafson, Tete Xiao, Spencer White-
+head, Alexander C. Berg, Wan-Yen Lo, Piotr Doll´ar, and
+Ross Girshick. Segment anything. In IEEE/CVF Interna-
+tional Conference on Computer Vision (ICCV), pages 3992–
+4003, 2023. 2
+[13] Selim Kuzucu,
+Kemal Oksuz,
+Jonathan Sadeghi,
+and
+Puneet K. Dokania. On calibration of object detectors: Pit-
+falls, evaluation and baselines. In European Conference on
+Computer Vision (ECCV), pages 185–204, 2024. 2
+[14] Kenneth Li, Oam Patel, Fernanda Vi´egas, Hanspeter Pfister,
+and Martin Wattenberg. Inference-time intervention: Elic-
+iting truthful answers from a language model. In Advances
+in Neural Information Processing Systems (NeurIPS), pages
+41451–41530, 2023. 2, 3
+[15] Anglin Liu, Xu R. Cao, Yifan Shen, Yi Lu, Xiang Li, Qian-
+qian Chen, and Jintai Chen.
+MedSAM3:
+Delving into
+segment anything with medical concepts.
+arXiv preprint
+arXiv:2511.19046, 2025. 1, 2
+[16] Sheng Liu, Haotian Ye, Lei Xing, and James Y. Zou. In-
+context vectors: Making in context learning more effective
+and controllable through latent space steering.
+In Inter-
+national Conference on Machine Learning (ICML), pages
+32287–32307, 2024. 3
+[17] Sheng Liu, Haotian Ye, and James Y. Zou. Reducing hal-
+lucinations in large vision-language models via latent space
+steering. In International Conference on Learning Represen-
+tations (ICLR), pages 72402–72419, 2025. 3
+[18] Yang Liu, Muzhi Zhu, Hengtao Li, Hao Chen, Xinlong
+Wang, and Chunhua Shen. Matcher: Segment anything with
+one shot using all-purpose feature matching. In International
+Conference on Learning Representations (ICLR), 2024. 2, 13
+[19] Grace Luo, Trevor Darrell, and Amir Bar. Vision-language
+models create cross-modal task representations. In Interna-
+tional Conference on Machine Learning (ICML), 2025. 3
+[20] Xiangde Luo, Zihan Li, Shaoting Zhang, Wenjun Liao, and
+Guotai Wang.
+Rethinking abdominal organ segmentation
+(RAOS) in the clinical scenario: A robustness evaluation
+benchmark with challenging cases. In Medical Image Com-
+puting and Computer Assisted Intervention (MICCAI), pages
+531–541, 2024. 3, 6, 12
+[21] Jun Ma, Yuting He, Feifei Li, Lin Han, Chenyu You, and
+Bo Wang.
+Segment anything in medical images.
+Nature
+Communications, 15:654, 2024. 2
+[22] Jun Ma, Zongxin Yang, Sumin Kim, Bihui Chen, Mo-
+hammed Baharoon, Adibvafa Fallahpour, Reza Asakereh,
+9
+
+
+Hongwei Lyu, and Bo Wang.
+MedSAM2: Segment any-
+thing in 3D medical images and videos.
+arXiv preprint
+arXiv:2504.03600, 2025. 2
+[23] Sachin Dudda Nagaraju,
+Bendik Skarre Abrahamsen,
+Ashkan Moradi, and Mattijs Elschot. A few cases are all
+you need: An empirical study of annotation-efficient LoRA
+fine-tuning of MedSAM3. arXiv preprint arXiv:2608.18731,
+2026. 2
+[24] Simon
+Ostermann,
+Daniil
+Gurgurov,
+Tanja
+Baeumel,
+Michael A. Hedderich, Sebastian Lapuschkin, Wojciech
+Samek, and Vera Schmitt. From weights to activations: Is
+steering the next frontier of adaptation?
+In Annual Meet-
+ing of the Association for Computational Linguistics (ACL),
+pages 29854–29879, 2026. 3
+[25] Tristan Piater, Bj¨orn Barz, and Alexander Freytag. Prompt-
+tuning SAM: From generalist to specialist with only 2,048
+parameters and 16 training images. In IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition Work-
+shops (CVPRW), pages 4688–4698, 2025. 2
+[26] Marianne Rakic, Hallee E. Wong, Jose Javier Gonzalez Or-
+tiz, Beth A. Cimini, John V. Guttag, and Adrian V. Dalca.
+Tyche: Stochastic in-context learning for medical image seg-
+mentation. In IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 11159–11173, 2024.
+2
+[27] Nikhila Ravi, Valentin Gabeur, Yuan-Ting Hu, Ronghang
+Hu, Chaitanya Ryali, Tengyu Ma, Haitham Khedr, Roman
+R¨adle, Chloe Rolland, Laura Gustafson, et al. SAM 2: Seg-
+ment anything in images and videos. In International Con-
+ference on Learning Representations (ICLR), pages 28085–
+28128, 2025. 2
+[28] Nina Rimsky, Nick Gabrieli, Julian Schulz, Meg Tong, Evan
+Hubinger, and Alexander Matt Turner.
+Steering Llama 2
+via contrastive activation addition.
+In Annual Meeting of
+the Association for Computational Linguistics (ACL), pages
+15504–15522, 2024. 2, 3
+[29] Gabriele Rosi, Fabio Cermelli, Carlo Masone, and Bar-
+bara Caputo. PrAda: Few-shot visual adaptation for text-
+prompted segmentation. In IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR) Findings,
+2026. 2, 8, 16, 19
+[30] Yanpeng Sun, Jiahui Chen, Shan Zhang, Xinyu Zhang,
+Qiang Chen, Gang Zhang, Errui Ding, Jingdong Wang, and
+Zechao Li. VRP-SAM: SAM with visual reference prompt.
+In IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 23565–23574, 2024. 2
+[31] Eric Todd, Millicent L. Li, Arnab Sen Sharma, Aaron
+Mueller, Byron C. Wallace, and David Bau. Function vec-
+tors in large language models. In International Conference
+on Learning Representations (ICLR), pages 17282–17333,
+2024. 3
+[32] Alexander Matt Turner, Lisa Thiergart, Gavin Leech, David
+Udell, Juan J. Vazquez, Ulisse Mini, and Monte MacDi-
+armid. Steering language models with activation engineer-
+ing. arXiv preprint arXiv:2308.10248, 2023. 2, 3
+[33] Rahul Venkataramani and Rachana Sathish. Few-shot con-
+cept prompt learning for segmentation foundation models via
+visual grounding. In First Workshop on Stable Adaptation
+and Faithful Evaluation of Reasoning in Medical Foundation
+Models, 2026. 2, 8, 16, 19
+[34] Haoyu Wang, Sizheng Guo, Jin Ye, Zhongying Deng, Jun-
+long Cheng, Tianbin Li, Jianpin Chen, Yanzhou Su, Ziyan
+Huang, Yiqing Shen, et al. SAM-Med3D: A vision founda-
+tion model for general-purpose segmentation on volumetric
+medical images. IEEE Transactions on Neural Networks and
+Learning Systems, 2025. 2
+[35] Xinlong Wang, Xiaosong Zhang, Yue Cao, Wen Wang,
+Chunhua Shen, and Tiejun Huang. SegGPT: Towards seg-
+menting everything in context. In IEEE/CVF International
+Conference on Computer Vision (ICCV), pages 1130–1140,
+2023. 2
+[36] Junfeng Wu, Yi Jiang, Qihao Liu, Zehuan Yuan, Xiang Bai,
+and Song Bai. General object foundation model for images
+and videos at scale. In IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pages 3783–3795,
+2024. 2
+[37] Junde Wu, Ziyue Wang, Mingxuan Hong, Wei Ji, Huazhu
+Fu, Yanwu Xu, Min Xu, and Yueming Jin. Medical SAM
+adapter: Adapting segment anything model for medical im-
+age segmentation.
+Medical Image Analysis, 102:103547,
+2025. 2
+[38] Zhengxuan Wu, Aryaman Arora, Zheng Wang, Atticus
+Geiger, Dan Jurafsky, Christopher D. Manning, and Christo-
+pher Potts. ReFT: Representation finetuning for language
+models. In Advances in Neural Information Processing Sys-
+tems (NeurIPS), pages 63908–63962, 2024. 3
+[39] Aoran Xiao, Weihao Xuan, Heli Qi, Yun Xing, Ruijie Ren,
+Xiaoqin Zhang, Ling Shao, and Shijian Lu.
+CAT-SAM:
+Conditional tuning for few-shot adaptation of segment any-
+thing model. In European Conference on Computer Vision
+(ECCV), pages 189–206, 2024. 2
+[40] Zhonghao Yan, Zijin Yin, Tianyu Lin, Xiangzhu Zeng,
+Kongming Liang, and Zhanyu Ma. PGP-SAM: Prototype-
+guided prompt learning for efficient few-shot medical image
+segmentation. In IEEE International Symposium on Biomed-
+ical Imaging (ISBI), pages 1–5, 2025. 2
+[41] Syed Waqas Zamir, Aditya Arora, Akshita Gupta, Salman
+Khan, Guolei Sun, Fahad Shahbaz Khan, Fan Zhu, Ling
+Shao, Gui-Song Xia, and Xiang Bai.
+iSAID: A large-
+scale dataset for instance segmentation in aerial images.
+In IEEE/CVF Conference on Computer Vision and Pattern
+Recognition Workshops (CVPRW), pages 28–37, 2019. 3, 6,
+13
+[42] Anqi Zhang, Guangyu Gao, Jianbo Jiao, Chi Harold Liu, and
+Yunchao Wei. Bridge the points: Graph-based few-shot seg-
+ment anything semantically. In Advances in Neural Infor-
+mation Processing Systems (NeurIPS), pages 33232–33261,
+2024. 2, 13
+[43] Renrui Zhang, Zhengkai Jiang, Ziyu Guo, Shilin Yan, Junt-
+ing Pan, Hao Dong, Yu Qiao, Peng Gao, and Hongsheng Li.
+Personalize segment anything model with one shot. In In-
+ternational Conference on Learning Representations (ICLR),
+pages 18250–18279, 2024. 2, 8, 16, 19
+[44] Theodore Zhao, Yu Gu, Jianwei Yang, Naoto Usuyama,
+Ho Hin Lee, Sid Kiblawi, Tristan Naumann, Jianfeng Gao,
+10
+
+
+Angela Crabtree, Jacob Abel, et al. A foundation model for
+joint segmentation, detection and recognition of biomedical
+objects across nine modalities. Nature Methods, 22(1):166–
+176, 2025. 2
+[45] Ziheng Zhao, Yao Zhang, Chaoyi Wu, Xiaoman Zhang,
+Xiao Zhou, Ya Zhang, Yanfeng Wang, and Weidi Xie.
+Large-vocabulary segmentation for medical images with text
+prompts. npj Digital Medicine, 8:566, 2025. 2
+[46] Kaiyang Zhou, Jingkang Yang, Chen Change Loy, and Ziwei
+Liu. Learning to prompt for vision-language models. In-
+ternational Journal of Computer Vision, 130(9):2337–2348,
+2022. 2
+[47] Quan Zhou, Shaoqing Zhai, Qiang Hu, Jia Chen, Qiang
+Li, and Zhiwei Wang. Mask to concept: Auto-promptable
+SAM3 via efficient test-time concept embedding search for
+few-shot annotation. In Medical Image Computing and Com-
+puter Assisted Intervention (MICCAI), pages 371–381, 2026.
+2, 8, 16, 19
+[48] Yan Zhuang, Tejas Sudharshan Mathai, Pritam Mukherjee,
+Brandon Khoury, Boah Kim, Benjamin Hou, Nusrat Rabbee,
+Abhinav Suri, and Ronald M. Summers. MRISegmenter: A
+fully accurate and robust automated multiorgan and structure
+segmentation tool for T1-weighted abdominal MRI. Radiol-
+ogy, 315(1):e241979, 2025. 3, 6, 12
+[49] Andy Zou, Long Phan, Sarah Chen, James Campbell, Phillip
+Guo, Richard Ren, Alexander Pan, Xuwang Yin, Mantas
+Mazeika, Ann-Kathrin Dombrowski, et al. Representation
+engineering: A top-down approach to AI transparency. arXiv
+preprint arXiv:2310.01405, 2023. 2, 3
+[50] Xueyan Zou, Jianwei Yang, Hao Zhang, Feng Li, Linjie Li,
+Jianfeng Wang, Lijuan Wang, Jianfeng Gao, and Yong Jae
+Lee. Segment everything everywhere all at once. In Ad-
+vances in Neural Information Processing Systems (NeurIPS),
+pages 19769–19782, 2023. 2, 3
+11
+
+
+Steering to the Point: Cross-Modal Activation Steering
+for Few-Shot Adaptation of Promptable Segmentation Models
+Supplementary Material
+S1. Limitations and Future Work
+Site selection. Auto-Steering selects the intervention site
+with the largest mean leave-one-out Dice gain on the avail-
+able adaptation examples. However, with limited supervi-
+sion, this estimate can be sensitive to individual examples
+with large gains. Moreover, the validation gain provides
+a ranking signal, but does not reliably predict test perfor-
+mance (Tab. S5). For instance, with five ground-truth clicks
+per support image instead of segmentation masks, CMAS
+achieves only 0.435 Dice on MRISegmenter, falling below
+text-only prompting (0.463). Using the site selected with
+segmentation masks instead improves Dice to 0.480, sug-
+gesting that site selection accounts for much of this differ-
+ence. More robust selection criteria, considering the vari-
+ance or consistency of gains across examples, could help
+address this limitation. We also leave steering at multiple
+sites, jointly or sequentially, for future work.
+Limits of cross-modal guidance. Cross-modal steering re-
+lies on the additional modality providing useful information
+beyond the inference prompt. However, additional guid-
+ance does not always improve segmentation. On MoCA-
+Mask, providing an additional text prompt does not improve
+performance over click-only inference (0.659 vs. 0.634,
+Tab. S13). Consequently, steering click-only inference with
+text-derived vectors reduces Dice to 0.592. These results
+highlight that the effectiveness of cross-modal steering de-
+pends on the benefit of the additional modality.
+Suppressing false positives.
+Our steering vectors are
+derived from positive clicks and primarily aim to re-
+cover missed structures. While CMAS preserves absent-
+class recognition better than several adaptation baselines
+(Tab. S10), it does not explicitly target false-positive pre-
+dictions. Steering vectors derived from negative clicks, or
+combining positive and negative guidance, could help ad-
+dress this limitation.
+Prompt optimization objective. Our prompt optimization
+minimizes the soft Dice loss on masks above the confidence
+threshold, or on the highest-scoring mask if none passes the
+threshold. However, confidence scores are not optimized,
+so improved masks may still be discarded at inference. In-
+corporating confidence or presence prediction into the opti-
+mization objective could address this limitation.
+Scope and generality.
+While our experiments focus
+on promptable segmentation, the principle of cross-modal
+steering is not restricted to this setting. Future work could
+explore its applicability to other multimodal models and
+tasks, transferring information from additional modalities
+without requiring them at inference.
+S2. Experimental Setup
+S2.1. Details on Datasets
+Table S1 summarizes the six datasets. All methods use the
+same five annotated examples per class and identical class-
+specific text prompts. These prompts are used for text-only
+inference, steering vector derivation, and baseline adapta-
+tion.
+Medical datasets. We process medical volumes slice by
+slice in the axial plane and report class-mean Dice and
+NSD per volume. RAOS [20] CT volumes are windowed
+to [−160, 240] HU, while MRISegmenter [48] volumes are
+clipped to their [0.5, 99.5] intensity percentiles.
+Each class is prompted using its name alone, following
+the first phrasing in the dataset’s prompt list for consis-
+tency (e.g. “Liver” rather than “Liver in abdominal CT”).
+For adaptation, we use one annotated 2D mask per class
+and support volume, corresponding to the middle axial slice
+containing the target structure. No additional annotations,
+including class-absence labels, are provided.
+For RAOS, we use five training volumes from Set A (pa-
+tients without organ resection) for adaptation and evaluate
+on all 67 test volumes from the same set. Sets B and C,
+containing patients with partial or complete organ resec-
+tion, are excluded. For MRISegmenter, we use support vol-
+umes train 017, 075, 085, 097, 105 and eval-
+uate on the 60 venous test volumes. For ToothFairy2 [2], we
+use support volumes P 047, P 084, P 369, P 452,
+F 045 and 48 separate test volumes.
+ToothFairy2 label groups.
+ToothFairy2 annotates 42
+classes, including individual teeth identified by FDI nota-
+tion. We merge these into 14 groups (Tab. S2) to reduce
+adaptation costs across methods and avoid left/right ambi-
+guities in text prompts. Teeth are grouped by jaw and type,
+while the supernumerary tooth (label 40) is treated as back-
+ground. Ground-truth and predicted masks are evaluated
+using these 14 groups.
+MoCA-Mask. MoCA-Mask is a binary video segmenta-
+tion benchmark featuring camouflaged animals. We there-
+fore use the same text prompt, “animal”, for all videos. For
+adaptation, we select the middle annotated frame from five
+training videos, following the official training split (seed
+42). We evaluate on all 16 test videos, comprising 745 an-
+notated frames. Dice is computed per frame and averaged
+12
+
+
+Model
+Classes
+Text prompt
+Support (five per class)
+Test
+Metric
+RAOS
+Medical-SAM3 19 organs
+organ name (Tab. S3)
+middle slice of each class in 5 training volumes 67 test volumes
+Dice, NSD
+ToothFairy2
+Medical-SAM3 14 label groups
+group name (Tab. S2)
+middle slice of each class in 5 volumes
+48 volumes
+Dice, NSD
+MRISegmenter Medical-SAM3 33 structures
+structure name (Tab. S4) middle slice of each class in 5 training volumes 60 test volumes
+Dice, NSD
+MoCA-Mask
+SAM3
+1 (animal)
+“animal”
+middle annotated frame of 5 training videos
+16 videos, 745 frames
+Dice per video
+LVIS-92i
+SAM3
+276 (folds 0–2)
+LVIS category name
+5 LVIS-train images
+6,900 episodes
+Dice per episode
+iSAID-5i
+SAM3
+15 (3 folds of 5) iSAID class name
+5 iSAID-train patches
+10,063 (patch, class) pairs Dice per pair
+Table S1. Datasets. Support sets are disjoint from the test sets.
+Group (prompt)
+Original labels
+Group (prompt)
+Original labels
+Lower Jawbone
+1
+Upper Incisor
+11, 12, 21, 22
+Upper Jawbone
+2
+Upper Canine
+13, 23
+Inferior Alveolar Canal
+3, 4 (left, right)
+Upper Premolar
+14, 15, 24, 25
+Maxillary Sinus
+5, 6 (left, right)
+Upper Molar
+16, 17, 18, 26, 27, 28
+Pharynx
+7
+Lower Incisor
+31, 32, 41, 42
+Crown, Bridge or Implant
+8, 9, 10
+Lower Canine
+33, 43
+Lower Premolar
+34, 35, 44, 45
+Lower Molar
+36, 37, 38, 46, 47, 48
+Table S2. ToothFairy2 groups and their prompts (FDI tooth nota-
+tion).
+first over frames within each video, then across videos.
+LVIS-92i.
+We
+follow
+the
+LVIS-92i
+protocol
+of
+Matcher [18], which divides 920 classes into ten folds of
+92 classes each, using LVIS validation images as queries
+(2,300 episodes per fold). We evaluate folds 0–2, compris-
+ing 276 classes and 6,900 episodes. Text prompts use the
+LVIS category names, replacing underscores with spaces
+while retaining disambiguations (e.g. “bow (weapon)”). For
+adaptation, we randomly select five LVIS training images
+per class, using the union of all instances of that class as the
+support mask. Classes with fewer than five training images
+(18 of 920) use all available examples. The steering site and
+strength α are selected separately for each fold across its 92
+classes.
+iSAID-5i. iSAID-5i [41] divides the 15 iSAID classes into
+three folds of five classes each, using 256 × 256 image
+patches. We follow protocol A of GF-SAM [42], where
+each (validation patch, present class) pair forms a query.
+This yields 3,108, 3,657, and 3,298 queries for folds 0–2,
+respectively, evaluated at 1024 px. Text prompts use the
+lower-case class names: ship, storage tank, baseball di-
+amond, tennis court, basketball court, ground track field,
+bridge, large vehicle, small vehicle, helicopter, swimming
+pool, roundabout, soccer ball field, plane, and harbor. For
+adaptation, we select five training patches per class. The
+steering site and strength α are selected separately for each
+fold across its five classes.
+S2.2. Selected Sites and Strengths
+Auto-Steering selects intervention sites and strengths using
+only the available adaptation examples. We investigate how
+well the resulting leave-one-out validation gains reflect per-
+Liver, Spleen, Left kidney, Right kidney, Stomach, Gallblad-
+der, Esophagus, Pancreas, Duodenum, Colon, Intestine, Right
+adrenal gland, Left adrenal gland, Rectum, Bladder, Left head
+of femur, Right head of femur, Prostate, Seminal vesicles
+Table S3. Text prompts of RAOS (19 classes).
+Spleen, Right kidney, Left kidney, Gallbladder, Liver, Esopha-
+gus, Stomach, Aorta, Inferior vena cava, Portal vein and splenic
+vein, Pancreas, Right adrenal gland, Left adrenal gland, Right
+lung, Left lung, Small bowel, Duodenum, Colon, Left iliac
+artery, Right iliac artery, Left iliac vein, Right iliac vein, Left
+gluteus maximus, Right gluteus maximus, Left gluteus medius,
+Right gluteus medius, Left autochthon, Right autochthon, Left
+iliopsoas, Right iliopsoas, Left hip, Right hip, Sacrum
+Table S4. Text prompts of MRISegmenter (33 classes).
+Site ℓ
+α
+Annotated examples
+Test ∆Dice
+RAOS
+encoder.0.cross attn
+1.68
+0.751→0.806 (5/5)
++0.089
+ToothFairy2
+encoder.1
+2.79
+0.015→0.218 (5/5)
++0.116
+MRISegmenter
+encoder.0.cross attn
+1.84
+0.591→0.683 (5/5)
++0.049
+MoCA-Mask
+encoder.4
+3.24
+0.538→0.871 (2/5)
++0.271
+LVIS-92i, fold 0
+encoder.3.self attn
+3.15
+0.531→0.667 (237/452)
++0.102
+LVIS-92i, fold 1
+encoder.3.self attn
+3.11
+0.544→0.654 (206/459)
++0.112
+LVIS-92i, fold 2
+encoder.3.self attn
+3.21
+0.549→0.672 (211/453)
++0.121
+iSAID-5i, fold 0
+encoder.1
+3.61
+0.332→0.553 (11/25)
++0.198
+iSAID-5i, fold 1
+encoder.3
+3.68
+0.326→0.482 (9/25)
++0.048
+iSAID-5i, fold 2
+encoder.3.self attn
+2.64
+0.362→0.446 (8/25)
++0.169
+Table S5. Selected site and strength α of CMAS, leave-one-out
+Dice on the annotated examples (improved / all held-out units)
+and test gain over the text prompt.
+formance on the test sets.
+Table S5 reports the selected sites, steering strengths α,
+and Dice before and after steering on the held-out adapta-
+tion examples. For LVIS-92i and iSAID-5i, configurations
+are selected per fold, pooling over its classes. The vali-
+dation gain serves as a ranking signal, but does not reli-
+ably predict the test gain. It overestimates improvements on
+most datasets, including ToothFairy2 (+0.203 vs. +0.116)
+and MRISegmenter (+0.092 vs. +0.049), while underesti-
+mating them on RAOS (+0.055 vs. +0.089) and iSAID-5i
+fold 2.
+13
+
+
+3
+5
+7
+10
+20
+Annotated volumes
+0.54
+0.56
+0.58
+0.60
+0.62
+0.64
+0.66
+0.68
+Dice
+RAOS
+3
+5
+7
+10
+20
+Annotated frames
+0.35
+0.40
+0.45
+0.50
+0.55
+0.60
+0.65
+0.70
+MoCA-Mask
+Default (text)
+LoRA
+PrAda
+CMAS (ours)
+LoRA + CMAS
+PrAda + CMAS
+Figure S1. Test Dice for different adaptation budgets; dotted line:
+text-only.
+S3. Further Analysis
+S3.1. Adaptation Budget
+We investigate how the number of annotated examples af-
+fects adaptation performance. Figure S1 compares CMAS
+against LoRA and PrAda, as well as their combinations, on
+RAOS and MoCA-Mask. With only three annotated ex-
+amples, CMAS achieves the best performance among the
+individual methods on both datasets. Moreover, its perfor-
+mance improves consistently with additional annotations,
+while other approaches exhibit larger fluctuations or even
+performance drops. These results suggest that cross-modal
+steering provides a robust adaptation strategy, particularly
+under very limited annotation budgets.
+S3.2. Error Analysis
+To better understand how different adaptation methods im-
+prove segmentation, we examine which failure modes they
+correct and which errors remain. Tables S6 and S7 decom-
+pose the Dice deficit of CMAS, LoRA, and M2C into the
+failure modes introduced in Section 3.
+On the natural-image datasets, CMAS primarily reduces
+missed objects, with presence FN decreasing from 0.573
+to 0.089 on MoCA-Mask, from 0.352 to 0.165 on LVIS-
+92i, and from 0.447 to 0.242 on iSAID-5i. On RAOS, the
+largest improvement comes from reducing semantic mis-
+matches (0.102 to 0.045), particularly confusion between
+left and right structures.
+However, correcting one failure mode can introduce oth-
+ers. On ToothFairy2, CMAS reduces missed structures, but
+semantic mismatches increase from 0.036 to 0.157, suggest-
+ing that some previously missed structures are now incor-
+rectly identified. LoRA and M2C exhibit similar behavior,
+with semantic mismatches increasing to 0.178 and 0.187,
+respectively.
+More generally, LoRA and M2C substantially reduce
+presence false negatives, but often increase false-positive
+presence predictions.
+For example, on MRISegmenter,
+presence FP increases from 0.248 to 0.366 with LoRA and
+0.340 with M2C, compared to 0.259 with CMAS. These re-
+sults highlight differences in how adaptation methods trade
+RAOS
+ToothFairy2
+MRISeg.
+Text
+CMAS LoRA M2C
+Text
+CMAS LoRA M2C
+Text
+CMAS LoRA M2C
+Dice
+0.553
+0.642
+0.593 0.570 0.016
+0.132
+0.287 0.236 0.464
+0.513
+0.490 0.458
+Presence FN
+0.045
+0.031
+0.014 0.018 0.419
+0.269
+0.035 0.047 0.085
+0.055
+0.021 0.031
+Presence FP
+0.180
+0.181
+0.227 0.272 0.404
+0.353
+0.457 0.459 0.248
+0.259
+0.366 0.340
+Semantic mismatch 0.102
+0.045
+0.056 0.044 0.036
+0.157
+0.178 0.187 0.109
+0.076
+0.045 0.084
+FN area
+0.105
+0.085
+0.089 0.080 0.080
+0.055
+0.027 0.040 0.064
+0.064
+0.055 0.063
+FP area
+0.013
+0.015
+0.020 0.016 0.045
+0.033
+0.016 0.030 0.029
+0.032
+0.023 0.023
+Table S6. Dice deficit decomposed into the five failure modes
+for text-only prompting and three adaptation methods on medi-
+cal datasets. Lower is better for error contributions.
+MoCA-Mask
+LVIS-92i
+iSAID-5i
+Text
+CMAS LoRA M2C
+Text
+CMAS LoRA M2C
+Text
+CMAS LoRA M2C
+Dice
+0.351
+0.622
+0.639 0.563 0.545
+0.657
+0.755 0.740 0.389
+0.523
+0.721 0.673
+Presence FN
+0.573
+0.089
+0.100 0.274 0.352
+0.165
+0.029 0.065 0.447
+0.242
+0.009 0.060
+Semantic mismatch
+NA
+NA
+NA
+NA
+0.019
+0.044
+0.045 0.037 0.040
+0.071
+0.068 0.062
+FN area
+0.022
+0.143
+0.088 0.060 0.049
+0.061
+0.081 0.085 0.066
+0.084
+0.148 0.132
+FP area
+0.053
+0.147
+0.174 0.103 0.035
+0.073
+0.090 0.073 0.058
+0.080
+0.054 0.073
+Table S7. As Tab. S6, natural-image datasets (no presence FP:
+the class is present in every frame or query). NA: not applicable
+(MoCA-Mask has one class).
+missed structures against false-positive predictions.
+S3.3. What Prompt Optimization Changes
+CMAS optimizes point-prompt embeddings before deriv-
+ing cross-modal steering vectors (Sec. 4). While Figure 3
+shows the benefits for segmentation performance, we inves-
+tigate how the optimized embeddings differ from those of
+real clicks. We analyze the middle slice of each class in the
+first five test volumes of RAOS and ToothFairy2 (89 and 66
+slices, respectively). These examples are used for analysis
+only, without influencing method selection or configuration.
+For each slice, we extract embeddings of 20 positive clicks
+inside the ground-truth mask and 20 negative clicks in a ring
+3–8 pixels outside it. We then project these embeddings,
+together with the optimized point embeddings, into two di-
+mensions using PCA (Fig. S2).
+Optimized embeddings differ from real clicks. To un-
+derstand how optimization changes the prompt, we com-
+pare the optimized embeddings against those of real positive
+and negative clicks. The latter are perfectly linearly separa-
+ble on both datasets (linear-probe accuracy 1.00), with ap-
+proximately 98% of their separation explained by the click
+label rather than its location. Optimized embeddings re-
+main on the positive side, but move substantially beyond
+the space occupied by real clicks (Fig. S2). Their displace-
+ment perpendicular to the positive–negative axis is 20–34
+units, compared to only 1.5–1.7 units along it. Moreover,
+their distance to the nearest real positive click is 5.6–6.4
+times the typical spacing between real clicks, while the ge-
+ometry CLS token moves even further (32–38 times). At
+the steering site, the resulting activation differences retain
+the positive-click classification on 93–97% of slices.
+Implications for cross-modal steering.
+The optimized
+14
+
+
+−20
+−10
+0
+10
+20
+PC1
+−20
+−10
+0
+10
+20
+PC2
+real positive clicks
+real negative clicks
+optimised (arrow from initial click)
+Figure S2. Click prompt tokens of real and optimised clicks on
+RAOS (PCA).
+embeddings therefore do not necessarily correspond to
+clicks that a user could provide. Instead, optimization ex-
+plores the continuous prompt embedding space to obtain
+stronger corrective guidance for deriving steering vectors.
+As shown in the main paper, this generally improves steer-
+ing performance on the medical datasets, although raw-
+click vectors perform slightly better in MoCA-Mask and on
+par in iSAID-5i (Fig. 3).
+Prompt optimization after fine-tuning. We further inves-
+tigate whether prompt optimization remains beneficial af-
+ter parameter-efficient fine-tuning, when the model already
+fits the annotated examples well. Figure S3 shows the re-
+sults for this analysis on LoRA models. The trained LoRA
+models already achieve high Dice on their support exam-
+ples (0.75–0.97). As a result, a random click provides lit-
+tle additional benefit (−0.01 to +0.07). However, optimiz-
+ing the point embeddings still yields substantial improve-
+ments on four of six datasets, including RAOS (0.82 to
+0.95), MRISegmenter (0.80 to 0.95), and LVIS-92i (0.75
+to 0.91). On MoCA-Mask, performance remains similar,
+while iSAID-5i shows a slight decrease (0.923 to 0.910),
+partly due to optimized predictions falling below the confi-
+dence threshold. These results show that prompt optimiza-
+tion can provide additional corrective guidance even after
+fine-tuning. However, effects are smaller than observed in
+Figure S2.
+S3.4. Robustness to Support Selection
+With only five annotated examples per class, adaptation per-
+formance may depend on which examples are selected. We
+therefore repeat the full adaptation procedure, including site
+selection, with two additional random draws of support vol-
+umes, videos, or images. As shown in Table S8, CMAS im-
+proves over text-only prompting in all 18 runs, significantly
+in 17 of them. Improvements remain relatively stable on
+RAOS
+TF2
+MRI
+MoCA
+LVIS
+iSAID
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Dice (mean)
+Text-only
++Random click on ground-truth mask
++Optimized point embedding
+Figure S3. As Fig. 3, on top of the same-budget LoRA models
+(Dice on the annotated support examples).
+∆Dice vs. Text
+Draw 0 (main)
+Draw 1
+Draw 2
+RAOS
++0.089↑
++0.085↑
++0.084↑
+ToothFairy2
++0.116↑
++0.075↑
++0.109↑
+MRISegmenter
++0.049↑
++0.031↑
++0.048↑
+MoCA-Mask
++0.271↑
++0.139
++0.236↑
+LVIS-92i
++0.112↑
++0.103↑
++0.117↑
+iSAID-5i
++0.134↑
++0.100↑
++0.095↑
+Table S8. CMAS with three random draws of the five annotated
+volumes or images per class. ↑: better than the text prompt (paired
+Wilcoxon, p < 0.05).
+the medical datasets, LVIS-92i, and iSAID-5i, despite dif-
+ferences in the selected steering sites. MoCA-Mask exhibits
+the largest variation (+0.139 to +0.271 Dice).
+S4. In-depth Results
+S4.1. Normalized Surface Dice
+In addition to Dice, we evaluate boundary accuracy using
+Normalized Surface Dice (NSD). NSD measures surface
+agreement within a tolerance defined in millimetres, ac-
+counting for voxel spacing. We report NSD only for med-
+ical datasets, as natural-image benchmarks do not provide
+physical pixel spacing.
+Table S9 shows that CMAS improves NSD over text-
+only prompting on all three medical datasets: RAOS (0.561
+to 0.640), ToothFairy2 (0.059 to 0.242), and MRISegmenter
+(0.459 to 0.513). The best-performing methods are consis-
+tent with the Dice results in Table 5: PrAda + CMAS on
+RAOS and MRISegmenter, and LoRA + CMAS on Tooth-
+Fairy2. These results indicate that the improvements also
+extend to segmentation boundary accuracy.
+15
+
+
+Medical (Medical-SAM3)
+RAOS
+ToothFairy2
+MRISegmenter
+Default
+0.561
+0.059
+0.459
+Prompt learning
+Geometry embedding
+0.588
+0.234
+0.466
+FS-CPL [33]
+0.635
+0.165
+0.477
+M2C [47]
+0.529
+0.371
+0.458
+Reference-based
+PerSAM [43] (original)
+0.306
+0.255
+0.409
+PerSAM [43] (enhanced)
+0.555
+0.253
+0.492
+Fine-tuning
+LoRA [10]
+0.558
+0.432
+0.486
+Re-scoring
+Global threshold
+0.491
+0.073
+0.416
+Per-class threshold
+0.521
+0.091
+0.424
+PrAda [29]
+0.649
+0.158
+0.508
+Steering
+Intra-modal steering
+0.627
+0.252
+0.412
+CMAS (ours)
+0.640
+0.242
+0.513
+Hybrid
+LoRA + CMAS (ours)
+0.610
+0.435
+0.512
+PrAda + CMAS (ours)
+0.693
+0.240
+0.566
+Table S9. Test NSD on the medical datasets (same runs as Tab. 5).
+S4.2. Recognizing Absent Classes
+Our main evaluation (Tab. 5) considers only prompts for
+classes present in the image. A method can therefore gain
+by answering more often. Adaptation may improve seg-
+mentation by increasing the number of predictions, poten-
+tially introducing false positives when the requested class is
+absent. We therefore evaluate how well different methods
+recognize absent classes (Tab. S10).
+Annotation. We sample 150 LVIS-92i test pairs (image,
+class). For each image, we retrieve up to eight alternative
+classes from the 276 classes in these folds, ensuring that all
+methods have adaptations for each candidate. Candidates
+are ranked by cosine similarity of their SAM3 text embed-
+dings to the true class.
+One author then inspects the candidates in order of sim-
+ilarity, selecting the first class verified to be absent from
+the image. If a candidate is present, the next most similar
+class is considered. Images for which absence cannot be
+established are discarded. This yields 142 images (8 dis-
+carded), each with one challenging negative prompt (e.g.
+flamingo→pelican, truck→school bus).
+We follow the same procedure for 100 iSAID-5i valida-
+tion pairs, using the remaining iSAID classes as candidates.
+After discarding two cases, we retain 98 absent prompts,
+none of which has ground-truth pixels in the corresponding
+patch.
+Evaluation protocol. We evaluate all methods using the
+adaptations obtained for Table 5, without refitting. For each
+absent prompt, the model uses the class-specific adaptation
+parameters and text prompt of the requested class, as in reg-
+ular inference. Predictions are considered correct only if the
+output mask is empty (Dice 1); otherwise, Dice is 0.
+Results. Table S10 shows that CMAS improves segmenta-
+tion of present classes while largely preserving the ability to
+reject absent ones. On LVIS-92i, CMAS improves present-
+LVIS-92i
+iSAID-5i
+Present
+Absent
+Mean
+Present
+Absent
+Mean
+Prompting
+Default (text prompt)
+67.1
+97.2
+82.1
+31.0
+93.9
+62.4
+Prompt learning
+Geometry embedding
+66.5
+96.5
+81.5
+35.6
+94.9
+65.3
+FS-CPL [33]
+53.8
+97.2
+75.5
+35.9
+98.0
+66.9
+M2C [47]
+81.3
+54.9
+68.1
+69.9
+48.0
+58.9
+Reference mask
+PerSAM [43] (original)
+75.1
+62.0
+68.5
+50.4
+82.7
+66.5
+PerSAM [43] (enhanced)
+75.0
+71.1
+73.1
+47.7
+86.7
+67.2
+Fine-tuning
+LoRA [10]
+83.9
+36.6
+60.3
+80.3
+16.3
+48.3
+Re-scoring
+Global threshold
+71.4
+88.0
+79.7
+44.8
+83.7
+64.2
+Per-class threshold
+72.2
+89.4
+80.8
+41.6
+85.7
+63.7
+PrAda [29]
+49.0
+98.6
+73.8
+25.9
+94.9
+60.4
+Steering
+Intra-modal steering
+70.5
+95.1
+82.8
+50.2
+65.3
+57.7
+CMAS (ours)
+79.2
+84.5
+81.9
+46.4
+78.6
+62.5
+Hybrid
+LoRA + CMAS (ours)
+84.0
+38.7
+61.4
+79.9
+29.6
+54.7
+PrAda + CMAS (ours)
+57.3
+94.4
+75.8
+31.1
+90.8
+61.0
+Table S10. Segmentation of present and rejection of absent classes
+for all methods (in %), as in Table 6. Absent: correct empty pre-
+dictions for the most similar absent class (142 LVIS-92i images,
+98 iSAID-5i patches). Mean: mean of the two.
+class Dice by 12.1 points over text-only prompting, while
+correctly rejecting 84.5% of absent prompts. In contrast,
+LoRA and M2C achieve higher present-class Dice, but re-
+ject only 36.6% and 54.9% of absent prompts, respectively.
+Similar results are observed on iSAID-5i, where CMAS
+improves present-class Dice by 15.4 points while retaining
+78.6% absent-class correctness. LoRA and M2C reject only
+16.3% and 48.0% of absent prompts, respectively, despite
+achieving higher Dice on present classes. These results sug-
+gest that cross-modal steering offers a more favorable bal-
+ance between recovering missed objects and avoiding false-
+positive predictions, than these prior adaptation approaches.
+Nevertheless, CMAS also reduces absent-class correct-
+ness relative to text-only prompting, and the mean of
+present- and absent-class Dice does not consistently favor
+a single method.
+S4.3. Steering into Click-Only Inference
+Our main experiments transfer the effect of spatial guidance
+to text-only inference. To investigate whether cross-modal
+steering also works in the reverse direction, we derive steer-
+ing vectors from additional text guidance and apply them
+during click-only inference, without requiring class names.
+Steering configuration. We contrast activations from in-
+puts containing both a click and an optimized class-text
+embedding against inputs containing the same click alone.
+The text embedding is optimized by the same prompt opti-
+mization procedure outlined in Section 4.3. As in CMAS,
+Auto-Steering selects one site and α per dataset (per fold on
+LVIS-92i and iSAID-5i) by leave-one-out on the annotated
+examples, here scoring click-only inference (Tab. S11). We
+derive one steering vector per class.
+Evaluation protocol. At test time, we provide one ran-
+domly sampled positive click inside the ground-truth mask
+16
+
+
+Site ℓ
+α
+Annotated examples
+Test ∆Dice
+RAOS
+encoder.2
+2.48
+0.729→0.767 (4/5)
++0.053
+ToothFairy2
+encoder.1
+2.38
+0.382→0.473 (5/5)
++0.109
+MRISegmenter
+encoder.1.cross attn
+0.74
+0.687→0.715 (5/5)
++0.040
+MoCA-Mask
+encoder.1
+2.59
+0.886→0.906 (3/5)
+−0.067
+LVIS-92i, fold 0
+encoder.0.cross attn
+0.79
+0.696→0.719 (248/452)
++0.021
+LVIS-92i, fold 1
+encoder.0.cross attn
+0.80
+0.690→0.707 (235/459)
++0.012
+LVIS-92i, fold 2
+encoder.0.cross attn
+0.78
+0.687→0.720 (238/453)
++0.019
+iSAID-5i, fold 0
+encoder.3.self attn
+1.86
+0.732→0.752 (16/25)
++0.018
+iSAID-5i, fold 1
+encoder.1.mlp
+1.69
+0.637→0.652 (22/25)
++0.003
+iSAID-5i, fold 2
+encoder.1.self attn
+1.84
+0.511→0.634 (16/25)
++0.075
+Table S11.
+As Tab. S5, for steering into click-only inference
+(Tabs. S12 and S13): leave-one-out Dice of click-only inference
+on the annotated examples and test gain over the click alone.
+RAOS
+ToothFairy2
+MRISeg.
+Prompt
+Steering
+Dice
+NSD
+Dice
+NSD
+Dice
+NSD
+Text
+–
+0.553
+0.561
+0.016
+0.059
+0.463
+0.459
+Text
+CMAS (click →text)
+0.642
+0.640
+0.132
+0.242
+0.513
+0.513
+Click
+–
+0.692
+0.644
+0.375
+0.552
+0.640
+0.588
+Click
+CMAS (text →click) 0.745↑0.715↑0.484↑0.723↑0.680↑0.630↑
+Text + click –
+0.733
+0.807
+0.331
+0.686
+0.729
+0.739
+Table S12.
+Steering into click-only inference on the medical
+datasets, using five annotated images per class.
+↑/↓: signifi-
+cantly better/worse than click only (paired Wilcoxon over vol-
+umes, videos, episodes or pairs; mIoU: over classes; p < 0.05).
+Text + click is shown for reference.
+on each slice containing the target class.
+Slices without
+the target receive no prompt. These clicks provide oracle
+information about target presence and location. All three
+prompting configurations use identical clicks and the same
+class grouping as in our main experiments.
+Results. Cross-modal steering improves click-only infer-
+ence on five of six datasets (Tabs. S12 and S13).
+The
+largest gains occur on ToothFairy2 (+0.109 Dice), RAOS
+(+0.053), and MRISegmenter (+0.040), with improvements
+on nearly all test volumes.
+On RAOS and ToothFairy2,
+steering even outperforms direct text-plus-click prompting
+in Dice, particularly by correcting semantic confusion be-
+tween related structures. Improvements are smaller but con-
+sistent on LVIS-92i (+0.018) and iSAID-5i (+0.031). Only
+MoCA-Mask exhibits a decrease, where adding text guid-
+ance already reduces click-only performance.
+Qualitative analysis. Without a class name, a click may
+not sufficiently identify the requested structure, leading to
+semantic confusion or missed predictions (Fig. S4). For ex-
+ample, clicks on one kidney can produce the opposite kid-
+ney, while clicks on the lungs or lower jawbone sometimes
+yield nearly empty masks. Text-derived steering provides
+additional semantic information, allowing the same clicks
+to recover the intended structures. However, this correction
+is not always successful, as illustrated by the colon example,
+where steering removes an otherwise correct prediction.
+MoCA-Mask
+LVIS-92i
+iSAID-5i
+Prompt
+Steering
+Sα
+F w
+β
+Eϕ
+Dice
+Dice
+mIoU
+Dice
+mIoU
+Text
+–
+0.664
+0.328 0.537 0.351
+0.545
+55.8
+0.389
+29.4
+Text
+CMAS (click →text)
+0.784
+0.583 0.844 0.622
+0.657
+61.9
+0.523
+39.9
+Click
+–
+0.798
+0.607 0.787 0.659
+0.679
+49.0
+0.562
+44.0
+Click
+CMAS (text →click) 0.713↓0.544 0.729 0.592 0.697↑52.5↑0.593↑46.5↑
+Text + click –
+0.798
+0.594 0.773 0.634
+0.773
+69.6
+0.570
+45.1
+Table S13. As Tab. S12, natural-image datasets.
+RAOS
+ToothFairy2
+MRISegmenter
+MoCA-Mask
+Dice
+NSD
+Dice
+NSD
+Dice
+NSD
+Dice
+Text-only prompt
+0.553
+0.561
+0.016
+0.059
+0.463
+0.459
+0.351
+Test-time adaptation with CMAS
+0.587↑
+0.605↑
+0.201↑
+0.342↑
+0.517↑
+0.525↑
+0.573↑
+Oracle: text + 3 clicks on every slice†
+0.649
+0.640
+0.267
+0.548
+0.597
+0.617
+0.735
+Table S14.
+Test-time adaptation with per-case steering vectors
+from clicks on one slice or frame. ↑/↓: significantly better/worse
+than the text prompt (paired Wilcoxon over volumes or videos,
+p < 0.05); †draw 0 of three click draws.
+S4.4. Test-Time Adaptation
+We investigate whether cross-modal steering can adapt to
+individual test cases without prior adaptation data. For ex-
+ample, an expert may provide a few clicks on one slice of a
+new patient volume, which can then guide segmentation of
+the remaining slices.
+Protocol. For each test volume or video, we sample three
+positive clicks from the ground-truth mask on the mid-
+dle slice or frame of each present class.
+We derive a
+case-specific steering vector from the activation difference
+between text-plus-click and text-only prompting, without
+prompt optimization.
+The steering site and strength are
+taken from the standard CMAS configuration (Tab. 5). The
+vector is applied to the remaining slices or frames, while the
+clicked image retains its directly guided prediction. Classes
+absent from a case receive no clicks and remain text-only.
+Results. Table S14 compares this setting against text-only
+prompting and an oracle receiving three clicks on every
+slice or frame.
+Test-time steering improves Dice across
+all four datasets, with particularly large gains on Tooth-
+Fairy2 (0.016 to 0.201) and MoCA-Mask (0.351 to 0.573).
+Compared to CMAS using five annotated support images,
+per-case steering performs better on ToothFairy2, similarly
+on MRISegmenter, but worse on RAOS and MoCA-Mask.
+This demonstrates the potential of cross-modal steering for
+adapting individual cases with minimal interaction.
+S4.5. Per-Organ Gains on RAOS
+To better understand the complementarity between CMAS
+and PrAda, we examine their performance across individ-
+ual organs on RAOS. Figure S5 shows that the two methods
+improve different structures. While CMAS provides larger
+gains on the gallbladder and rectum, PrAda performs better
+on the prostate and esophagus. Their combination retains
+17
+
+
+RAOS
+L kidney
+R kidney
+Ground truth
+0.12 / 0.09
+Click only
+0.97 / 0.96
+Click + steering
+0.97 / 0.97
+Text + click
+RAOS
+Prostate
+Seminal ves.
+0.62 / 0.00
+0.74 / 0.74
+0.74 / 0.00
+RAOS
+Rectum
+Bladder
+0.17 / 0.00
+0.70 / 0.89
+0.01 / 0.87
+RAOS
+L femoral head
+R femoral head
+0.05 / 0.10
+0.98 / 0.97
+0.65 / 0.03
+MRISegmenter
+L lung
+R lung
+0.12 / 0.02
+0.89 / 0.94
+0.94 / 0.95
+MRISegmenter
+L autochthon
+R autochthon
+0.00 / 0.16
+0.93 / 0.92
+0.95 / 0.91
+LVIS-92i
+'airplane'
+0.00
+0.98
+0.99
+iSAID-5i
+'ship'
+0.00
+0.96
+0.96
+MRISegmenter
+L iliopsoas
+R iliopsoas
+Ground truth
+0.07 / 0.28
+Click only
+0.93 / 0.92
+Click + steering
+0.91 / 0.87
+Text + click
+MRISegmenter
+L kidney
+R kidney
+0.06 / 0.56
+0.96 / 0.94
+0.96 / 0.93
+ToothFairy2
+Lower jawbone
+Lower canine
+0.00 / 0.00
+0.90 / 0.88
+0.01 / 0.00
+ToothFairy2
+Lower incisor
+Lower canine
+0.10 / 0.01
+0.86 / 0.88
+0.84 / 0.00
+ToothFairy2
+Lower jawbone
+Pharynx
+0.01 / 0.00
+0.97 / 0.96
+0.01 / 0.95
+ToothFairy2
+Upper incisor
+Upper canine
+0.00 / 0.12
+0.89 / 0.94
+0.00 / 0.12
+LVIS-92i
+'dog'
+0.01
+0.98
+0.98
+iSAID-5i
+'plane'
+0.00
+0.95
+0.62
+1st structure / natural-image class (row label, blue)
+2nd structure (orange)
+click (same in all click arms)
+Figure S4. Steering into click-only inference on RAOS, MRISegmenter, ToothFairy2, LVIS-92i and iSAID-5i; the same click (star) in all
+click arms. Numbers: Dice (medical: blue / orange structure).
+18
+
+
+−0.05
+0.00
+0.05
+0.10
+0.15
+0.20
+Duodenum
+Right kidney
+Spleen
+Left kidney
+Right adrenal gland
+Esophagus
+Pancreas
+Colon
+Liver
+Prostate
+Stomach
+Intestine
+Left adrenal gland
+Rectum
+Gallbladder
+Seminal vesicles
+Bladder
+Right femoral head
+Left femoral head
+//
+0.6
+0.7
+//
+CMAS (ours)
+PrAda
+PrAda + CMAS
+Dice gain over text prompt
+Figure S5. Per-organ test Dice gain over the text prompt on RAOS.
+the substantial improvements on the femoral heads and fur-
+ther improves the bladder, although some gains on the gall-
+bladder and rectum are lost. The colon is the only structure
+for which the combined approach performs worse than text-
+only prompting.
+S5. Qualitative Results
+To illustrate how cross-modal steering corrects differ-
+ent segmentation failures, Figure S6 compares text-only
+prompting with CMAS across all six datasets.
+Medical datasets.
+Text-only prompting sometimes con-
+fuses left and right structures, such as the femoral heads
+on RAOS and the iliopsoas and autochthonous muscles on
+MRISegmenter, yielding Dice scores of 0. Other structures
+are missed entirely, including the hips on MRISegmenter,
+the jawbone and pharynx on ToothFairy2, and the rectum
+and seminal vesicles on RAOS. CMAS corrects both types
+of errors, achieving Dice scores of 0.71–0.99 in most ex-
+amples. The lower incisor on ToothFairy2 remains more
+challenging (0.39 Dice).
+Natural images. On the illustrated examples from MoCA-
+Mask, LVIS-92i, and iSAID-5i, text-only prompting fails to
+detect the target objects. In contrast, CMAS recovers the
+requested structures, achieving Dice scores of 0.95–0.99.
+S6. Computational Cost
+CMAS adapts segmentation models without updating
+their weights, requiring substantially less compute than
+parameter-efficient fine-tuning. We quantify these savings
+by comparing its computational requirements against few-
+shot adaptation baselines.
+Method
+Grad.
+RAOS ToothFairy2 MRISeg. MoCA-Mask LVIS-92i iSAID-5i
+Global / per-class threshold –
+0.15
+0.07
+0.20
+0.03
+2.7
+0.16
+PerSAM [43]
+–
+0.14
+0.07
+0.18
+0.03
+2.5
+0.14
+Geometry embedding
+F, D
+17.0
+7.7
+25.6
+4.7
+435
+23.4
+FS-CPL [33]
+F, D
+20.8
+10.0
+33.0
+5.8
+528
+29.1
+M2C [47]
+T, F, D
+1.9
+0.93
+3.0
+0.40
+35.1
+2.0
+PrAda [29]
+P
+0.34
+0.14
+0.59
+0.03
+20.2
+0.20
+LoRA [10]
+all
+31.8
+35.9
+37.9
+104
+170
+111
+Intra-modal steering
+F, D
+1.6
+0.77
+2.5
+0.45
+42.2
+2.3
+CMAS
+G, F, D
+1.6
+0.78
+2.5
+0.47
+42.2
+2.3
+Table S15. Computational cost of adaptation in 1015 FLOPs, with
+cached image features where applicable. Grad.: modules receiv-
+ing gradients (G: geometry, T: text, F: fusion, D: decoder, P: pro-
+totypes; all: entire model). LVIS-92i and iSAID-5i: fold 0.
+Method
+RAOS
+ToothFairy2
+MRISeg.
+MoCA-Mask
+LVIS-92i
+iSAID-5i
+Global / per-class threshold
+9.1
+11.7
+11.9
+4.4
+4.2
+4.2
+PerSAM [43]
+5.3
+5.3
+5.2
+4.8
+4.1
+4.1
+Geometry embedding
+4.4
+4.2
+4.0
+7.5
+6.3
+5.8
+FS-CPL [33]
+4.4
+4.2
+4.0
+7.5
+6.3
+5.8
+M2C [47]
+5.3
+5.3
+5.3
+10.9
+13.5
+14.0
+PrAda [29]
+5.7
+5.3
+5.2
+4.1
+8.1
+4.1
+LoRA [10]
+8.1
+9.2
+8.7
+22.3
+22.3
+22.3
+Intra-modal steering
+5.3
+4.6
+4.1
+8.4
+6.8
+6.5
+CMAS (ours)
+5.3
+4.6
+4.1
+8.4
+6.8
+6.5
+Table S16. Peak GPU memory (GiB) of building each adaptation.
+Rows as in Tab. S15.
+Table S15 reports the one-time cost of adaptation, ex-
+cluding test-time inference, in peta floating-point operations
+(PFLOPs). We estimate FLOPs from the number of forward
+and backward passes required by each method, using Py-
+Torch’s FLOP counter. To avoid redundant computation, we
+assume cached image features wherever applicable. Since
+CMAS keeps the image encoder frozen, its features can be
+reused across adaptation steps.
+Under this setting, CMAS requires 0.47–42.2 PFLOPs
+across datasets, primarily due to prompt optimization
+through the fusion encoder and decoder. This is substan-
+tially less than LoRA (31.8–170 PFLOPs), with approxi-
+mately 20× lower compute on RAOS and 220× on MoCA-
+Mask. LoRA incurs higher costs due to backpropagation
+through the image encoder, which also prevents caching of
+image features.
+We further compare peak GPU memory requirements
+in Tab. S16. CMAS requires 4.1–8.4 GiB across datasets,
+close to text-only inference (approximately 4–5 GiB), com-
+pared to 8.1–22.3 GiB for LoRA. These results demon-
+strate that cross-modal steering offers a computationally
+lightweight alternative to parameter-efficient fine-tuning.
+19
+
+
+RAOS
+L femoral head
+R femoral head
+Ground truth
+0.00 / 0.01
+Text-only
+0.98 / 0.99
+CMAS
+RAOS
+Rectum
+Seminal vesicles
+0.00 / 0.07
+0.88 / 0.71
+MRISegmenter
+L iliopsoas
+R iliopsoas
+0.00 / 0.00
+0.97 / 0.94
+MRISegmenter
+L hip
+R hip
+0.00 / 0.00
+0.80 / 0.82
+MRISegmenter
+L autochthon
+R autochthon
+0.00 / 0.00
+0.92 / 0.93
+ToothFairy2
+Lower jawbone
+Pharynx
+0.00 / 0.00
+0.76 / 0.96
+ToothFairy2
+Lower incisor
+Lower molar
+0.00 / 0.00
+0.39 / 0.96
+MoCA-Mask
+'animal'
+Ground truth
+0.00
+Text-only
+0.96
+CMAS
+MoCA-Mask
+'animal'
+0.00
+0.96
+LVIS-92i
+'thermometer'
+0.00
+0.98
+LVIS-92i
+'dinghy'
+0.00
+0.98
+LVIS-92i
+'pastry'
+0.00
+0.99
+iSAID-5i
+'ship'
+0.00
+0.95
+iSAID-5i
+'basketball court'
+0.00
+0.96
+Figure S6. Qualitative results: text prompt vs. CMAS on all six datasets. Numbers: Dice (medical: slice Dice, blue / orange structure).
+20

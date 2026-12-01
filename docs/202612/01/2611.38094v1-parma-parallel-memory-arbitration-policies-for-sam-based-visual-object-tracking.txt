@@ -1,0 +1,645 @@
+Title: PARMA: PARallel Memory Arbitration Policies for SAM-Based Visual Object Tracking
+
+URL Source: https://arxiv.org/pdf/2611.38094v1
+
+Published Time: Tue, 01 Dec 2026 01:07:08 GMT
+
+Number of Pages: 24
+
+Markdown Content:
+# PARMA: PARallel Memory Arbitration Policies for SAM-Based Visual Object Tracking 
+
+## Yitong Wang 1 Haoyang Tang 1 Jiayi Jiang 1 Mohit Gupta 1 Hongyi Wang 2,∗
+
+> 1
+
+## University of Wisconsin–Madison 2Rutgers University 
+
+{wang2895, htang96, jjiang375}@wisc.edu, mohitg@cs.wisc.edu, hw689@cs.rutgers.edu #2400             
+
+> robot-1  #2950 #3150 #3350 #3500
+> #600
+> coin-6  #1650 #1900 #2300 #2800
+> #400
+> sheep-3  #550 #650 #800 #1700
+> PARMA (ours) SENTRY-D4S DAM4SAM Ground truth
+
+Figure 1: Three LaSOT test videos with look-alike distractors. PARMA (orange) against DAM4SAM (blue), its base tracker, and SENTRY-D4S (green), the strongest re-run baseline on LaSOT; dashed: ground truth. All trackers start on the target (first column). robot-1: from about frame 2,700 all five re-run baselines follow another robot; PARMA is back on the target by frame 2,800 and stays on it in the frames shown. coin-6: DAM4SAM and SENTRY-D4S move to the other coin (SAMURAI also loses the target). sheep-3: DAM4SAM and SENTRY-D4S jump to a neighbouring lamb at frame 498. Frame numbers start from 0. 
+
+# Abstract 
+
+Memory-based visual object trackers must adapt to appear-ance changes while preventing erroneous predictions from contaminating subsequent tracking. Different memory poli-cies make different trade-offs between these objectives, cre-ating complementary strengths that a tracker can exploit. In-spired by mixture of experts, we propose PARMA (PAR-allel Memory Arbitration), a framework that treats paral-lel memory-policy branches as tracking experts and learns which output to trust at each frame. The experts share a frozen Segment Anything 2.1 model and image features while maintaining distinct tracking histories. A learned gate uses current and past branch signals to select among com-peting predictions, without modifying any branch’s memory. With common box extraction and scoring, PARMA achieves SOTA results among the SAM 2.1-L trackers in our con-
+
+> *Corresponding author.
+
+trolled evaluation. It outperforms all five re-run baselines on all three metrics across LaSOT, LaSOT-ext, UAV123 and NFS, reaching 77.20 success AUC on LaSOT and 63.30 on LaSOT-ext. On TNL2K, an external benchmark unused dur-ing development, PARMA reaches 62.73 success AUC on 699 test sequences. Pre-registered tests show gains of 1.89 AUC points over the DAM4SAM branch of the same run and 1.32 over an untrained consensus rule whose switching rate was matched on training data. 
+
+# 1 Introduction 
+
+Visual object tracking requires maintaining the identity of a target across a video despite changes in appearance, oc-clusion and visually similar distractors. For a tracker that uses past predictions as memory, this raises a central ques-tion: how can it adapt to new observations without allowing an incorrect prediction to corrupt future tracking? Segment 1arXiv:2611.38094v1 [cs.CV] 26 Nov 2026 Anything 2 (SAM 2) [20] provides a strong foundation for this setting by conditioning each new frame on a streaming memory of the prompted frame and recent predictions. How-ever, its performance depends on which observations are re-tained and retrieved. Memory selection therefore determines not only what the tracker remembers, but also how earlier errors influence later predictions. Existing SAM 2-based trackers address this problem from several directions. SAMURAI [27] filters memory us-ing predicted mask quality, object confidence and mo-tion consistency, while DAM4SAM [5] retains reliable ob-servations containing distractors in a long-term memory. HiM2SAM [9] combines hierarchical motion estimation with short- and long-term memory, and SAMITE [26] refines memory admission and introduces position prompts. Beyond selecting individual frames, SAM2Long [21] maintains al-ternative memory paths and selects among them using accu-mulated scores. SENTRY [28] instead supplements a host tracker with candidate generation and verification. More re-cently, SAM2RL [22] and SAM3RL [24] have learned mem-ory replacement decisions. These approaches improve mem-ory management or prediction verification, but leave open whether the complementary outputs of different memory policies can be exploited during tracking. This perspective is consistent with recent evidence that short-term memory se-lection accounts for much of the difference between SAM 2 trackers [19]. Our approach, PARMA (PARallel Memory Arbitration), is inspired by the mixture-of-experts (MoE) principle: alearned gating mechanism determines which experts to trust for a given input [12]. We apply this idea to memory-based tracking by treating branches with different memory poli-cies as experts and learning a causal gate over their outputs. Expert diversity comes from the policies and their resulting memory histories, while the underlying model weights re-main shared and frozen. Restrictive memory admission can resist distractors but delay adaptation to appearance changes, whereas frequent updates can adapt quickly while retaining erroneous predictions. These trade-offs suggest that the most reliable expert may change over the course of a video. On 583 LaSOT training sequences, choosing the best cluster of agreeing candidates in each frame using ground truth would add 3.95 success AUC points over DAM4SAM. We train an arbiter to choose among these clusters using only sig-nals available by the current frame. Fig. 1 shows three La-SOT videos in which DAM4SAM and SENTRY-D4S follow a look-alike while PARMA stays on the target in the frames shown. One frozen SAM 2.1-L image encoder computes features once per frame, which are shared across six branches with different memory rules (Fig. 2, Table 1). Five branches pro-pose boxes and a sixth provides a reference to the initial tar-get. The arbiter chooses which prediction to report. This choice leaves each branch’s memory unchanged. At each frame, we group the five candidate outputs into clusters according to box agreement. When the candidates form a single cluster, we report DAM4SAM’s output. Oth-erwise, a small gradient-boosted regressor scores the clus-ters using 95 cues describing geometry, confidence, agree-ment and appearance, all derived from branch outputs and internal signals available up to the current frame. A com-peting cluster replaces DAM4SAM’s cluster only when its predicted score exceeds the latter by a margin. The regres-sor is fitted on records from 350 LaSOT training sequences, with no fine-tuning of SAM 2.1. In this MoE-inspired for-mulation, all branches continue to run, and the learned gate selects one representative output rather than averaging pre-dictions; only the arbiter is trained. Selecting among trackers has substantial precedent [16, 15, 1, 4, 2]; our contribution is the combination of shared image features, alternative mem-ory policies on one frozen model, and causal selection at the output alone. This separation also makes the arbiter’s deci-sions reproducible from the recorded branch histories. We evaluate this design through controlled comparisons that account for differences in box extraction and scoring across published trackers. We re-run SAM 2.1, SAMURAI, HiM2SAM, DAM4SAM and SENTRY-D4S, extract boxes consistently from their archived masks, and score all systems with the same implementation of the official LaSOT proto-col. PARMA reaches 77.20 AUC on LaSOT and 63.30 on LaSOT-ext, exceeding the strongest re-run baseline by 1.62 and 1.92 points, respectively. The LaSOT result is descrip-tive because the main configuration was selected after eval-uation. Pre-registered comparisons against the DAM4SAM branch from the same run and archived SENTRY-D4S es-tablish gains on LaSOT-ext and on the equally weighted pooled evaluation of LaSOT-ext, UAV123 and NFS, but not on UAV123 or NFS individually. The separate comparison with the strongest archived DAM4SAM baseline on LaSOT-ext is descriptive. Shared encoding limits the cost of running the parallel branches to approximately twice DAM4SAM’s per-frame time in same-job measurements; this measurement excludes the CPU arbiter (Sec. F). Because these benchmarks had all informed development in some way, we additionally conduct a single external eval-uation on TNL2K [32], which played no part in the method’s design. Before running the tracker, we register compar-isons against both the DAM4SAM branch from the same run and an untrained consensus rule whose switching rate is matched to the arbiter’s on training data. The arbiter improves AUC by 1.89 (0.26) and 1.32 (0.21), respectively, where parentheses denote paired per-sequence standard er-rors; both comparisons satisfy the pre-registered criteria af-ter multiple-comparison correction. These results support the value of learning which memory-policy output to trust, be-yond the gains provided by a conservative consensus rule. 
+
+Contributions. 
+
+• Parallel memory policies with learned output arbitra-tion. We run several memory policies on one frozen SAM 2.1-L model and learn which prediction to report when the policies disagree, at about 2× DAM4SAM’s per-frame time; a two-candidate version keeps 78% of the La-SOT gain at 1.21 ×.2• A controlled evaluation. We re-run five SAM 2.1-L track-ers with common box extraction and scoring, and test the arbiter in a pre-registered external test on TNL2K, against a fixed branch and against an untrained consensus rule cal-ibrated to its switching rate. • Results. PARMA sets a new state of the art among SAM 2-based trackers on LaSOT (77.2 AUC) and LaSOT-ext (63.3) and ranks first in all 12 columns (AUC, Pnorm and 
+
+P on four benchmarks) of Table 9 under one evaluation. 
+
+# 2 Related Work 
+
+Memory design in segmentation-based tracking. 
+
+SAM 2 [20] provides a promptable segmentation model whose streaming memory allows predictions to depend on earlier observations. This mechanism supports visual object tracking, but also creates a feedback loop: an inaccurate prediction can enter memory and influence subsequent localization. Several training-free extensions address this problem through more selective memory management. SAMURAI [27] combines mask-quality estimates with Kalman-based motion consistency to guide prediction and memory selection. DAM4SAM [5] separates recent ap-pearance information from long-term observations that help distinguish the target from distractors, using an introspective update strategy to retain reliable and informative frames. HiM2SAM [9] combines hierarchical motion estimation with short- and long-term memory optimization, while SAMITE [26] evaluates the feature-wise and position-wise reliability of stored predictions and introduces positional prompts to reduce distraction. These methods make dif-ferent choices about reliability, recency and adaptation. Alansari et al. [19] study these choices across SAM 2 and SAM 3 [23], identifying short-term memory selection as a major source of differences and proposing hybrids that combine short-term appearance and long-term distractor-resolving memory. This work supports treating memory policy as an explicit design variable when constructing complementary tracking experts. 
+
+Multiple memory paths and learned memory control. 
+
+SAM2Long [21] addresses error accumulation by maintain-ing several segmentation pathways in a constrained mem-ory tree. Candidate continuations are pruned using cumula-tive scores, and the final result is selected after the complete video has been processed. It therefore already explores mul-tiple memory histories; the distinction from PARMA con-cerns how those histories are generated and how their out-puts are selected. We run predefined memory policies in parallel and report a causal decision for each frame. A sep-arate line learns the memory-management policy itself. The original SAM2RL study [22] formulates memory control as a reinforcement-learning problem and demonstrates its poten-tial in a per-video overfitting setting. SAM3RL [24] intro-duces an RL-trained memory controller for SAM 3 and also evaluates the approach on SAM 2. Such controllers act on the observations available to future predictions. Our learned component instead acts on the outputs of existing policies and does not modify their memory updates. The approaches are compatible in principle: a learned memory controller could supply an expert within our framework, although we do not evaluate that combination here. 
+
+Tracker ensembles and adaptive selection. Combining trackers with complementary strengths is an established ap-proach to visual tracking. HMMTxD [10] models tracker failures as latent states in a hidden Markov model and com-bines tracker observations with information from an on-line detector. HDT [8] uses an adaptive Hedge mecha-nism to combine trackers constructed from different convo-lutional feature layers. MCCT [16] maintains feature-based experts, selects an expert using a robustness criterion, and uses disagreement to assess tracking reliability and guide updates. AAA [1] develops adaptive aggregation of arbi-trary online trackers with a theoretical performance guaran-tee. These methods establish the relevance of expert diver-sity and reliability estimation; selecting among trackers is not itself our novelty. Learned selection is also well repre-sented. DTNet [6] uses hierarchical reinforcement learning to switch between detection-based and template-based track-ers. Tracking-by-Trackers [31] combines knowledge distil-lation and reinforcement learning to train a student that sup-ports standalone tracking, online adaptation and tracker fu-sion. BofN [2] learns to predict the best tracker from a pool using visual input, with both a video-level variant based on initial frames and a frame-level variant that repeats selection at temporal intervals. Our comparison with these methods therefore rests on the construction of the candidate experts and the information used for selection, rather than on the presence of a learned or time-varying selector alone. 
+
+Verification and control of tracker updates. Reliability estimates can also determine when to correct a tracker or up-date its model. PTAV [18] couples a fast tracker with a ver-ifier that checks predictions and supplies corrections when needed. CoCoLoT [4] combines complementary trackers through a learned verification model and a decision policy that selects a tracker and corrects failing ones. LTMU [15] learns when an appearance model should be updated by in-tegrating geometric, discriminative and appearance informa-tion over time. In SAM 2-based tracking, SENTRY [28] ver-ifies candidate predictions through backward tracklets and temporal consistency before admitting corrections to mem-ory. Its released implementation preserves the host memory by default but can replace spatial memory for accepted rescue frames. Thus, verification can affect the subsequent tracking state in these systems. Our arbiter uses reliability cues to choose the reported output, while each branch continues un-der its prescribed memory policy regardless of that choice. 
+
+Mixture of experts and output gating. Our conceptual motivation comes from mixture of experts (MoE), where a 3frame t       
+
+> SAM 2.1-L image encoder (frozen, shared) D: DAM4SAM memory N: D without long-term M: frame 0 + 6 most recent S: SAMURAI memory R: reads D's memory A: reads frame 0 only
+> one memory rule per branch
+> cluster the 5 boxes
+> A: cues only
+> arbiter picks one cluster
+> output box
+> nothing is written back solid: reads and writes its own memory dashed: read-only
+
+Figure 2: Overview. One frozen SAM 2.1-L image encoder runs once per frame. Each branch decodes a mask from the memory it reads: D, N, M and S read and write their own banks, R reads the entries of D that D and S agreed on, and A reads only the prompted frame. On frames where the five candidate boxes split into more than one cluster, the arbiter scores each cluster and reports one. A contributes cues only, and nothing is written back into any memory. learned gate assigns inputs to experts with complementary capabilities [12]. Sparse MoE architectures extend this prin-ciple to conditional computation: Shazeer et al. [29] activate a small subset of expert networks for each input, and Switch Transformers [7] simplify routing to a single expert per to-ken. These architectures use distinct trainable expert param-eters to increase model capacity while limiting active com-putation. Our experts instead share frozen SAM 2.1 weights and obtain diversity primarily through different memory poli-cies and histories. The gate is trained separately from the backbone and operates on already computed branch signals. It selects one representative prediction from clusters of agree-ing candidates, without averaging their masks or feeding the selection back into their memories. The branches share one image encoding per frame, so each added branch costs only its own memory attention and mask decoding, plus a mem-ory encoding if it writes memory; in our implementation the branches run one after another, and the full system takes about twice DAM4SAM’s per-frame time (Sec. F). We bor-row the idea of a learned gate from mixture-of-experts mod-els [12]. Here the gate selects among predictions already computed by branches that share model weights and use dif-ferent memory rules. 
+
+# 3 Method 
+
+PARMA takes in a video with frames I0, . . . , I T and a target box B0 on frame 0, and outputs, for every frame t > 0, either a box ˆBt or an empty prediction ∅. The architecture consists of six memory branches on one shared SAM 2.1 model and an arbiter that chooses among their predictions (Fig. 2). We train only the arbiter. Sections 3.1–3.4 describe the shared model, the branches, the grouping of their predictions, and the arbiter. 
+
+## 3.1 Shared encoder and per-branch decoding 
+
+We use a frozen SAM 2.1-L model [20] in the DAM4SAM runtime [5]. On frame 0 we report B0, and DAM4SAM con-verts it into a target mask. The resulting memory entry is the 
+
+anchor shared by all branches. On each later frame t, the Hiera image encoder computes the features Ft once. Each active branch then decodes a mask from the shared features and the memory entries specified by its read rule (Table 1). A branch that stores memories also runs the memory encoder. All branches use the same weights. 
+
+Memory entries and reading. The entry of branch k for frame τ holds a spatial memory, obtained by encoding Fτ
+
+together with the mask that k selected on τ , and an object pointer projected from the decoder token of that mask. Two branches that store the same frame therefore hold different entries whenever they selected different masks. To predict frame t, a branch concatenates its selected spatial memories (at most seven, including the anchor) and object pointers into one token sequence with spatial and temporal positional en-codings, and Ft cross-attends to this sequence. Entries se-lected within a branch are read jointly. Memories of different branches are never combined. 
+
+Decoding and box read-out. The mask decoder returns three mask hypotheses with predicted IoUs q1, q 2, q 3 and an object-presence logit o. Under the native rule the target is absent when o ≤ 0. Otherwise the mask with the highest 
+
+qj is selected. Branch S changes both rules (Sec. 3.2). The branch output bkt is the tight axis-aligned box around the se-lected mask, using the pixel convention of Appendix H. An empty mask gives bkt = ∅.43.2 Six memory branches 
+
+A common read rule. D, N, M and R all read memory with DAM4SAM’s rule ρ(t; C, N , r ), which takes a set C of conditioning entries, a set N of ordinary entries, and a grid stride r. It first selects up to four conditioning entries: the anchor, the latest entry in C before frame t − 1, and then the entries closest to t. It fills the remaining slots, up to seven in total, with the latest nonempty entry before t, followed by nonempty entries at multiples of r, searching backward. Empty, missing and already-selected frames are skipped. Ob-ject pointers come from the selected conditioning entries and from the nonempty entries among the 15 preceding frames. A frame is nonempty for a branch if that branch predicted at least one foreground pixel there. Table 1 defines each branch with this rule. The branches form controlled contrasts. D and N differ only in promotion, so they coincide until D’s first promotion. N and M differ only in temporal spacing. R differs from D only by discarding entries that S did not confirm. No branch writes into another branch’s memory, and D’s state is never modified, so D reproduces standalone DAM4SAM. 
+
+Distractor promotion (D). D [5] promotes frame t to CD
+
+when four reliability conditions hold: the selected mask is nonempty, its predicted IoU exceeds 0.8, its area is within 20% of the median of up to ten nonempty masks among the latest 300 observations, and more than five frames have passed since the previous promotion. It must also pass a dis-tractor test. For each alternative mask, D removes the pixels covered by the selected mask, keeps the largest remaining connected component, and joins it to the selected mask. If the box of this union has IoU at most 0.7 with the selected box for some alternative, the decoder has found a second plausi-ble object, and D promotes the selected target as a distractor-resolving reference. 
+
+Motion-guided selection (S). S implements SAMU-RAI [27] in the shared runtime. A constant-velocity Kalman filter on S’s own boxes forecasts the box bBt. S treats the target as present when o > −1. During initialization and until the filter has 15 consecutive stable frames (selected 
+
+qj > 0.3), S selects the mask with the highest qj . Afterwards it selects 
+
+j⋆ = arg max  
+
+> j
+
+0.85 qj + 0 .15 IoU( Bj , bBt),
+
+where Bj is the box of mask j. A selection with qj⋆ < 0.3 re-sets the stable count. A stored entry is admitted for later reads if qj⋆ > 0.5, o > 0 and, when a motion score is available, its box overlaps the forecast. S reads the six latest admit-ted entries, always including frame t − 1. Its object pointers come from the 15 preceding frames whether or not they were admitted. 
+
+Agreement and anchor references (R, A). R uses S as an independent check on D. A past entry of D is readable by R only if D and S produced nonempty boxes with IoU at least 
+
+0.5 on that frame, so R requires S to run. R decodes a new mask for frame t from this filtered history and stores nothing, so its errors do not propagate. A decodes from the anchor alone. The arbiter uses A’s most recent box and the number of frames since it was produced. 
+
+## 3.3 Grouping candidates by agreement 
+
+On each frame t > 0 we build a graph on the five candidate branches, K = {D, S, M, N, R}. Branches k and l are joined if both boxes are nonempty with IoU( bkt , b lt) ≥ 0.5, or if both are empty. The connected components are the clusters, so two boxes in one cluster need not overlap by 0.5 them-selves; this happens on 0.94% of the frames of 583 training sequences. Each cluster C has a fixed representative r(C), its first member in the priority order D, S, M, N, R, and offers the box br(C) 
+
+> t
+
+, possibly ∅. Let CD be the cluster contain-ing D, whose representative is D. If all five branches form one cluster, the tracker reports bD 
+
+> t
+
+. Otherwise frame t is a 
+
+disagreement frame and the arbiter is run. Because represen-tatives are fixed before scoring, the arbiter chooses among spatial hypotheses rather than among branches. 
+
+## 3.4 Arbiter 
+
+Cues. For each cluster C on a disagreement frame, we compute a cue vector xt(C) ∈ R95 from observations up to frame t (Appendix I). Pairwise cues compare r(C) with an opponent. The opponent is D for C̸ = CD. For CD it is the branch that has been outside CD for the most consecutive frames up to t, the first in the order D, S, M, N, R on ties; this count is the disagreement duration used below. • Geometry and disagreement (36): cluster size and mem-bership, disagreement duration, trajectory smoothness, changes in box size and aspect ratio, and mask fragmen-tation. • Model confidence (23): object-presence score, predicted mask IoUs and their margins, mask-logit statistics, changes from recent confidence levels, S’s motion state, and the size of CD.• Opposing evidence (15): current and historical overlap between the two masks, how closely one branch’s selected mask matches an alternative rejected by the other, and the logits each branch assigns to pixels selected by its oppo-nent. • Appearance (21): similarity of mask-pooled image fea-tures and object pointers to early target observations, to a template updated on single-cluster frames, and to the representative’s last appearance before the disagreement, plus cues from the prompted object pointer, memory-conditioned features, and A’s most recent box. 
+
+Training target. Let ut,C be the IoU between the box of r(C) in that branch’s own box stream and the ground-truth box. In that stream, a frame without a box carries the branch’s own last box forward; the tracker’s output instead 5Table 1: Branch definitions. Ck and Nk are branch k’s conditioning and ordinary entries, and Gt is the set of frames before t
+
+on which D and S agreed (both nonempty, box IoU ≥ 0.5). D, S, M, N and R supply candidate boxes. A supplies arbiter cues only. Frame indices refer to the original video.                                            
+
+> Branch Memory read for frame tUpdate after frame tFailure it targets
+> Dρ(t;CD,ND,5) with CD={0}∪
+> promoted frames (unmodified DAM4SAM). Store its entry and promote it to CD
+> when the test below holds. Default tracker, robust to nearby distractors.
+> Nρ(t;{0},NN,5) .Store its entry and never promote. A wrong promotion in D, which D never forgets.
+> Mρ(t;{0},NM,1) , i.e. the six latest nonempty frames. Store its entry. Rapid appearance change that the five-frame grid misses.
+> SAnchor and S’s six latest entries that pass SAMURAI’s admission test, plus frame
+> t−1.Store its entry, record admission, and update the motion filter. Jumps to a look-alike away from the predicted motion, and unreliable entries in memory.
+> Rρ t;{0} ∪ (CD∩ G t),ND∩ G t,5,reading D’s entries. Record D–S agreement for frame t
+> and store nothing. Contaminated entries in D’s memory.
+> AAnchor only, on frames t= 5 ,10 ,15 , . . . None. Gives the arbiter a drift-free reference to the initial target.
+
+carries forward the last box it reported (Appendix B). The oracle of Sec. 1 uses the same branch streams. The regres-sion target is the frame’s contribution to success AUC, 
+
+yt,C = 121 
+
+> 20
+
+X
+
+> k=0
+
+ut,C > k/ 20 ,
+
+where [·] is the Iverson bracket. A regressor s(·) is fitted to predict yt,C from xt(C) by minimising the squared error 
+
+P
+
+> (t,C )
+
+ s(xt(C)) − yt,C 
+
+2
+
+over the training rows (t, C ) described below. The frame average of yt,C is exactly the success AUC, so the regressor is trained for the evaluation measure. 
+
+Data and fitting. We use one row per cluster on disagree-ment frames with an even frame index on which the tar-get is present. The 350 LaSOT training sequences (933,422 frames) yield 151,158 rows. The regressor is a histogram gradient-boosted tree model [30] with 300 iterations, learn-ing rate 0.06 , at most 31 leaves, at least 200 samples per leaf, and L2 regularization 1.0. These settings come from an ear-lier geometry-only feasibility study on archived LaSOT-ext, UAV123 and NFS outputs (Appendix A). Fitting takes about 10 s on a CPU. Generating the records takes an estimated 37 GPU-hours at 0.141 s per frame on an L40S, including record writing (Table 16). 
+
+Model selection. We chose the cue set and switching rule by ten-fold cross-validation on the training sequences, with folds grouped by object class. The measure was the mean per-sequence gain in success AUC over D on held-out folds. For each model we took its best switching rule, and the 95-cue regressor was kept only if its gain exceeded that of a 12-cue linear control by more than one paired standard error. We compared per-frame margins δ ∈ { 0, 0.05 , 0.1, 0.2} with rules allowing at most one switch per disagreement episode. All 95 cues with a per-frame margin δ = 0 .05 performed best. The regressor was then refitted on all 350 sequences and frozen. 
+
+Decision rule. On a disagreement frame, let C⋆ =arg max C s(xt(C)) , with ties going to the cluster whose rep-resentative comes first in the order D, S, M, N, R. The tracker reports 
+
+ˆBt =
+
+(
+
+br(C⋆) 
+
+> t
+
+if s(xt(C⋆)) − s(xt(CD)) > δ, bD 
+
+> t
+
+otherwise. The decision affects only the output for frame t. On frame 
+
+t + 1 every branch reads the history prescribed by its own rule. An empty representative produces an empty output, for which the main evaluation protocol carries the previous re-ported box forward (Appendix B). A tie leaves the output at DAM4SAM’s prediction. 
+
+Causality. All cues use only frames up to t. Four appear-ance cues use a template from D’s first five tracking frames, and on frames 1–4 they use the frames observed so far. A causal replay matched the online decisions on all 15,897 frames of five training runs and matched the earlier whole-record decisions on every LaSOT evaluation frame. 
+
+Cost. Beyond the shared encoder pass, each of N, M and S adds one memory attention, mask decoding and memory encoding per frame. R adds memory attention and mask de-coding per frame, and A adds them every fifth frame. Across four online training runs, the CPU arbiter took 0.001–0.007 s 6per frame averaged over all frames and 0.02–0.32 s averaged over disagreement frames. The slowest single call in each run took 0.03–0.43 s. The arbiter’s cost grows with sequence length; the slowest run had 11,397 frames. The branch timing of Section F excludes the arbiter, and Appendix K gives the output rule of PARMA (SENTRY-D4S-led), which reports SENTRY-D4S by default. 
+
+# 4 Experimental Setup 
+
+Benchmarks and baselines. We evaluate on LaSOT [13] (280 test sequences), LaSOT-ext [14] (150 sequences of 15 classes absent from LaSOT), UAV123 [33] (123), NFS [17] (100, 30 fps) and TNL2K [32] (699 of the 700 test sequences, first-frame box only; Appendix E). We re-ran SAM 2.1 [20], SAMURAI [27], HiM2SAM [9], DAM4SAM [5] and SENTRY-D4S [28] (default configuration of its public re-lease) from their official code and archived their masks; SAM2Long has no box-tracking code. On TNL2K we do not compare with the baselines. D (same run) is the D branch of our own run. Our output equals its box whenever D is cho-sen, so it is the paired reference for what the arbiter adds. 
+
+Read-out and scoring. Each system’s box is the tight rect-angle around its mask (read-out U, width xmax − xmin + 1 ), and frame 0 is the given box. All systems are scored with one port of the official LaSOT protocol: a missing box is re-placed by the previous one; as in the official code, frames whose ground-truth box has a non-positive coordinate count as failures for success AUC but as hits for the two precision measures, and frames marked absent count as failures for ev-ery system. We report success AUC, normalised precision AUC ( Pnorm ) and precision at 20 pixels ( P ), all ×100 . The NFS baselines ran under a different torch version, so absolute NFS scores are not comparable with the literature. 
+
+Statistics and registration. Comparisons are paired per sequence and written as estimate (s.e.); better/worse counts sequences that change by more than 2 AUC points. For each test, we fixed the readings, the pass lines and the al-lowed wording in a time-stamped file before any of its re-sults existed (Appendix A); registered tests use a Holm cor-rection [11]. An online run of the complete tracker on all 280 LaSOT test sequences reproduced the offline decisions on every frame (Appendix D). LaSOT results are descriptive, because the main configuration was chosen after a one-time evaluation on LaSOT; Appendix A lists how each test set had been used before its test. 
+
+# 5 Results 
+
+## 5.1 Main results 
+
+PARMA sets a new state of the art among SAM 2-based trackers on LaSOT (77.2 AUC) and LaSOT-ext (63.3), above LaSOT AUC (72 –78) LaSOT P (78 –84) LaSOT-ext AUC (58 –64) LaSOT-ext P (72 –78) UAV123 AUC (66 –72) UAV123 P (87 –93) NFS AUC (65 –71) NFS P (86 –92) 
+
+> 77.2 83.2 63.3 77.6 71.6 92.6 70.4 91.4
+> PARMA SENTRY-D4S DAM4SAM SAMURAI HiM2SAM
+
+Figure 3: PARMA and the four strongest re-run SAM 2.1-L trackers (Tables 2 and 9) on success AUC and precision P of four benchmarks; SAM 2.1, far below the others, is omitted. Every axis spans 6 points (range in parentheses); PARMA’s values in orange. Table 2: Success AUC ( ×100 ) under one read-out (U) and the official protocol. Deltas are relative to SAM 2.1; bold :best. The five baselines are separate re-runs from official code. †Registered test passed (Appendix B); LaSOT is de-scriptive. ∗Absolute NFS scores are not comparable with the literature. Table 9 adds Pnorm , P , the D branch of the same run and reported results from other papers.                                                 
+
+> Method LaSOT LaSOT-ext UAV123 NFS ∗
+> SAM 2.1 [20] 69.49 57.24 68.84 69.46 SAMURAI [27] 74.88 +5.39 59.96 +2.72 71.33 +2.49 70.23 +0.77
+> HiM2SAM [9] 74.46 +4.97 60.42 +3.18 70.58 +1.74 67.14 −2.32
+> DAM4SAM [5] 74.78 +5.29 61.38 +4.14 71.19 +2.35 70.26 +0.80
+> SENTRY-D4S [28] 75.58 +6.09 60.65 +3.41 71.28 +2.44 70.27 +0.81
+> PARMA 77.20 +7.71 63.30 †+6.06 71.56 +2.72 70.42 +0.96
+
+all five re-run baselines and every SAM 2-based result we found (lower block of Table 9); under the more permis-sive SAMURAI-style valid-frame rule, its LaSOT-ext AUC is 64.88 against the highest such result, 62.97 [25]. It scores highest on every benchmark in AUC, Pnorm and P
+
+(Tables 2 and 9). On LaSOT it gains +2.38 (0.45) AUC over D (same run) and +1.62 (0.39) over SENTRY-D4S, the strongest re-run baseline (+1.27 (0.38) on the 235 sequences outside the subset V used during development). On LaSOT-ext it gains +2.65 (0.66) over D (same run) and +1.92 (0.71) over DAM4SAM. The registered test, against D (same run) and SENTRY-D4S, holds pooled over LaSOT-ext, UAV123 and NFS (+1.06 (0.23) and +1.02 (0.23)) and on LaSOT-ext alone. On UAV123 and NFS PARMA improves on both by 70.15–0.28 AUC, which is not established on either alone (Ap-pendix B); there the branches disagree on only about 4% of frames (Sec. 5.5). Training on all 1,120 LaSOT training se-quences gives nearly the same results (Appendix F). SAM 3-based trackers, built on a newer foundation model, report higher numbers [24, 19]; we will report PARMA on SAM 3 in a later version. 
+
+## 5.2 External test on TNL2K 
+
+TNL2K played no part in the design. Before any tracking job on it, we registered two readings: (i) the gain of the ar-biter over its own base tracker, and (ii) its gain over an un-trained consensus rule that switches about as often. The con-sensus rule is the medoid , which reports the branch whose box agrees most with the other four; its conservative ver-sion reports it only if its agreement exceeds D’s by more than 
+
+τ . We fixed τ = 0 .4 on 583 training sequences, where the rule leaves D’s cluster on 6.51% of frames and the arbiter on 6.55%. On TNL2K the two rates are 6.64% and 8.97% (Appendix C). On TNL2K, PARMA gained 1.89 AUC points (s.e. 0.26) over its own DAM4SAM branch and 1.32 (s.e. 0.21) over the calibrated consensus rule. Both comparisons met their pre-registered thresholds (Table 11). The consensus rule itself gains only +0.57 and makes 57 sequences worse. Choosing the best cluster with ground truth would gain +3.30; the ar-biter obtains 57% of it. On TNL2K, PARMA reaches 62.73 AUC, above the highest SAM 2-based result we found (61.7, SAMITE-L as measured in [19]). 
+
+## 5.3 Learned versus untrained arbitration 
+
+To measure how much of the gain needs learning, Table 3 compares the arbiter with the conservative medoid at equal switching rates on 583 held-out training sequences. Across these sequences, the plain medoid and the learned arbiter gained 2.39 and 2.36 AUC points over DAM4SAM, respec-tively. AUC fell by more than two points on 56 sequences with the plain medoid and on 16 with the arbiter. At each margin in Table 3, the arbiter gains more than the con-sensus rule switching equally often and makes fewer se-quences worse. On the development benchmarks, learn-ing adds +0.87 (0.35) over the plain medoid on LaSOT and +0.38 (0.19) pooled over LaSOT-ext, UAV123 and NFS (Ap-pendix F). Much of the gain thus comes from running diverse memory policies; what learning adds above all is avoiding switches that badly hurt a video. 
+
+## 5.4 Ablations, cost and memory 
+
+Branches. Configurations with a larger compute budget gain more on average (Table 4); the rows are not nested one branch at a time, since D+S+M+R drops N and adds S and R. On LaSOT most of the gain is available from two candidates, D and M, plus the read-only anchor A run every fifth frame: +1.85 (0.39), 78% of the full gain, at 1.21 × the time of D. Table 3: Learned arbiter vs consensus at equal switching rate (583 held-out training sequences). Switched: frames whose box lies outside D’s cluster. Gain over D (s.e.) and sequences worse by more than 2 points. The consensus rule is interpo-lated along τ to the arbiter’s switching rate, so its counts are not integers. Arbiter Consensus                      
+
+> δSwitched Gain Worse Gain / worse 0.05 (PARMA) 6.55% +2.36 (0.33) 16 +2.20 / 39.4 0.1 5.83% +2.29 (0.32) 11 +1.98 / 26.9 0.2 4.32% +1.98 (0.30) 7+1.72 / 16.6 0.3 3.04% +1.61 (0.27) 6+1.44 / 9.0 Plain medoid (7.25%) +2.39 (0.39), 56 worse
+
+On LaSOT-ext the full set is clearly ahead (D+M trails it by 1.04 (0.45)), and on UAV123 D+M gains almost nothing. 
+
+Cues. On the held-out training sequences, geometry and disagreement cues alone gained 2.05 AUC points over DAM4SAM (Table 5). The gain was 1.97 after adding model-confidence and opposing-evidence cues, and 2.36 with the appearance cues, which include the object pointer. A 12-cue linear control reaches +1.87, and with only 90 training sequences the gain is already +2.21 to +2.32 (Ap-pendix F). 
+
+Cost and memory. Measured within the same job, the full system takes 1.89–2.08 × the per-frame time of D alone on L40S (four runs), i.e. about 2×. The jobs that produced our records ran at 0.141 s per frame on L40S, including record writing but not the arbiter; SENTRY-D4S in its public default configuration ran at 0.510 s in separate runs (Appendix F). Peak GPU memory is within about 1% of DAM4SAM alone (Appendix F). 
+
+## 5.5 Arbiter mechanism 
+
+Averaged over sequences, the output differs from D’s on 5.90% of frames on LaSOT, 12.74% on LaSOT-ext, 2.36% on UAV123, 1.03% on NFS and 8.97% on TNL2K; pooled over all frames of the 653 test sequences of the first four, the arbiter reports a branch other than D on 8.0% of frames. Frames reported from S account for 79% of the gain over D (74% on LaSOT, 82% on LaSOT-ext); M, N and R contribute the rest. The gain is concentrated in long switches: runs of 31 frames or more are 2.5% of all switched runs but bring 61% of the gain, while single-frame switches bring 6%. On 583 held-out training sequences, a depth-3 decision tree fitted to the arbiter’s decisions retains 96% of its gain and reads as a short rule. A cluster of three or more branches is chosen unless its mask fills little of its box without a clearly better appearance match, or it agrees with anchor A much less than D does. A cluster of one or two branches is chosen only when its object pointer is closer to the prompt’s than D’s 8Table 4: Branch subsets (all with anchor A). Time: per-frame time relative to D alone on L40S, derived from per-branch timings, excluding record writing. Train: gain over D on 583 held-out training sequences (share of the full gain). Test: gain over D (same run). Pooled: LaSOT-ext, UAV123 and NFS. D S M N R Time Train (583) LaSOT LaSOT-ext UAV123 NFS Pooled 
+
+✓ ✓ 1.21 × +2.07 (0.31), 88% +1.85 (0.39) +1.61 (0.59) +0.03 (0.07) +0.11 (0.06) +0.58 (0.20) 
+
+✓ ✓ ✓ 1.39 × +2.18 (0.32), 92% +2.02 (0.44) +2.18 (0.60) +0.05 (0.08) +0.17 (0.11) +0.80 (0.20) 
+
+✓ ✓ ✓ ✓ 1.59 × +2.26 (0.33), 96% +2.31 (0.44) +2.28 (0.63) +0.27 (0.12) +0.22 (0.14) +0.92 (0.22) 
+
+✓ ✓ ✓ ✓ ✓ 1.77 × +2.36 (0.33), 100% +2.38 (0.45) +2.65 (0.66) +0.28 (0.15) +0.24 (0.14) +1.06 (0.23) Table 5: Cue groups (training sequences, 583; nested; full branch set). Cues # Gain over D Share vs full Geometry & disagreement 36 +2.05 (0.31) 87% −0.31 (0.09) + model confidence 59 +1.98 (0.30) 84% −0.38 (0.10) + opposing evidence 74 +1.97 (0.30) 84% −0.39 (0.09) + appearance (all) 95 +2.36 (0.33) 100% 012-cue linear control 12 +1.87 (0.30) 79% −0.49 (0.11) frame 1111 reported: D                      
+
+> Switching to S rescues the target (+45.8 AUC over D)
+> frame 1118 reported: S frame 1300 reported: S
+> 1000 1050 1100 1150 1200 1250 1300 1350 1400 1450 01
+> IoU
+> D IoU S IoU
+> frame 457 reported: D
+> Switching to S abandons a correct D ( −22.3 AUC vs. D)
+> frame 462 reported: S frame 540 reported: S
+> 400 450 500 550 600 01
+> IoU
+> Boxes: ground truth (black and white dashes), D (blue), S (orange). Shading: frames reported from a branch other than D (orange = S, violet = M).
+
+Figure 4: A matched success and failure on LaSOT-ext. Top, dancingshoe-8 (+45.8 AUC over D): D has lost the target by frame 1000, and the arbiter reports S, which stays on it. Bot-tom, dancingshoe-4 ( −22.3): from frame 458 three branches, S among them, move together to an identical second shoe while D alone stays on the target, and the arbiter follows the majority. Below each row: IoU of D and S with the ground truth. is and it agrees better with A. Shuffling the appearance cues removes 0.99 of the 2.36-point gain, the geometry cues 0.67. On TNL2K, the gain is largest on sequences with out-of-view (+4.03), motion blur (+3.76) and aspect-ratio change (+3.14), and smallest under low resolution (+0.71) (Appendix G). Ap-pendix J lists the largest gains and losses. Fig. 4 shows a matched pair. On dancingshoe-8, the arbiter follows S after D loses the target. On dancingshoe-4, three branches switch to the other, identical shoe and the arbiter follows them, while D stays on the target. 
+
+# 6 Limitations 
+
+The arbiter only chooses, so it gains little where all branches fail together or rarely disagree, as on UAV123 and NFS, and because it never writes back it cannot help D recover. LaSOT results are descriptive, and the other development benchmarks had been used before their registered test (Ap-pendix A); TNL2K is the only untouched benchmark, and there we do not compare with the baselines. Four of our five LaSOT re-runs are 0.32–0.72 AUC below their pub-lished numbers for reasons we could not fully explain (Ap-pendix H). Appendix M discusses further limitations. 
+
+# 7 Conclusion 
+
+Different SAM 2 memory rules fail on different frames. Run-ning several of them side by side on one frozen model and learning only which output to report turns this complemen-tarity into accuracy, at about twice the per-frame cost of one tracker. The learned arbiter improves its own DAM4SAM branch on every benchmark we tested, most clearly on LaSOT-ext and on the external TNL2K test; on UAV123 and NFS, where the branches rarely disagree, the gains are small. Compared with untrained consensus, it mainly avoids switches that badly hurt a video. 
+
+Acknowledgements. This work began as a course project in CS 566 at the University of Wisconsin–Madison. This research used the computing resources and services of the Center for High Throughput Computing (CHTC) at the Uni-versity of Wisconsin–Madison [3]. SAM 2 and the code of SAMURAI, HiM2SAM, DAM4SAM and SENTRY are re-leased under the Apache License 2.0, and we used them un-der its terms. We used the LaSOT, LaSOT-ext, UAV123, NFS and TNL2K benchmarks for research evaluation only. 
+
+# References 
+
+[1] H. Song, D. Suehiro, and S. Uchida. AAA: Adaptive aggrega-tion of arbitrary online trackers with theoretical performance guarantee. arXiv:2009.09237 , 2020. [2] B. Alawode, S. Javed, A. Mahmood, and J. Matas. Predicting the best of N visual trackers. arXiv:2407.15707 , 2024. 
+
+9[3] Center for High Throughput Computing. Center for High Throughput Computing. 2006. doi:10.21231/GNT1-HW21. [4] M. Dunnhofer and C. Micheloni. CoCoLoT: Combining com-plementary trackers in long-term visual tracking. In ICPR ,2022. arXiv:2205.04261. [5] J. Videnovi´ c, A. Lukežiˇ c, and M. Kristan. A distractor-aware memory for visual object tracking with SAM2. In CVPR ,2025. arXiv:2411.17576. [6] K. Song, W. Zhang, R. Song, and Y. Li. Online decision based visual tracking via reinforcement learning. In NeurIPS , 2020. [7] W. Fedus, B. Zoph, and N. Shazeer. Switch Transformers: Scaling to trillion parameter models with simple and efficient sparsity. Journal of Machine Learning Research , 23(120):1– 39, 2022. arXiv:2101.03961. [8] Y. Qi, S. Zhang, L. Qin, H. Yao, Q. Huang, J. Lim, and M.-H. Yang. Hedged deep tracking. In CVPR , pages 4303–4311, 2016. [9] R. Chen, G. Sun, Y. Li, J. Qin, and L. Benini. HiM2SAM: Enhancing SAM2 with hierarchical motion esti-mation and memory optimization towards long-term tracking. 
+
+arXiv:2507.07603 , 2025. [10] T. Vojíˇ r, J. Matas, and J. Nosková. Online adaptive hidden Markov model for multi-tracker fusion. arXiv:1504.06103 ,2015. [11] S. Holm. A simple sequentially rejective multiple test proce-dure. Scandinavian Journal of Statistics , 6(2):65–70, 1979. [12] R. A. Jacobs, M. I. Jordan, S. J. Nowlan, and G. E. Hin-ton. Adaptive mixtures of local experts. Neural Computation ,3(1):79–87, 1991. doi:10.1162/neco.1991.3.1.79. [13] H. Fan, L. Lin, F. Yang, P. Chu, G. Deng, S. Yu, H. Bai, Y. Xu, C. Liao, and H. Ling. LaSOT: A high-quality benchmark for large-scale single object tracking. In CVPR , 2019. [14] H. Fan, H. Bai, L. Lin, F. Yang, P. Chu, G. Deng, S. Yu, Harshit, M. Huang, J. Liu, Y. Xu, C. Liao, L. Yuan, and H. Ling. LaSOT: A high-quality large-scale single object tracking benchmark. International Journal of Computer Vi-sion , 129:439–461, 2021. [15] K. Dai, Y. Zhang, D. Wang, J. Li, H. Lu, and X. Yang. High-performance long-term tracking with meta-updater. In CVPR ,2020. arXiv:2004.00305. [16] N. Wang, W. Zhou, Q. Tian, R. Hong, M. Wang, and H. Li. Multi-cue correlation filters for robust visual tracking. In 
+
+CVPR , pages 4844–4853, 2018. [17] H. Kiani Galoogahi, A. Fagg, C. Huang, D. Ramanan, and S. Lucey. Need for speed: A benchmark for higher frame rate object tracking. In ICCV , 2017. [18] H. Fan and H. Ling. Parallel tracking and verifying: A frame-work for real-time and high accuracy visual tracking. In 
+
+ICCV , 2017. arXiv:1708.00153. [19] M. Alansari, M. Naseer, H. Al Marzouqi, N. Werghi, and S. Javed. Rethinking memory design in SAM-based visual object tracking. arXiv:2512.22624 , 2025. [20] N. Ravi, V. Gabeur, Y.-T. Hu, R. Hu, C. Ryali, T. Ma, H. Khedr, R. Rädle, C. Rolland, L. Gustafson, E. Mintun, J. Pan, K. V. Alwala, N. Carion, C.-Y. Wu, R. Girshick, P. Dol-lár, and C. Feichtenhofer. SAM 2: Segment anything in im-ages and videos. arXiv:2408.00714 , 2024. [21] S. Ding, R. Qian, X. Dong, P. Zhang, Y. Zang, Y. Cao, Y. Guo, D. Lin, and J. Wang. SAM2Long: Enhancing SAM 2 for long video segmentation with a training-free memory tree. In 
+
+ICCV , 2025. arXiv:2410.16268. [22] A. Adamyan, T. ˇCížek, M. Straka, K. Janouskova, and M. Schmid. SAM2RL: Towards reinforcement learning mem-ory control in segment anything model 2. arXiv:2507.08548 ,2025. [23] N. Carion, L. Gustafson, Y.-T. Hu, S. Debnath, R. Hu, D. Suris, C. Ryali, K. V. Alwala, H. Khedr, A. Huang, et al. SAM 3: Segment anything with concepts. arXiv:2511.16719 ,2025. [24] T. ˇ Cížek, M. Straka, I. Volkov, M. Kripner, E. Maci´ c, J. Matas, K. Janouskova, and M. Schmid. SAM3RL: Memory con-trol via reinforcement learning for visual object tracking. 
+
+arXiv:2610.19931 , 2026. [25] D. Zhu, Y. Wang, Y. Liu, Y. Tang, B. Yu, J. Lu, and J. Zhou. Segment anything with motion, geometry, and se-mantic adaptation for complex nonlinear visual object track-ing. arXiv:2605.22538 , 2026. [26] Q. Xu, L. Zhu, C. Liu, G. Lin, C. Long, Z. Li, and R. Zhao. SAMITE: Position prompted SAM2 with calibrated memory for visual object tracking. arXiv:2507.21732 , 2025. [27] C.-Y. Yang, H.-W. Huang, W. Chai, Z. Jiang, and J.-N. Hwang. SAMURAI: Adapting segment anything model for zero-shot visual tracking with motion-aware memory. 
+
+arXiv:2411.11922 , 2024. [28] M. Alansari, Y. Michael, H. AlMarzouqi, M. Naseer, N. Werghi, and S. Javed. SENTRY: SAM2-enhanced neighbor-aware and temporally reasoned memory for visual tracking. In ECCV , 2026. arXiv:2606.24449. [29] N. Shazeer, A. Mirhoseini, K. Maziarz, A. Davis, Q. Le, G. Hinton, and J. Dean. Outrageously large neural networks: The sparsely-gated mixture-of-experts layer. In ICLR , 2017. arXiv:1701.06538. [30] F. Pedregosa et al. Scikit-learn: Machine learning in Python. 
+
+Journal of Machine Learning Research , 12:2825–2830, 2011. [31] M. Dunnhofer, N. Martinel, and C. Micheloni. Tracking-by-trackers with a distilled and reinforced model. In ACCV , 2020. arXiv:2007.04108. [32] X. Wang, X. Shu, Z. Zhang, B. Jiang, Y. Wang, Y. Tian, and F. Wu. Towards more flexible and accurate object tracking with natural language: Algorithms and benchmark. In CVPR ,2021. arXiv:2103.16746. [33] M. Mueller, N. Smith, and B. Ghanem. A benchmark and sim-ulator for UAV tracking. In ECCV , 2016. 
+
+10 A Pre-registration and what each test decided 
+
+All registration files are time-stamped and were written before the results they govern existed. Frozen artifacts are identified by SHA-256: the arbiter file (2c83ffb6. . . ; for #12, the SAM 3 arbiter file d30e7fb8. . . ), the scorer files and the evaluation scripts. Every evaluation script verifies these hashes and stops on a mismatch. Each registered reading was evaluated once on the test sequences, and its outputs are archived unchanged. Except for TNL2K, the test sequences were not untouched before these evaluations; see “Development use of the test sets” below. Table 6: Registered evaluations. Hash prefixes are those of the registration files (#1 is identified by its date). 
+
+# What Registration Primary reading and rule Outcome 1 LaSOT 280, one-time evaluation 2026-11-21 00:48, before the final records were deliv-ered SENTRY-led − SENTRY-D4S (separate run). “Holds” if > 0 and > 2 s.e. on 280 
+
+and > 0 on the 235 outside V 
+
+Holds : +1.21 (0.32), 3.8 s.e.; 235: +0.89 (0.28) 2 Main method chosen after #1 DAM4SAM-led adopted because it scored higher in #1 (0.7717 vs 0.7679) not a test; LaSOT results of the main method are descriptive 3 LaSOT-ext, UAV123, NFS 3b9d3f87. . . , 2026-11-21 16:46, before any tracking job of ours on them (i) and (ii) must both exceed their Holm-corrected multiple; pooled readings > 2
+
+s.e., no benchmark below 0 by > 2 s.e. Pooled holds ; LaSOT-ext ex-ceeds ; UAV123, NFS positive, not established 
+
+4 LaSOT strictly causal recomputation dbbf5f59. . . Explanatory; same records as #1 Choice identical on every frame; 0.7720 (main empty-frame convention), 0.7717 (earlier one) 5 Supplementary read-ings e13dfa6b. . . Explanatory Table 9 6 Test-set ablation 975c1cdc. . . All rows reported; writing rules for the medoid fixed in advance Tables 4, 13 7 Read-out U+1 e1123784. . . Explanatory; verdicts stay in U Table 20 8 LaSOT-ext, relaxed valid-frame rule 1874f8a4. . . , 2026-11-22; baselines under this rule already seen, our outputs not Explanatory, no pass line; verdicts stay under the official rule Table 22 9 Online LaSOT 280, side by side with SENTRY-D4S 2026-11-21 14:53, before the online jobs were scored SENTRY-led − SENTRY-D4S of the same job; “holds” if > 0 and > 2 s.e. on 280 and > 0 on the 235 outside V 
+
+Holds : +1.70 (0.37), 4.57 s.e.; 235: +1.30 (0.35) (Table 12) 10 TNL2K, external test (699 of 700) 2ea2ea7d. . . , 2026-11-22 23:49, before any tracking job on TNL2K (i) ours − D (same run); (ii) ours − con-servative medoid, τ = 0 .4. Holm: 2.24 and 2.0 s.e.; a failed sequence voids both 
+
+Both hold : (i) +1.89 (0.26), 7.20 s.e.; (ii) +1.32 (0.21), 6.40 s.e. (Table 11) 11 Arbiter refitted with seeds 1–4 1d9609de. . . , 2026-11-24 09:30, before any seed other than 0 was fitted Explanatory; only the regressor’s ran-dom seed changes; seed 0 must repro-duce the archived boxes byte for byte Reproduced; s.d. of mean AUC at most 0.05 on every SAM 2.1 benchmark (Appendix F) 12 SAM 3: LaSOT 280, LaSOT-ext 150 aa9b6731. . . , 2026-11-22 13:30, before any SAM 3 test record existed and any selector was trained on SAM 3; supplements 4cf1ef96. . . (before any test record) and 37b936bd. . . (stricter; while test records were being produced, none opened) (i) ours − D of the same record; Holm: 2.24 and 2.0 s.e. “Higher than published” only if (i) holds and the mean AUC ex-ceeds the highest published number 
+
+Both hold : +0.78 (0.31), 2.50 s.e.; +1.01 (0.46), 2.22 s.e.; not higher than published 
+
+Registration #12 concerns a SAM 3 version of the tracker; its results will be reported in a later version. 
+
+Registration files and scripts. Table 7 gives the full SHA-256 of each registration file and of the evaluation script that applied it. The files are written in Chinese; Table 7 fixes their content by SHA-256, so that it can be checked when they are released. Our evidence for the registration times is the files’ time stamps and our time-stamped project logs. The files in the registration folder were also committed to a private Git repository, all but one on 2026-11-23 at 00:46 (UTC −6) and the seed-check registration (#11) on 2026-11-24 at 13:26. For TNL2K (#10) this commit precedes every tracking job on TNL2K; for 11 the earlier registrations it only shows that the files existed by then. The readout of #1 is a file in the project folder outside that registration folder, and #9 is a dated entry in our project log. Table 7: Registration files (full SHA-256) and the evaluation script of each registered evaluation. Earlier versions of #3 (2bb7259d. . . , fe22bae4. . . ) and #4 (ebb1278d. . . ) were replaced by the versions listed.                                                   
+
+> #File SHA-256 1LaSOT one-time evaluation, readout (2026-11-21 00:48) 41b8a026479ffb431fc14aeb196ee24e592381293c13fc4b938f0fff0c2c63fc
+> script final_eval_280.py 044eac35ed741c73273f1d2e9f6b997cd50af852ef24f7daf6b22c4f88f58429
+> 3LaSOT-ext, UAV123, NFS readout, final version (2026-11-21 16:46) 3b9d3f879e2f8164e14487d28e5e337e1463558218986017ecaecf2034dd2df6
+> script score_bench3_20261121.py 2fbc791d019211aece3503e2ed498552bed35cbba42310c042228df0d87882a3
+> 4LaSOT strictly causal recomputation, readout version 2 dbbf5f59940fb8f4cc632973fde5ac209da199b000c4ca06ce8bc5589de6bdea
+> manifest of the input record packages 157ab511519784bdd5ed584c911788956117f3b1c598f01c2395bcf33632cec1
+> manifest of the box files of #1 3f64430f7d01dda85c5a237d9b22a29e0168880cbba1a1f15f63050eda161872
+> script score_lasot_causal_20261121.py 6a131f46f61c43f2c57c7822859d9b1fec4d2673d136bef2ab4b7ef9606dd6be
+> 5Supplementary readings e13dfa6b6186ad76420c2f3d29a16ef0a6d6ec7927a82b7c6fc1f7fdbeb3914e
+> script supplementary_readings_20261122.py 34f9a398cd1ac3d687eff2e306c964da18b3cfb7ac2cd6882e7669a4d3d1614c
+> 6Test-set ablation 975c1cdca6bf84acd40961defd631f5f4d670d690f13a1b046b49ef37c17b3c1
+> script ablation_test_20261122.py 057b673242d01b410c940088e27109ffbe493a472464faf74f65513a1669e7c5
+> 7Read-out U+1 e1123784257955a4ecccb5f6bdafee6d390f75fa50066e741818e14e3df04d08
+> script readout_plus1_20261122.py 066ebed6c16b3718ba10490e7a13c3996fa45d82fe677012c1ceb5e3b21c6c4b
+> 8LaSOT-ext, relaxed valid-frame rule 1874f8a40fda1cf85ae08f612f7f2bc868a3826cadb6dbebdfed9bcf0f3a1de5
+> script lasotext_relaxed_rule_20261122.py cc190252ccdb068ba8e7a61cab11665ca003c99046080cebf5ada337905ffc75
+> 9Online LaSOT run: readout in the project log (2026-11-21 14:53) –script score_online280_20261121.py 00f6cf5e6183c0fc8b65d01a9d1e879628adcc584e73c700ac16e9426aacb877
+> 10 TNL2K 2ea2ea7d2c9bb163b61354f8657048389e4fd5405925081e7a663944518ce52d
+> script score_tnl2k_20261123.py 795422cacd994d761e8eb4a194781e111c74eec08760809a3b181a60ad55a092
+> 11 Seed check 1d9609de3348af8e774510421b07d3a26688a5de4acac3e4f03518e1573d7f81
+> script seed_check_20261124.py 8c79f6d1c71724dbff4123c881acafac1179a55023f2d7329a7cafc0f008b28c
+> 12 SAM 3 aa9b67317fe692e9623e653c0907b860bdd4891959e33aa5f889752c27f18eaa
+> supplement 1 4cf1ef968e035de49dc14c8b5dfc87657857d859132fc5dbc4b1ec313675403d
+> supplement 2 37b936bd850cb34cb862167293f352de52cb017a93ae1729402b542104e84b2c
+> script score_sam3_20261123.py 6fec88a9f27c3c6c2c8c10e1a0f4cb149b35b584bc7439b04fbfc3e46e5c3d6c
+
+Writing rules fixed in advance for the test-set ablation. 
+
+• If the main method exceeds the medoid by more than 2 s.e. on LaSOT or pooled, we may state how much learning adds over the strongest untrained rule. On LaSOT it does: +0.87 (0.35), 2.5 s.e. Pooled, it is +0.38 (0.19), 2.04 s.e., also just above the line. • If the medoid exceeds the main method by more than 2 s.e. anywhere, this must be stated in the text. It does not, on any benchmark. • The reduced configurations are reported as speed–accuracy trade-offs only. 
+
+Development use of the test sets. 
+
+• LaSOT. V is a subset of 45 LaSOT test sequences, fixed in advance and sampled stratified by difficulty. It was evaluated several times while the method was being developed: six occasions are recorded, the last being registered evaluation #1. Because V was stratified by difficulty and used during development, its numbers (the V row of Table 8) are skewed towards hard sequences and must not be cited as a benchmark result. PARMA was not evaluated on the other 235 sequences before #1. Descriptive statistics and ground-truth upper bounds had, however, been computed on the archived baseline outputs of all 280 sequences. A further 13 of the 235 had been looked at before V was drawn, so 222 were never touched. The analysis that motivated the method used LaSOT test sequences. • LaSOT-ext, UAV123, NFS. Before #3 was registered: 
+
+– descriptive statistics and upper bounds had been computed on the five archived baselines’ outputs; 
+
+– a geometry-only gradient-boosted selector, a feasibility probe, had been fitted to those outputs and influenced the design; 
+
+– the decision to add the anchor branch A drew on diagnostics using 36 LaSOT-ext and 12 UAV123 test sequences with ground truth. No parameter fitted on these benchmarks entered the frozen arbiter. • TNL2K. Not used for any design decision before #10. The project had never used TNL2K, and when the readings were registered the data were still being downloaded and no sequence had been tracked. The value τ = 0 .4 of the conservative medoid was fixed from training sequences only. The scoring script was reviewed independently twice and frozen before any box of a TNL2K record was read or scored; until then only structural checks had been run on the records. It was then run once as a dry run, once as a rehearsal of the full pipeline that reports no numbers, and once for the result. 12 • SAM 3 (#12). The same LaSOT and LaSOT-ext test sequences as above, so their prior use carries over. On SAM 3 itself, the test records were only checked for completeness until the arbiter files were frozen, and no box of a test record was read or scored before then. The scoring script was frozen and run in the same three steps as for TNL2K. Table 8: LaSOT by subset (PARMA, 350 training sequences, strictly causal, main convention).                            
+
+> Subset nAUC −D (same run) −SENTRY-D4S (separate run) −DAM4SAM (separate run) Frames switched All 280 77.20 +2.38 (0.45), 43/6 +1.62 (0.39), 42/14 +2.42 (0.45), 48/5 5.90% Outside V 235 78.50 +1.73 (0.40), 28/5 +1.27 (0.38), 31/11 +1.83 (0.40), 34/4 4.84% V45 70.41 +5.78 (1.83), 15/1 +3.43 (1.45), 11/3 +5.54 (1.77), 14/1 11.42%
+
+# B Full results, registered tests and LaSOT in detail 
+
+Table 9 gives the full results behind Table 2: AUC, Pnorm and P on each benchmark, the D branch of the same run, and reported SAM 2.1-L results from other papers. 
+
+Decision rule of #3. Per benchmark, the system must exceed both (i) D (same run) and (ii) SENTRY-D4S (separate run), each by more than the Holm-corrected multiple of its standard error [11]. The pooled reading averages the three benchmarks with equal weights; it must exceed 2 s.e. for both comparisons, with no benchmark below zero by more than 2 s.e. The registered conclusion (Table 10) is that, on LaSOT-ext, UAV123 and NFS, the tracker is above DAM4SAM and SENTRY-D4S overall, and on LaSOT-ext also individually. The pooled result is driven mainly by LaSOT-ext. On UAV123 and NFS there appears to be little room for choosing. Among the outputs of the five archived baselines, picking the best cluster with ground truth would gain only +0.76 and +0.27. We have not computed this bound for our own branches on these benchmarks. The arbiter showed no measured drop on either, but we do not claim it is better there. On LaSOT-ext, the DAM4SAM (separate run) is the strongest re-run baseline, and the margin over it is +1.92 (0.71). That comparison spans two separate runs and was not part of the registered test. 
+
+LaSOT (descriptive). PARMA − D (same run) is +2.38 (0.45), with 43 sequences better and 6 worse by more than 2 points; on the 235 sequences outside V it is +1.73 (0.40). A separate, fully online run on LaSOT, side by side with SENTRY-D4S in the same job, is reported in Sec. D. The comparison registered for LaSOT, PARMA (SENTRY-D4S-led) − SENTRY-D4S, came out at +1.21 (0.32) on all 280 sequences and +0.89 (0.28) outside V, which meets its registered criterion. Because the main method was selected after this evaluation, we treat all LaSOT numbers of the main method as descriptive. 
+
+Empty outputs. When the selected branch has no mask on a frame, the main convention writes an empty box and the scorer carries the previous reported box forward, which is the same treatment every baseline gets. The per-source alternative instead carries the selected branch’s own last box. • On LaSOT the two conventions differ by +0.03 (0.03). • On LaSOT-ext, UAV123 and NFS they differ by at most 0.02 in every registered reading. The largest difference is for LaSOT-ext (ii), +2.65 vs +2.63. • On TNL2K, reading (i) is +1.86 under the per-source convention and +1.89 under the main one; reading (ii) is +1.46 and +1.32, because the per-source convention lowers the conservative medoid more than it lowers PARMA. 
+
+# C TNL2K: protocol and further readings 
+
+Every benchmark other than TNL2K had been used in some way during development (Appendix A). On them, learning beats the untrained medoid rule clearly only on LaSOT (2.5 s.e.; just over 2 s.e. on NFS and pooled, not significant on LaSOT-ext and UAV123; Table 13), and the arbiter’s main advantage, fewer harmed videos, might come simply from defaulting to D and switching rarely. We therefore asked two questions once, on TNL2K [32], which the project had never used: does the arbiter still improve its own base tracker on data that played no part in the design, and does it beat a consensus rule that switches about as often? 
+
+Protocol (registered before any tracking job on TNL2K). 
+
+• System. The frozen 350 version with the strictly causal recomputation, and the same container, code bundle and weights as for LaSOT-ext, UAV123 and NFS. Nothing was retrained or tuned. The job script differs from theirs only in the dataset and 13 Table 9: Full results behind Table 2, under one read-out (U) and the official protocol ( ×100 ). Best in bold , second underlined; green: gain over D (same run). The five baselines are separate re-runs from official code. †Registered test passed (Table 10); the pooled test over LaSOT-ext, UAV123 and NFS also holds. LaSOT is descriptive. ∗Absolute NFS scores are not comparable with the literature. The lower block lists reported SAM 2.1-L results from other runs and scorers (AUC only; source and valid-frame rule in parentheses). LaSOT LaSOT-ext UAV123 NFS ∗                                                                                                                          
+
+> Method AUC Pnorm PAUC Pnorm PAUC Pnorm PAUC Pnorm P
+> SAM 2.1 [20] 69.49 71.88 73.56 57.24 62.05 69.30 68.84 76.70 89.18 69.46 79.42 89.74 SAMURAI [27] 74.88 77.51 79.70 59.96 64.97 72.95 71.33 79.48 92.32 70.23 80.17 90.34 HiM2SAM [9] 74.46 76.72 78.98 60.42 65.10 73.16 70.58 78.65 91.57 67.14 76.60 86.28 DAM4SAM [5] 74.78 78.12 80.54 61.38 66.84 75.36 71.19 79.25 91.98 70.26 80.92 91.41 SENTRY-D4S [28] 75.58 78.95 81.51 60.65 66.04 74.09 71.28 79.40 92.13 70.27 80.93 91.42 D (same run) 74.82 78.16 80.65 60.65 66.07 74.13 71.28 79.42 92.20 70.18 80.83 91.28 PARMA 77.20 +2.38 80.50 +2.34 83.19 +2.54 63.30 †+2.65 68.99 +2.92 77.60 +3.47 71.56 +0.28 79.78 +0.36 92.64 +0.44 70.42 +0.24 81.04 +0.21 91.43 +0.15
+> Reported SAM 2.1-L results (other runs and scorers; AUC only):
+> SENTRY-D4S [28] (self-reported) 76.3 61.8 SAMITE [26] (by [24], official rule) 75.8 61.9 SAM2RL [22] (by [24], official rule) 75.4 61.1 DAM4SAM [5] (self-reported) 75.1 60.9 HiM2SAM [9] (self-reported, relaxed rule) 75.1 62.8 SAMURAI [27] (self-reported, relaxed rule) 74.2 61.0 SAMOSA [25] (self-reported, SAMURAI-style rule) –62.97
+
+Table 10: Pre-registered tests (PARMA, 350 training sequences): (i) vs D (same run); (ii) vs SENTRY-D4S (separate run). “Mult./thr.” is estimate/s.e. of the weaker of (i) and (ii) against its Holm threshold. Better/worse = sequences changing by more than 2 points. The pooled n is the sum of the three benchmarks. 
+
+Benchmark ( n) (i) (ii) Mult./thr. Grade LaSOT-ext (150) +2.65 (0.66), 44/11 +2.65 (0.68), 44/12 3.91 / 2.4 exceeds both 
+
+UAV123 (123) +0.28 (0.15), 5/2 +0.28 (0.16), 5/3 1.75 / 2.24 positive, not est. NFS (100) +0.24 (0.14), 2/0 +0.15 (0.12), 1/0 1.22 / 2.0 positive, not est. Pooled (373) +1.06 (0.23), 4.57 s.e. +1.02 (0.23), 4.35 s.e. – holds 
+
+manifest fields; the scoring script was written for TNL2K, reviewed independently and frozen before any box of a TNL2K record was read. • Data. The 700 official test sequences, with ground truth and absent labels from the official toolkit. One sequence, Soc-cer_video_02, was excluded before any result existed, as the registration prescribes for sequences that cannot be packed: four of its frames in the official archive match the archive’s checksums but are not images. The remaining 699 sequences were all scored; none failed. • Conservative medoid. The medoid reports the branch whose box agrees most with the other four (summed box IoU; two empty boxes count as agreeing). Its conservative version reports that branch only if its agreement exceeds D’s by more than 
+
+τ , and D’s box otherwise; τ = 0 is the plain medoid. Like the arbiter, it defaults to D and needs a margin to switch. We fixed τ = 0 .4 before TNL2K by matching switching rates on the 583 training sequences: there the arbiter reports a box outside D’s cluster on 6.55% of frames, and the rule with τ = 0 .4 on 6.51%. On those sequences the rule gains +2.17 (0.36) over D, against +2.36 (0.33) for the arbiter. The τ with the highest mean gain on the 350 training sequences, 0.1, switches almost as often as the plain medoid (6.91% vs 7.25% on the 583), so a comparison with it could not separate learning from conservativeness; we report it as an explanatory row. • Readings. (i) PARMA − D (same run); (ii) PARMA − the conservative medoid with τ = 0 .4 on the same record. Holm-corrected: the reading with the larger multiple must exceed 2.24 s.e., the other 2.0 s.e. 
+
+Registered result. Both readings hold (Table 11). On a test set that played no part in the design, the arbiter significantly improves DAM4SAM, and it is significantly better than a consensus rule calibrated to its switching rate on training sequences. • (i) PARMA − D is +1.89 (0.26), 7.20 s.e.; 134 sequences improve and 22 get worse by more than 2 points. • (ii) PARMA − conservative medoid is +1.32 (0.21), 6.40 s.e. The rule itself gains only +0.57 (0.29) over D. Our registered predictions had been +0.5 to +2.0 for (i) and +0.2 to +1.0 for (ii); (ii) came out above that range. 
+
+Explanatory readings (no pass line). 
+
+• Harm. The arbiter’s lower harm does not appear to come from conservativeness alone. With its switching rate matched on 14 Table 11: External test on TNL2K (699 sequences, read-out U, official rule). All rules use the same branch record. Gain is over D (s.e.), except in the two rows of registered readings, which give the difference named in the row. Better/worse = sequences changing by more than 2 points. Worst 5% = mean change of the 35 sequences that lose most. Switched = frames whose reported box lies outside D’s cluster (mean over sequences). The bounds choose with ground truth. 
+
+Rule AUC P@20 NP Gain over D Better/worse Worst 5% Switched D (same run) 60.83 70.62 68.35 0 – – 0Medoid ( τ = 0 ) 61.32 71.09 68.42 +0.49 (0.32) 106/70 −21.12 7.68% Conservative medoid, τ = 0 .1 61.41 71.20 68.54 +0.57 (0.30) 100/67 −18.85 7.25% Conservative medoid, τ = 0 .4 (registered) 61.40 71.15 68.64 +0.57 (0.29) 87/57 −16.84 6.64% 
+
+PARMA (350) 62.73 72.43 70.05 +1.89 (0.26) 134/22 −7.45 8.97% 
+
+Registered readings (Holm; thresholds 2.24 and 2.0 s.e.): 
+
+(i) PARMA − D (same run) +1.89 (0.26) 134/22 7.20 s.e., holds 
+
+(ii) PARMA − conservative medoid, τ = 0 .4 +1.32 (0.21) 119/35 6.40 s.e., holds 
+
+Cluster-level bound of our five branches +3.30 Branch-level bound of our five branches +4.75 0 5 10     
+
+> switched frames (%)
+> 0.0 0.5 1.0 1.5 2.0
+> gain over D (AUC points)
+> learned arbiter (over δ)conservative medoid (over τ)
+> 0510
+> switched frames (%)
+> 010 20 30 40 50 60 70
+> sequences worse by > 2
+
+Figure 5: TNL2K: gain over D (left, ±1 s.e.) and sequences made worse by more than 2 points (right) against the share of switched frames, i.e. frames whose box lies outside D’s cluster (as in Table 11). The arbiter is swept over its margin δ (0–0.3), the conservative medoid over τ (0–3.0). Filled markers are the registered configurations ( δ = 0 .05 , τ = 0 .4). Explanatory: the sweep was registered as a description, not a test. training data, the consensus rule still harms more than twice as many sequences (57 vs 22), and its worst 5% of sequences change by −16.84 points on average, against −7.45 for the arbiter. • Switching rate on TNL2K. Because τ was matched on training data, the two systems do not switch equally often on TNL2K: the arbiter leaves D’s cluster on 8.97% of frames, the rule on 6.64%. No τ makes the rule switch as often as the arbiter does at 
+
+δ = 0 .05 (the plain medoid reaches 7.68%). At δ = 0 .2 the arbiter switches on 5.88% of frames and still gains +1.70 (0.23), with 8 sequences worse; the rule interpolated to the same rate gains +0.48, with about 46 worse (Fig. 5). This alignment was made after seeing TNL2K. • Other untrained rules. PARMA exceeds the plain medoid by +1.40 (0.23) and the conservative medoid with τ = 0 .1 by +1.32 (0.22). • Other conventions and measures. Under the per-source empty-frame convention, under read-out U+1, and with P@20 or NP instead of AUC, (i) lies between +1.70 and +1.88 and (ii) between +1.28 and +1.46, each at least 5.0 s.e. • Headroom. With ground truth choosing per frame, the best cluster would add +3.30 over D and the best branch +4.75; the arbiter obtains 57% of the cluster-level bound. Counting a frame as a failure when its overlap is at most 0.5, each branch fails on 25.2–27.3% of frames, and the pairwise correlations ( ϕ) of these failures are 0.67–0.87, so many failures are shared. • Absolute numbers and speed. PARMA reaches 62.73 AUC and D 60.83. The recording jobs ran at a median of 0.154 s per frame on a mix of L40, L40S and H100 GPUs (0.139 s on L40S), without the arbiter. 
+
+TNL2K scoring details. About 14,500 TNL2K frames have a ground-truth box with x ≤ 0 or y ≤ 0; under the official rule they count as failures for AUC and as hits for P@20 and NP, for every system alike. Our scorer uses the overlap thresholds 
+
+k/ 20 ; with MATLAB’s 0:0.05:1 thresholds, four of which differ from k/ 20 in floating point, no sequence AUC changes by 15 Table 12: Online run on LaSOT, all components in the same job (success AUC ×100 , paired differences). Better/worse = sequences changing by more than 2 points.                   
+
+> Comparison All 280 235 outside V PARMA (SENTRY-D4S-led) −SENTRY-D4S (registered primary) +1.70 (0.37), 42/7 +1.30 (0.35) PARMA −D of the same job +1.82 (0.39), 43/7 +1.43 (0.37) PARMA −SENTRY-D4S of the same job +1.61 (0.38), 42/10 +1.21 (0.36) D of the same job −DAM4SAM (separate run) (two runs) +0.48 (0.29), 24/11 +0.32 (0.27)
+
+more than 0.05 points and both registered readings are unchanged. 
+
+# D Online run on LaSOT 
+
+The results in the main text were scored by applying the frozen arbiter to online branch records. We also ran the complete tracker online on all 280 LaSOT test sequences, one job per sequence. Each job ran the six branches and the arbiter, and ran SENTRY-D4S side by side in the same job. This gives a same-job comparison with SENTRY-D4S and removes the run-to-run variation that affects comparisons with archived baselines. The reading was registered before the run (Appendix A, #9). As for all LaSOT results, it is descriptive with respect to the choice of the main method. • Primary reading. The registered primary reading, PARMA (SENTRY-D4S-led) − SENTRY-D4S of the same job, is +1.70 (0.37) (4.57 s.e.). It is +1.30 (0.35) on the 235 sequences outside V, so it meets its registered criterion (Table 12). • Main method. PARMA is +1.82 (0.39) over D of the same job and +1.61 (0.38) over SENTRY-D4S of the same job. • Online equals offline. The online decisions equal the offline, strictly causal recomputation on every frame (0 differing frames). The SENTRY-D4S boxes seen by the arbiter equal SENTRY-D4S’s own output. • Run-to-run variation. D of this job differs from DAM4SAM (separate run) by +0.48 (0.29). This is the run-to-run variation that the same-job comparison removes. • Speed. The jobs ran at 0.646 s per frame of wall time. This covers two processes side by side (SENTRY-D4S and the branch process with the arbiter), so it is not the speed of PARMA alone (Sec. F). 
+
+# E Implementation checks and other benchmarks 
+
+Implementation checks. On the training sequence crocodile-18, the branch records were byte-identical across a standalone run, a run alongside another tracker, and a run on a second L40S. In same-job checks on LaSOT racing-15 and yoyo-17, D reproduced standalone DAM4SAM and N reproduced DAM4SAM with promotion disabled. A100 and L40S outputs differed by 1–2 pixels on 44 of 1,000 frames. We do not evaluate on DiDi [5]: its protocol initialises and scores with masks, while our runner is box-initialised, and 86 of its 180 sequences are LaSOT test sequences. One TNL2K sequence was excluded before any result existed (Appendix C). 
+
+# F Ablations, speed and memory 
+
+We ablate on two disjoint sets: • Training sequences. We train on the same 350 sequences and evaluate on 583 other LaSOT training sequences. These results inform design. • Test set. This ablation was registered before it was run and is reported in full regardless of outcome. All rows use the same recipe; only the inputs change. Fig. 6 plots the branch subsets against their time per frame. 
+
+Learned vs untrained rules (Table 13). The strongest untrained rule is the medoid : report the branch whose box agrees most with the others. • Training sequences. On the 583 sequences the medoid matches the learned arbiter’s average gain (+2.39 vs +2.36), but it harms many more videos: 56 versus 16 drop by more than 2 points. On the 350 training sequences, where the arbiter is scored by class-grouped cross-validation, the arbiter is ahead by +0.50 (0.32). • Test set. Learning adds +0.87 (0.35) over the medoid on LaSOT, 2.5 s.e. The difference is not significant on the 235 sequences outside V (+0.53 (0.33)) or on LaSOT-ext (+0.56 (0.48)); on NFS (+0.47 (0.23)) and pooled over LaSOT-ext, UAV123 and NFS (+0.38 (0.19)) it is just above 2 s.e. (2.06 and 2.04). The medoid harms 26 LaSOT test sequences by more than 2 points; the arbiter harms 6. 16 1.00 D1.21 D+M 1.39 D+M +N 1.59 D+S +M+R 1.77 D+S+M +N+R 
+
+> time per frame (x D); full configuration
+
+0.0 0.5 1.0 1.5 2.0 2.5 AUC gain over D (points) 
+
+LaSOT (280, descriptive) 
+
+> learned arbiter medoid rule (no training)
+> 1.00 D1.21 D+M 1.39 D+M +N 1.59 D+S +M+R 1.77 D+S+M +N+R
+> time per frame (x D); full configuration
+
+0123
+
+LaSOT-ext (150) 
+
+> 1.00 D1.21 D+M 1.39 D+M +N 1.59 D+S +M+R 1.77 D+S+M +N+R
+> time per frame (x D); full configuration
+
+0.00 0.25 0.50 0.75 1.00 1.25 
+
+Pooled: LaSOT-ext, UAV123, NFS Figure 6: Speed–accuracy trade-off on the test sets. The y-axis is the AUC gain over D (same run) ( ±1 s.e.). The x-axis is the time per frame relative to D alone, derived from per-branch timings on L40S, excluding record writing. Each point is a full configuration, labelled below the axis; D+S+M+N+R is the main system. The open square is the untrained medoid rule, which needs all five candidates. LaSOT is descriptive; the pooled panel is the pre-registered combination. Data: Tables 4 and 13. Table 13: Learned arbiter vs rules without training: gain over D (s.e.). Better/worse = sequences changing by more than 2 points. The bound row uses ground truth. Rule Train (583) Test LaSOT Test LaSOT 235 Test LaSOT-ext Test UAV123 Test NFS Test pooled (3) Majority cluster +1.91 (0.34), 83/32 +1.36 (0.47), 36/18 +1.08 (0.46) +2.23 (0.79) +0.02 (0.11) −0.16 (0.19) +0.70 (0.27) Highest predicted IoU +1.44 (0.35), 103/49 +1.25 (0.51), 40/31 +1.01 (0.48) −0.19 (0.60) +0.30 (0.16) +0.16 (0.17) +0.09 (0.21) D unless two others agree against it +1.62 (0.43), 95/54 – – – – – –R as the output +1.11 (0.29), 73/30 – – – – – –Medoid (most agreed-with branch) +2.39 (0.39), 123/56 +1.51 (0.55), 49/26 +1.20 (0.55) +2.09 (0.86) +0.17 (0.17) −0.23 (0.21) +0.68 (0.30)                        
+
+> PARMA (learned arbiter) +2.36 (0.33), 102/16 +2.38 (0.45), 43/6 +1.73 (0.40) +2.65 (0.66) +0.28 (0.15) +0.24 (0.14) +1.06 (0.23)
+> PARMA −medoid −0.03 (0.20) +0.87 (0.35) +0.53 (0.33) +0.56 (0.48) +0.11 (0.16) +0.47 (0.23) +0.38 (0.19) Cluster-level bound of our five branches +3.95 (0.43) ––––––
+
+Table 14: Amount of training data (training sequences; evaluation on the same 583). For 90 and 175, the first value uses the first sequences in the pool and the next two use random draws. 
+
+Training sequences Gain over D Share of bound 90 (first; two random draws) +2.21; +2.32, +2.30 56–59% 175 (first; two random draws) +2.13; +2.35, +2.27 54–59% 350 (main) +2.36 (0.33) 60% 
+
+• TNL2K (external test, Sec. 5.2). Learning adds +1.40 (0.23) over the plain medoid and, in the registered reading, +1.32 (0.21) over a conservative medoid whose switching rate was matched on training data. We read this as follows. On the benchmarks used during development, a large part of the gain comes from running diverse memory policies and trusting their consensus, and learning adds a further, smaller gain, clearly on LaSOT and marginally on NFS and pooled. On the external TNL2K test, learning is clearly better than consensus, including a consensus rule calibrated to the arbiter’s switching rate on training sequences, and it harms far fewer videos. The rule that trusts the model’s own confidence, i.e. picks the highest predicted IoU, is the weakest rule on LaSOT, on LaSOT-ext and pooled. On LaSOT-ext it falls below D, at −0.19 (0.60). It is not uniformly weakest: on UAV123 it is the best row (+0.30 (0.16)), and on training sequences “R as the output” is weaker. 
+
+Training data (Table 14). The arbiter needs few training videos. 350 sequences minus the mean of the three 90-sequence sets is +0.08 (0.06), and minus the mean of the three 175-sequence sets it is +0.11 (0.05). 
+
+Training on all 1,120 sequences. As an illustration we also trained the arbiter on all 1,120 LaSOT training sequences (the “full version”); it was not used for any decision. In class-grouped 10-fold cross-validation over the remaining 770 training 17 sequences, adding them to training gives +2.21 (0.29) instead of +2.06 (0.28), a paired difference of +0.16 (0.09). On the test sets its AUC is within 0.13 points of the 350 version (Table 15). Table 15: 350 vs 1,120 training sequences: AUC / Pnorm / P on the test sets.             
+
+> Training sequences LaSOT LaSOT-ext UAV123 NFS 350 (main) 77.20 / 80.50 / 83.19 63.30 / 68.99 / 77.60 71.56 / 79.78 / 92.64 70.42 / 81.04 / 91.43 1,120 (full) 77.23 / 80.53 / 83.18 63.43 / 69.12 / 77.89 71.54 / 79.75 / 92.64 70.32 / 80.93 / 91.34
+
+Speed. Relative cost. Measured directly within the same job, the full system costs about 2× the time of D alone. Six runs, each with one extra diagnostic branch, gave 1.89–2.08 × on L40S (four runs) and 2.16–2.21 × on an RTX 4090 (two runs). A finer breakdown comes from subtracting per-branch timings within our own runs, which avoids measuring each subset separately. It gives 1.77 × on L40S, or 1.88 × including record writing. Across the GPUs measured, this derived ratio is 1.77–1.89 × excluding and 1.9–2.1 × including record writing. 
+
+Absolute speed. On L40S, the jobs that produced our records ran at about 7 frames per second; this includes record writing but not the arbiter. That is about 3.6× faster than SENTRY-D4S in its public default configuration (0.141 vs 0.510 s per frame). 
+
+Caveats. 
+
+• These timings come from separate runs, not from one machine at one time, and they mix torch versions (2.1.0 to 2.7.1). • Whether frame decoding is inside the baselines’ per-frame times cannot be told from their metadata. • The SENTRY paper reports 30.2 fps for SENTRY-D4S on an A100. We could not reproduce this with the public default configuration and have not resolved the discrepancy. 
+
+Memory. We measured peak allocated GPU memory (torch) on four LaSOT test sequences of 1,000 to 9,999 frames, running D alone and the six-branch system one after the other in fresh processes on the same GPU (Table 17). The six branches add 23–28 MiB to D alone, 0.25–1.07%, and D’s boxes were identical in both runs. The SENTRY-D4S column is the peak recorded in the online LaSOT jobs (Appendix D), with the same container and torch version. 
+
+Retraining with other seeds. In the final fit, the regressor’s random seed only decides which 10% of the training rows scikit-learn holds out for its early-stopping check; every fit still ran the full 300 iterations. We refitted the frozen configuration with seeds 1–4 instead of 0, changing nothing else, and re-scored every test sequence of the five benchmarks with the same records and scorer (registration #11). Across the five seeds (mean ± s.d.), mean AUC is 77.17 ±0.02 on LaSOT, 63.28 ±0.05 on LaSOT-ext, 71.56 ±0.01 on UAV123, 70.40 ±0.01 on NFS and 62.72 ±0.01 on TNL2K. On these five benchmarks, no seed is more than 0.10 points from the reported result (seed 0). For every seed, PARMA − D is positive on all five benchmarks; as for seed 0, it exceeds 2 s.e. on LaSOT, LaSOT-ext and TNL2K and stays below 2 s.e. on UAV123 and NFS. TNL2K reading (ii) also exceeds 2 s.e. for every seed, and on each of the four benchmarks every seed stays above the five re-run baselines and D in the upper block of Table 2. 
+
+# G When and why the arbiter switches: summary 
+
+Fig. 7 summarises the analyses of Sec. 5.5. They are descriptive: they read existing records and scored outputs and change no registered reading. Panels (a) and (e) use test sequences; panels (b)–(d) use the 583 held-out training sequences. The depth-3 surrogate tree was fitted on half of those sequences and checked on the other half: it agrees with the arbiter on 81% of rows and keeps +2.04 of the arbiter’s +2.13 on that half (96%). 
+
+# H Box read-out, published numbers, and why they differ 
+
+Code. Table 18 lists how each official code base turns a mask into a box (we checked the latest public commit of each repository on 2026-11-22). No code base adds a constant beyond the pixel count. Under the LaSOT toolkit’s convention, where 
+
+calc_rect_int.m sets right = x + w − 1, the pixel-count box U is the one aligned with the mask. 18 Table 16: Seconds per frame: median over sequences of elapsed time divided by frames, from the run metadata of the 653 test sequences of LaSOT, LaSOT-ext, UAV123 and NFS. PARMA includes writing the branch records (0.008 s on L40S) but not the arbiter. 
+
+GPU SAM 2.1 SAMURAI HiM2SAM DAM4SAM SENTRY-D4S PARMA L40S 0.065 0.070 0.078 0.083 0.510 0.141 H200 0.062 0.066 0.078 0.062 0.517 0.106 H100 80GB 0.059 0.063 0.078 0.063 0.494 0.104 A100 80GB 0.078 0.085 0.095 0.081 0.699 0.153 
+
+Table 17: Peak allocated GPU memory (GiB). GPU: L40S, except spider-20 (L40). 
+
+Sequence Frames D alone PARMA (six branches) SENTRY-D4S guitar-16 1,000 2.47 2.49 4.41 basketball-7 2,101 3.27 3.30 5.21 bird-17 5,000 5.40 5.43 7.34 spider-20 9,999 9.07 9.09 11.01 0 1 2 3               
+
+> AUC gain over D (points)
+> LaSOT LaSOT-ext UAV123 NFS +2.38 +2.65 +0.28 +0.24
+> (a) Where the gain comes from
+> reported branch SMNR
+> 0.00 0.25 0.50 0.75 1.00 1.25
+> drop of the gain when shu ffl ed (of +2.36)
+> appearance geometry & disagreement opposing evidence model con fi dence 0.99 0.67 0.18 0.09
+> (b) Which cues the decisions use
+> 123
+> branches in the candidate cluster
+> 020 40 60 80
+> switched to (%)
+> 18% 41% 67%
+> (c) Support from other branches
+> < 0.20 0.20 –0.58 0.58 –0.96 > 0.96
+> IoU with the fi rst-frame anchor A
+> 020 40 60 80
+> switched to (%)
+> 20% 27% 63% 78%
+> (d) Agreement with the fi rst frame
+> OV 234 MB 49 ARC 241 VC 310 FOC 97 SV 406 FM 168 BC 419 DEF 174 IV 82 ROT 310 CM 228 POC 376 MS 21 AS 100 TC 24 LR 74
+> 012345
+> AUC gain over D (points)
+> all 699 sequences: +1.89
+> (e) TNL2K: gain on sequences with each attribute (± s.e.; number of sequences below)
+
+Figure 7: (a) Gain over D on the four test benchmarks, split by the branch reported. (b) Drop of the +2.36 gain on 583 held-out training sequences when one cue group is shuffled. (c) Share of candidate clusters the arbiter switches to, by the number of branches in the cluster. (d) The same by the cluster’s IoU with the first-frame anchor A. (e) TNL2K: gain over D on sequences with each attribute ( ±1 s.e.; number of sequences below each label). 
+
+Read-out U+1. U+1 adds one pixel to the width and height on every frame with a box. The constant was first estimated in a preliminary experiment of ours on LaSOT training sequences. We report it only for comparison with published numbers. 
+
+Observations on the read-out. 
+
+1. LaSOT. U+1 brings HiM2SAM (75.12 vs 75.1), SENTRY-D4S (76.31 vs 76.3) and SAM 2.1 (70.07 vs 70.0) close to their published values. This is a numerical match only, since no code base uses U+1. For DAM4SAM, U is closer (74.78 vs 75.1) than U+1 (75.50). SAMURAI’s self-reported 74.2 is below both readings, and SAMURAI’s and HiM2SAM’s code write boxes one pixel smaller than U. 2. LaSOT-ext. U+1 lowers every system there, by 0.65–0.83 points. An analysis of ours on LaSOT-ext indicates that the 19 Table 18: Mask-to-box rule in official code.                                       
+
+> System Width written Equals Scorer in its repository SAMURAI xmax −xmin U−1own lib/test/analysis ; valid frames need only w, h > 0
+> HiM2SAM xmax −xmin U−1same as SAMURAI’s DAM4SAM xmax −xmin + 1 Unot specified SENTRY xmax −xmin + 1 Unone in the repository SAM2Long no box-tracking code in its reposi-tory ––SAM3RL “tight box”; code not released ?PyTracking (official rule) LaSOT toolkit / PyTracking –U is aligned valid frames need all four ground-truth values >0
+
+Table 19: LaSOT and LaSOT-ext AUC under the official valid-frame rule: published numbers vs our re-runs in U and U+1. Published numbers are from the original papers.                                           
+
+> System LaSOT published LaSOT U LaSOT U+1 LaSOT-ext published LaSOT-ext U LaSOT-ext U+1 SAM 2.1 70.0 (as reported in [21, 5]) 69.49 70.07 56.9 (as reported in [21]) 57.24 56.59 SAMURAI 74.2 74.88 75.54 61.0 59.96 59.18 HiM2SAM 75.1 74.46 75.12 62.8 60.42 59.64 DAM4SAM 75.1 74.78 75.50 60.9 61.38 60.63 SENTRY-D4S 76.3 75.58 76.31 61.8 60.65 59.92 PARMA (350) –77.20 77.94 –63.30 62.49
+
+Table 20: All systems in U+1 (success AUC, official rule).                                     
+
+> Method LaSOT LaSOT-ext UAV123 NFS †
+> SAM 2.1 70.07 56.59 68.79 70.32 SAMURAI 75.54 59.18 71.29 71.04 HiM2SAM 75.12 59.64 70.51 67.93 DAM4SAM 75.50 60.63 71.43 71.19 SENTRY-D4S 76.31 59.92 71.50 71.20 D (same run) 75.55 59.93 71.50 71.11 PARMA (350) 77.94 62.49 71.79 71.33 PARMA (1,120 training sequences) 77.97 62.60 71.77 71.24
+
+ground-truth boxes of the many small targets in LaSOT-ext are drawn tighter than the mask’s bounding rectangle, so the effect of the read-out depends on annotation habits. 3. Conclusions are unchanged. In U+1, the margin over the strongest baseline is +1.62 (0.40) on LaSOT, +1.86 (0.70) on LaSOT-ext, +0.28 (0.17) on UAV123 and +0.13 (0.11) on NFS; in U it is +1.62, +1.92, +0.22 and +0.15. In U+1 the strongest UAV123 baseline is SENTRY-D4S rather than SAMURAI. 
+
+Scorer: the valid-frame rule. The scorer in SAMURAI’s code base, which HiM2SAM reuses, counts frames whose ground-truth box has positive width and height but x ≤ 0 or y ≤ 0. The official toolkit and PyTracking treat these frames as failures. SAM3RL reports that such implementations inflate LaSOT-ext scores by up to 1.7 AUC [24]. We re-scored all systems with only this rule relaxed; the scorer is otherwise unchanged. • LaSOT. No scored frame of the 280 test sequences is affected, so every score is identical under both rules. This rule therefore does not explain the LaSOT differences in Table 19, and their cause remains unexplained. Those differences are also not uniform: 
+
+– SAMURAI’s self-reported number is 0.7 below our U; 
+
+– SAM3RL’s re-measurements of SAMURAI (74.8) and HiM2SAM (74.3) are close to U; 
+
+– the self-reported numbers of SENTRY-D4S and HiM2SAM, and SAM3RL’s DAM4SAM (75.5), are close to U+1. • LaSOT-ext. 6,826 frames, 1.97% of scored frames in 61 sequences, are affected, and relaxing the rule raises every system by 1.44–1.60 points (Tables 21 and 22). 20 – SAM3RL’s re-measurements under the official rule are within 0.04–0.34 of our official-rule U values. 
+
+– SAMURAI’s self-reported 61.0 is close to the relaxed rule applied to its own boxes (61.27). This rule therefore explains why SAMURAI and HiM2SAM report higher LaSOT-ext numbers than our re-runs. All results in the paper use the official rule. Table 21: LaSOT-ext baselines: published numbers, SAM3RL’s re-run, and our re-runs under both rules.                               
+
+> System Published SAM3RL re-run (official) U, official U, relaxed Own boxes, relaxed SAM 2.1 56.9 (as reported in [21]) 56.9 57.24 58.69 58.69 SAMURAI 61.0 60.0 59.96 61.45 61.27 HiM2SAM 62.8 60.5 60.42 62.02 61.83 DAM4SAM 60.9 61.7 61.38 62.95 62.95 SENTRY-D4S 61.8 –60.65 62.21 62.21
+
+Table 22: LaSOT-ext, all systems under the relaxed valid-frame rule (read-out U; registered #8, explanatory only).                                          
+
+> System Relaxed rule Official rule Relaxed −official PARMA −system, relaxed SAM 2.1 58.69 57.24 +1.44 (0.45) +6.19 (1.28) SAMURAI 61.45 59.96 +1.49 (0.46) +3.43 (0.98) HiM2SAM 62.02 60.42 +1.60 (0.47) +2.86 (0.88) DAM4SAM 62.95 61.38 +1.57 (0.47) +1.93 (0.72) (strongest) SENTRY-D4S 62.21 60.65 +1.56 (0.47) +2.66 (0.68) D (same run) 62.23 60.65 +1.58 (0.47) –PARMA (350) 64.88 63.30 +1.58 (0.47) –PARMA (1,120 training sequences) 64.97 63.43 +1.54 (0.47) –
+
+The relaxed rule raises every system by about the same amount, so the differences between systems barely change: against the strongest baseline the margin is +1.93 under the relaxed rule and +1.92 under the official one. 
+
+Archived box files. Reading SAMURAI and HiM2SAM from their own archived box files rather than from their masks lowers them by 1.08–1.23 points on LaSOT, UAV123 and NFS, and by 0.17–0.18 on LaSOT-ext. All tables in the paper read every system from its masks. 
+
+# I The 95 cues 
+
+“Own” is the cluster’s representative and “opp” its opponent (Sec. 3.4). “Onset” is the first frame of the current disagreement. Unless stated otherwise, medians and means are over the previous 30 frames. 
+
+Geometry and disagreement structure (36). 
+
+• Cluster structure: cluster size; number of clusters; whether it is D’s cluster; size of the largest other cluster; share of the last 30 and of the last 150 frames in which own was in the largest cluster; membership indicators for D, S, M, N, R. • Track smoothness: own empty; IoU with own previous box, and its 10- and 30-frame means; IoU of the constant-velocity extrapolation with the current box; log-area minus its 30-frame median, and minus frame 0; log aspect ratio minus frame 0; relative box size; share of empty frames in the last 30; frames since onset (log, capped at 1,500). • Onset and drift: own and opp smoothness at onset (IoU with previous box, extrapolation IoU, emptiness); own and opp drift (IoU of the current box with the box just before onset). • Mask shape: mask fill of its tight box; number of connected components; share of the largest component; each minus its 30-frame median. 
+
+Model confidence (23). 
+
+• Object score; predicted IoU of the chosen candidate; best predicted IoU among the rejected candidates; their margin; object score and predicted IoU minus their 30-frame medians. • Opp’s object score, chosen predicted IoU and margin. • For own and for opp: mean and 10th percentile of the logits inside the mask, and the share of near-zero logits. 21 • S’s Kalman score and phase; frames since D and S last agreed; number of D’s long-term memory frames; indicators of which branch represents the cluster. 
+
+Opposing evidence (15). 
+
+• Mask IoU of own and opp: current value, and 10- and 30-frame means (3). • Four quantities from own’s side: the largest IoU between opp’s mask and one of own’s rejected candidates; that candidate’s predicted IoU; the mean of own’s logits inside opp’s mask; that mean over 30 frames. • The same four quantities from opp’s side (4). • At onset: the two “is the other’s mask my rejected candidate” quantities and the two “my logit inside the other’s mask” quantities (4). 
+
+Appearance (21). 
+
+• For the mask-pooled image feature (memory-independent) and for the object pointer, seven quantities each: 
+
+– cosine similarity to the first-frames template (mean of frames 1–5 of D), and own minus opp; 
+
+– cosine similarity to an exponential moving-average template (factor 0.98, updated only on single-cluster frames), and own minus opp; 
+
+– cosine similarity to own’s vector just before onset, and own minus opp; 
+
+– cosine similarity between own and opp. • Cosine similarity of the object pointer to the prompted frame’s pointer, and own minus opp. • Memory-conditioned feature: similarity to the vector just before onset, and own minus opp. • Anchor A: IoU of A’s last box with own, own minus opp, and frames since A last ran. The 12-cue linear control uses: support difference; D’s-cluster indicator; frames since onset; object score; own and opp predicted-IoU margins; the four opposing-evidence indicators; image-feature drift difference; and mask-fill change. 
+
+Definitions and thresholds. Logit statistics are computed on the low-resolution logit map of the chosen candidate: the mean and the 10th percentile inside the mask, and the number of pixels with |logit | < 1 divided by the mask area (“near-zero logits”). Templates are compared by cosine similarity, and the moving-average template uses the factor 0.98. 
+
+# J Example sequences 
+
+Table 23 lists the largest gains and losses vs D (same run): the five largest of each on LaSOT and LaSOT-ext, the two largest of each on UAV123, and the two largest gains and the largest loss on NFS (TNL2K is not included), with the longest stretches in which the output was not D’s box. Frame numbers start from 0. Most of the largest losses come from stretches switched to S; the longest such stretch is 203 frames, on raccoon-5 (frames 1092–1294). Some losses come from stretches switched to M (cosplay-8) or R (car-17). The list records which branch was reported on which frames, not why, so we do not attribute causes here. 
+
+# K PARMA (SENTRY-D4S-led) 
+
+PARMA (SENTRY-D4S-led) reports SENTRY-D4S (separate run) unless three things hold: the arbiter leaves D’s cluster, SENTRY-D4S agrees with D, and SENTRY-D4S disagrees with the chosen branch. The numbers in Table 24 combine, frame by frame under the frozen rule, SENTRY-D4S (separate run) output with our six-branch records. On LaSOT the variant was also run online as one system, side by side in the same job; see Sec. D and Table 12. Its cost is the sum of both systems. The registered LaSOT reading (#1) used the per-source convention. It gave a mean AUC of 76.79, a difference of +1.21 (0.32) with 27/5 better/worse, and +0.89 (0.28) with 17/4 on the 235 outside V. On LaSOT, PARMA (SENTRY-D4S-led) − PARMA is −0.38 (0.21) (per-source convention, registered evaluation #1). Mak-ing SENTRY-D4S the leader therefore does not improve on PARMA. It also requires running both systems, which takes more than four times as long per frame (Table 16: 0.510 + 0.141 s vs 0.141 s on L40S). 
+
+# L Further details 
+
+Branch subsets. The full ablation has 31 rows on the 583 training sequences: the 16 branch subsets, each with and without A, except D alone, which has only the with-A row. • The best subset of each size is D+M (88%), D+M+N (92%), D+M+N+R (98%) and the full set (100%). 22 Table 23: Largest gains and losses vs D (same run) (AUC ×100 ). 
+
+Benchmark Sequence ∆ AUC PARMA / D Frames not D Longest stretches (branch) LaSOT gorilla-4 +47.49 60.60 / 13.11 1,412 of 2,053 1665–2014 M, 650–986 S, 1080–1381 S LaSOT electricfan-20 +47.11 78.97 / 31.85 1,294 of 2,305 1188–1652 S, 1705–1879 S LaSOT sheep-3 +42.36 80.00 / 37.64 1,008 of 2,097 1609–1804 S, 610–769 S LaSOT goldfish-10 +37.34 48.07 / 10.73 3,046 of 5,602 4677–4948 M, 3831–3957 S LaSOT coin-6 +36.67 73.67 / 37.00 1,740 of 3,120 1924–2600 M, 1720–1922 M LaSOT elephant-16 −8.80 36.61 / 45.41 686 of 2,661 1227–1284 S, 1966–2004 S LaSOT monkey-9 −8.44 63.31 / 71.75 934 of 4,079 512–599 S, 1860–1899 M LaSOT bird-2 −5.82 80.98 / 86.80 290 of 4,101 3832–3999 S, 4005–4100 S LaSOT car-17 −4.84 66.00 / 70.84 301 of 2,251 1898–2062 R, 2133–2183 R LaSOT mouse-8 −4.32 70.56 / 74.88 171 of 1,275 827–851 S, 788–807 S LaSOT-ext dancingshoe-8 +45.76 69.96 / 24.20 1,550 of 2,500 1112–1370 S, 2247–2499 S LaSOT-ext skatingshoe-5 +41.70 66.78 / 25.08 1,403 of 2,500 570–1130 S, 1149–1390 S LaSOT-ext footbag-9 +28.74 44.30 / 15.56 1,284 of 2,500 1579–1714 S, 1491–1549 S LaSOT-ext jianzi-1 +25.92 33.50 / 7.59 1,587 of 2,500 1615–1719 S, 2303–2391 S LaSOT-ext dancingshoe-6 +25.21 77.68 / 52.47 1,018 of 2,500 1037–1194 N, 1561–1656 N LaSOT-ext dancingshoe-4 −22.34 44.86 / 67.20 931 of 2,500 458–565 S, 1472–1522 S LaSOT-ext raccoon-5 −13.86 69.91 / 83.77 405 of 2,232 1092–1294 S, 1310–1349 S LaSOT-ext cosplay-8 −10.35 64.82 / 75.17 386 of 2,500 865–882 M, 1458–1469 M LaSOT-ext lantern-5 −9.09 45.16 / 54.26 932 of 2,500 2386–2447 S, 2450–2499 S LaSOT-ext skatingshoe-4 −7.60 77.35 / 84.95 418 of 2,500 2340–2356 R, 2450–2464 S UAV123 person10 +12.78 55.90 / 43.12 165 of 1,021 903–1020 S UAV123 uav7 +11.12 41.43 / 30.31 116 of 373 267–299 S, 242–258 S UAV123 bike2 −3.50 6.22 / 9.71 426 of 553 165–414 M, 108–163 M UAV123 bird1_1 −3.05 26.67 / 29.72 24 of 253 short S stretches NFS beach_flipback_person +11.48 69.79 / 58.31 19 of 61 44–60 S NFS car_white +6.67 58.38 / 51.71 197 of 2,063 1942–2062 S, 1874–1906 S NFS drone −1.02 5.44 / 6.46 1 of 70 63 M 
+
+Table 24: PARMA (SENTRY-D4S-led) − SENTRY-D4S (separate run) (350 version, main empty-frame convention). 
+
+Benchmark Mean AUC Difference (s.e.), better/worse LaSOT 280 – +1.26 (0.32), 30/5 LaSOT 235 outside V – +0.91 (0.28), 19/4 LaSOT-ext 62.86 +2.21 (0.59), 40/10 UAV123 71.51 +0.22 (0.13), 4/2 NFS 70.44 +0.17 (0.12), 1/0 
+
+• D+M+N+R needs S to be run because of R, so it costs as much as the full set. The best subset that really runs only four branches is D+S+M+R (96%). 
+
+Run-to-run variation. Our record’s D minus DAM4SAM (separate run), i.e. the same tracker run twice, is −0.73 (0.70) on LaSOT-ext, +0.08 (0.09) on UAV123 and −0.08 (0.08) on NFS. This is why the registered test compares with D (same run) as well as with SENTRY-D4S (separate run). 
+
+Software. We used SAM 2.1-L weights and the DAM4SAM runtime. Our records used torch 2.1.0 (train-ing records and LaSOT) and 2.5.1 (LaSOT-ext, UAV123, NFS and TNL2K). The arbiter uses scikit-learn’s 
+
+HistGradientBoostingRegressor ; the scoring runs used scikit-learn 1.9.0, Python 3.14.6 and NumPy 2.4.6. 23 M Further limitations 
+
+• Training data. The arbiter’s parameters are fitted only on 350 LaSOT training sequences, though its boosting settings were also used in the earlier feasibility probe. LaSOT-ext shares no object class with the training sequences, and UAV123, NFS and TNL2K come from other sources. We have not analysed how the cue distributions shift between benchmarks; the small gains on UAV123 and NFS may reflect little headroom or a shift the arbiter does not handle. • Untrained consensus is strong on the development benchmarks. On LaSOT-ext and UAV123 learning is not significantly better than the medoid; on NFS and pooled it is better by just over 2 s.e. The learned part is supported by its gains on LaSOT and on the external TNL2K test, and by fewer harmed videos. • Comparisons with archived baselines span runs. Re-running the same tracker changes individual sequences by up to about 19 points, so comparisons with separate runs have larger standard errors than those with D (same run). • Reproduced baselines differ from their papers. On LaSOT, four of our five re-runs are below their published numbers by 0.32–0.72 AUC, and SAMURAI is above its paper; on LaSOT-ext, SAM 2.1 and DAM4SAM are above theirs. The box read-out explains part of the differences, and a permissive valid-frame rule explains why SAMURAI and HiM2SAM report higher LaSOT-ext numbers, but the LaSOT differences remain unexplained (Appendix H). SENTRY-D4S was run in the default configuration of its public code, which may differ from the configuration behind its published numbers. • Online execution. On LaSOT, the complete tracker was run online on all 280 test sequences, and its output matched the offline, strictly causal recomputation on every frame (Appendix D). On LaSOT-ext, UAV123, NFS and TNL2K, the branch records were produced online and the arbiter’s decisions are strictly causal, but the reported outputs were obtained by applying the frozen arbiter to these records offline. 24

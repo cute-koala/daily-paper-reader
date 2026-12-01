@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-11-30</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-01</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 14 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 23 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>0</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>9</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>14</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-11-30 00:49:03 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-01 09:31:02 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日速读14篇论文（无精读），焦点集中在视觉语言模型的视觉token压缩与空间定位两条主线。最值得看的是7.0分的RVLM与FP-Prune：前者用更少token换取更好的分辨率缩放与细粒度定位，后者从信息增益角度重思视觉token剪枝，配合PinGround把查询“钉”到点上做并行定位。建议普通读者先从FP-Prune的信息增益框架入手，再对照RVLM看效率与定位精度如何兼顾。</p>
+<p>2026-12-01 日报共筛出 23 篇论文（精读 9 篇、速读 14 篇），重点聚焦视觉跟踪与视频对象分割。最值得看的是两篇满分精读：PARMA 面向 SAM 视觉跟踪提出并行内存仲裁策略，SGG 用语义 grounded 生成处理指代视频对象分割。普通读者可优先读这两篇，再按需扫 SAVERA、MulCLIP、PI-MOT 等 8 分速读，快速补齐对齐与多目标跟踪背景。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -78,12 +78,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">0 篇</strong>
+    <strong class="dpr-home-dashboard-count">9 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p class="dpr-home-dashboard-empty">今日暂无推荐。</p>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="PARMA: PARallel Memory Arbitration Policies for SAM-Based Visual Object Tracking">PARMA: PARallel Memory Arbitration Policies for SAM-Based Visual Object Tracking</span></li><li><span class="dpr-home-dashboard-paper-title" title="SGG: Semantically Grounded Generation for Referring Video Object Segmentation">SGG: Semantically Grounded Generation for Referring Video Object Segmentation</span></li><li><span class="dpr-home-dashboard-paper-title" title="CMPF:Cross-modal Progressive Filtering for Referring Remote Sensing Image Segmentation">CMPF:Cross-modal Progressive Filtering for Referring Remote Sensing Image Segmentation</span></li></ul>
   </div>
-
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">video-seg <strong>4</strong></span><span class="dpr-home-dashboard-tag">vot <strong>4</strong></span><span class="dpr-home-dashboard-tag">nl-img-seg <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -94,9 +94,9 @@
     <strong class="dpr-home-dashboard-count">14 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="RVLM: Fewer Tokens, Better Resolution Scaling, Fine-Grained Spatial Grounding">RVLM: Fewer Tokens, Better Resolution Scaling, Fine-Grained Spatial Grounding</span></li><li><span class="dpr-home-dashboard-paper-title" title="FP-Prune: Rethinking Visual Token Pruning from an Information Gain Perspective">FP-Prune: Rethinking Visual Token Pruning from an Information Gain Perspective</span></li><li><span class="dpr-home-dashboard-paper-title" title="PinGround: Pinning Queries to Points for Parallel Grounding in Vision-Language Models">PinGround: Pinning Queries to Points for Parallel Grounding in Vision-Language Models</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="SAVERA: Bridging Frozen Vision and Language Models via Sparse Alignment and Visual Evidence Reuse">SAVERA: Bridging Frozen Vision and Language Models via Sparse Alignment and Visual Evidence Reuse</span></li><li><span class="dpr-home-dashboard-paper-title" title="MulCLIP: A Multi-level Alignment Framework for Enhancing Fine-grained Long-context CLIP">MulCLIP: A Multi-level Alignment Framework for Enhancing Fine-grained Long-context CLIP</span></li><li><span class="dpr-home-dashboard-paper-title" title="PI-MOT: Prior-Informed Interaction Regularization for Multi-Object Tracking">PI-MOT: Prior-Informed Interaction Regularization for Multi-Object Tracking</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">vlm-research <strong>11</strong></span><span class="dpr-home-dashboard-tag">nl-img-seg <strong>3</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">vlm-research <strong>10</strong></span><span class="dpr-home-dashboard-tag">nl-img-seg <strong>3</strong></span><span class="dpr-home-dashboard-tag">vot <strong>1</strong></span></div>
 </section>
 </div>
 

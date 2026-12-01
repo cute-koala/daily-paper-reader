@@ -1,0 +1,897 @@
+Title: PI-MOT: Prior-Informed Interaction Regularization for Multi-Object Tracking
+
+URL Source: https://arxiv.org/pdf/2611.35479v1
+
+Published Time: Mon, 30 Nov 2026 01:52:22 GMT
+
+Number of Pages: 16
+
+Markdown Content:
+# Highlights 
+
+## PI-MOT: Prior-Informed Interaction Regularization for Multi-Object Tracking 
+
+Shukun Jia, Shiyu Hu, Yipei Wang, Ximeng Cheng, Xin Zhao, Xiaobo Lu • Tracking priors regularize query interaction through soft, differentiable biases. • Spatially informed reciprocal support reduces ambiguous query competition. • Interaction confidence guides track-state and historical memory updates. • PI-MOT achieves 70.7, 77.0 and 62.5 HOTA on DanceTrack, SportsMOT and MOT20. • With 25% of DanceTrack training data, PI-MOT retains over 95% of full-data HOTA. arXiv:2611.35479v1 [cs.CV] 26 Nov 2026 PI-MOT: Prior-Informed Interaction Regularization for Multi-Object Tracking 
+
+## Shukun Jia a,b , Shiyu Hu c, Yipei Wang a,b , Ximeng Cheng a,b , Xin Zhao d and Xiaobo Lu a,b ,∗
+
+> aSchool of Automation, Southeast University, Nanjing, 210096, China
+> bKey Laboratory of Measurement and Control of Complex Systems of Engineering, Ministry of Education, Nanjing, 210096, China
+> cSchool of Physical & Mathematical Sciences, Nanyang Technological University, 639798, Singapore
+> dSchool of Computer and Communication Engineering, University of Science and Technology Beijing, Beijing, 100083, China
+
+A R T I C L E I N F O 
+
+> Keywords :Multi-Object Tracking Tracking-by-Query Query Interaction Prior-Informed Learning Structural Regularization
+
+A B S T R A C T  
+
+> Tracking-by-query (TBQ) has emerged as an important end-to-end paradigm for multi-object tracking (MOT), unifying object localization and identity association through learnable query interaction. However, conventional affinity-driven interaction leaves task-specific regularities largely implicit, placing a greater burden on data-driven learning and increasing the risk of unreliable association under ambiguous observations. To address this issue, we reformulate query interaction as prior-informed information routing and propose PI-MOT, which encodes tracking regularities as soft, differentiable biases within the interaction process. PI-MOT derives reciprocal support between track and detection queries from spatially modulated affinity and uses this support to regulate both observation aggregation and reliability-aware temporal state updates. Extensive experiments demonstrate strong performance on three challenging benchmarks, with HOTA scores of 70.7 on DanceTrack, 77.0 on SportsMOT, and 62.5 on MOT20. Further analyses on DanceTrack show that PI-MOT achieves a favorable balance between tracking performance and learning efficiency, converging faster while retaining strong performance with substantially less training data. The source code will be made publicly available at https://github.com/FaithFlow/PI-MOT .
+
+## 1. Introduction 
+
+Multi-object tracking (MOT) aims to continuously lo-calize objects and maintain their identities across video sequences, serving as fundamental support in a wide range of vision systems such as autonomous driving and video an-alytics [1, 2]. Despite significant advances, reliable identity association remains challenging under frequent crossovers, severe occlusions, and dense interactions. Traditional tracking-by-detection (TBD) methods typi-cally rely on heuristic association strategies that explicitly incorporate motion and spatial constraints [3, 4, 5]. Their association mechanisms are interpretable, but largely gov-erned by predefined rules. In contrast, tracking-by-query (TBQ) frameworks enable end-to-end association through learnable query interaction [6, 7, 8]. Specifically, detection queries represent current observations, while track queries maintain identity information across frames [9, 10, 11, 12]. Their interaction determines how observations are integrated into track representations, thereby influencing the evolution of identity states over time. However, learnable query interaction can exhibit fragile behavior under ambiguous tracking conditions. As illus-trated in Fig. 1(a–b), severe occlusion can lead to missing de-tections, causing competing responses among track queries and potentially inducing identity drift through unreliable in-formation integration. As the affected track representations are propagated across frames, this interference extends to subsequent identity association.  
+
+> ∗Corresponding author.
+> xblu2013@126.com (X. Lu)
+
+More generally, reliable identity association involves integrating current detections while preserving identities es-tablished in previous frames. Temporal continuity in object locations provides a basic cue for relating a detection to an existing track [3, 5, 13]. Under ambiguity, a detection may elicit strong responses from several tracks; comparing these possible matches helps distinguish correspondences with stronger support from ambiguous alternatives. The overall support from current observations, in turn, informs how much a track should rely on them. When this support is insufficient, information retained from earlier moments can help maintain identity continuity. Selecting current evidence and integrating it over time therefore involve interdependent decisions about which observations support a track and how much to rely on them. Conventional affinity-driven inter-action leaves these dependencies largely implicit. Learn-ing them from tracking supervision may require additional training evidence to establish reliable interactions under ambiguity. Motivated by this task structure, we propose PI-MOT, a prior-informed framework that embeds tracking inductive biases into learnable query interaction to regularize informa-tion routing. We use track–detection support to determine both the relative contributions of current observations and their influence on track-state and memory updates. Specifi-cally, Proximity-Guided Logit Modulation (PLM) incorpo-rates spatial consistency into learned affinity, and Quasi-Bijective Attentional Alignment (QBAA) evaluates recipro-cal support from the resulting affinities to alleviate ambigu-ous competition. Reliability-Guided Memory Compensation (RMC) derives interaction confidence from this support to 
+
+Jia et al.: Preprint submitted to Elsevier Page 1 of 15 4                          
+
+> (a) Observation
+> Track Query Det Query Hist Memory
+> (c) Interaction Regularization (Ours) (d) Our Mechanism
+> 214
+> 3
+> 214
+> 32
+> 14
+> 3
+> 24
+> 13
+> 32
+> 14
+> Competing 243
+> 5
+> Drift
+> ID Switch
+> 124
+> Competition-induced Track Loss
+> New ID
+> 𝐷𝐷𝑎𝑎 𝐷𝐷𝑏𝑏 𝐷𝐷𝑐𝑐
+> 12
+> 𝐷𝐷𝑎𝑎 𝐷𝐷𝑏𝑏 𝐷𝐷𝑐𝑐
+> PLM: Spatially Regularized Affinity
+> QBAA: Competition Regulation
+> RMC: Confidence-Guided Update
+> R1 R2
+> R3
+> ID Switch
+> 𝒕𝒕𝟐𝟐 𝒕𝒕𝟑𝟑 𝒕𝒕𝟏𝟏
+> (b) Affinity-Driven Baseline
+> State Maintenance Missing Detections
+> Weak Response Strong Response
+> Shared Response
+> Interaction Confidence
+> c
+> 𝒕𝒕
+> 𝐷𝐷𝑎𝑎 𝐷𝐷𝑏𝑏 𝐷𝐷𝑐𝑐
+
+Figure 1: Illustration of ambiguous identity association and structurally regularized query interaction. (a) A representative challenge in MOT, where severe occlusion can lead to missing detections, reducing the available evidence for identity association. (b) Under such conditions, the affinity-driven baseline exhibits competing associations and identity drift, leading to tracking errors such as ID switches, track loss, and erroneous new track initialization. (c) In contrast, PI-MOT maintains consistent track identities under the same challenging observations. (d) Conceptual illustration of the proposed mechanism at 𝑡 2 and 𝑡 3. Spatially modulated affinities from PLM (R1) are used by QBAA to assess reciprocal track–detection support (R2). RMC derives interaction confidence from this support to regulate track-state and memory updates (R3), increasing reliance on historical memory when current support is weak. 
+
+balance current observations and historical memory, in-creasing reliance on memory when current support is weak and regulating memory updates accordingly (Fig. 1(c–d)). Extensive experiments demonstrate the effectiveness of PI-MOT across challenging MOT benchmarks, achieving HOTA scores of 70.7 on DanceTrack, 77.0 on SportsMOT, and 62.5 on MOT20. Beyond overall tracking performance, PI-MOT exhibits more reliable interaction behavior, faster convergence, and improved data efficiency. Notably, using only 25% of the DanceTrack training data, PI-MOT achieves 67.6 HOTA on the test benchmark, retaining over 95% of its full-data performance. The main contributions are summarized as follows: • We reformulate affinity-driven query interaction as structurally regularized information routing to pro-mote robust association and data-efficient interaction learning. • We instantiate this formulation in PI-MOT, an end-to-end tracking framework built around lightweight, fully differentiable interaction regularization. PLM and QBAA establish spatially informed reciprocal track–detection support for observation aggregation; RMC derives interaction confidence from this support to regulate track-query and memory updates. • Extensive experiments demonstrate improved track-ing performance across challenging MOT bench-marks, together with more reliable association behav-ior, faster convergence, and improved data efficiency, while introducing only modest additional model com-plexity. 
+
+## 2. Related Work 
+
+The development of multi-object tracking (MOT) has been largely shaped by two representative paradigms: tracking-by-detection (TBD) and tracking-by-query (TBQ). This section reviews these two lines of work, with an emphasis on how interaction modeling has evolved from manually designed association to learnable query interaction, and why regularizing such interaction remains important for robust identity association. 
+
+2.1. Tracking-by-Detection 
+
+Tracking-by-detection has long dominated MOT due to its modular design, high efficiency, and interpretable track-ing behavior. Classic methods such as SORT [14] associate detections using IoU-based matching, establishing a sim-ple yet effective pipeline based on Hungarian assignment. ByteTrack [3] further improves association robustness by exploiting low-confidence detections that may correspond 
+
+Jia et al.: Preprint submitted to Elsevier Page 2 of 15 to occluded objects, rather than discarding them before matching. Following this line, subsequent studies have further ex-plored how robust tracking can be maintained under ambigu-ous observations and association cues. OC-SORT [4] revisits motion modeling from an observation-centric perspective, reducing accumulated errors caused by unreliable prediction during lost periods. PD-SORT [15] incorporates pseudo-depth cues to alleviate occlusion-induced association am-biguity, while Hybrid-SORT [5] combines heterogeneous spatial cues, including confidence, height, and velocity di-rection, to improve association robustness. DCP-MOT [16] designs adaptive center-point sampling to avoid heavily oc-cluded regions. Other studies [17, 18] exploit relative spatial relationships to organize occlusion-aware association and recover lost trajectories. Detection-box area has also been used to organize cascaded matching [19]. Recent studies further explore more adaptive and pro-gressive association mechanisms. TrackTrack [13] refines association from the track perspective, while PlugTrack [20] adaptively fuses classical Kalman filtering with data-driven motion predictors to handle both linear and nonlinear motion patterns. DiffMOT [21] learns nonlinear motion prediction through a diffusion model, while GeneralTrack [22] models visual and geometric point–region relations to improve gen-eralization across tracking scenarios. AIPT [23] further ex-plores adaptive motion perception and information suppres-sion to improve tracking under camera motion and ambigu-ous associations. OFTrack [24] extends temporal modeling beyond individual frames through section-based object-flow estimation and temporal-coherence constraints, enabling as-sociation across multiple consecutive frames. C-TWiX [25] learns coordinate-based affinity between tracklets. HGN [26] integrates heterogeneous association cues through semantic edges in a bipartite graph. PuTR [27] represents trajectories as frame-ordered object sequences and uses structured at-tention masks to model short- and long-term associations in a separated online pipeline. ConsistencyTrack [28] re-formulates joint detection and association as a progressive denoising process to improve tracking robustness. Appearance maintenance and contextual representation learning provide complementary ways to improve associa-tion. CATrack [29] adapts appearance association and fea-ture updates to target conditions, while HCgNet [30] com-bines hierarchical context aggregation with tracklet-guided object refinement. LDMOT [31] further combines local feature matching with dynamic feature exchange to improve discrimination between similar targets. Overall, TBD methods demonstrate the practical value of explicit association structures and physical cues. However, in many pipelines, these structures are encoded in matching costs or specialized association procedures, while feature aggregation and temporal state updating are handled through separate mechanisms. This separation leaves room for a unified interaction formulation in which task-specific reg-ularities jointly guide observation integration and identity-state evolution. 
+
+2.2. Tracking-by-Query 
+
+With the development of Transformer architectures, tracking-by-query has emerged as an end-to-end alternative to heuristic association pipelines. MOTR [6] introduces continuous track queries to represent tracked instances and update them over time. MO3TR [7] models object interac-tions through spatial and temporal Transformers. While TBQ methods provide a unified formulation for localization, association, and temporal updating, the query interaction process introduces new optimization and asso-ciation challenges. MeMOT [32] and MeMOTR [33] in-troduce memory mechanisms to preserve long-term target information and strengthen temporal association. MOTIP [11] decouples the framework and reformulates association as in-context identity prediction. CO-MOT [10] introduces a coopetition label assignment strategy to enhance the op-timization of detection queries and alleviate the imbalance between detection and tracking. MOTRv2 [9] bootstraps end-to-end tracking with detector-generated proposals to ease the task conflict. TBDQ-Net [12] integrates a frozen detector with a lightweight query associator, forming an efficient intermediate paradigm between TBD and TBQ. Recent studies further examine the internal representa-tion and interaction behavior of query-based tracking. FDTA [34] observes that DETR-style object embeddings may ex-hibit high inter-object similarity during association, which can induce ambiguous interaction responses. LA-MOTR [35] employs spatially guided learnable attention to predict explicit object–tracklet associations. TCEI [36] improves online robustness with a human-inspired test-time calibra-tion framework. In addition to standard MOT, open-world tracking studies such as GIT [37] indicate that robust long-term tracking often requires interaction mechanisms beyond short-term affinity matching. Taken together, these works show that modern MOT has moved beyond isolated pairwise matching toward detection-track cooperation, memory modeling, and prior-guided adap-tation. Building on these advances, PI-MOT incorporates complementary structural regularities into learnable query interaction, jointly regulating spatial affinity, association competition, and reliability-aware track-state updating with-out introducing separate heuristic matching procedures. 
+
+## 3. Methodology 
+
+3.1. Overall Architecture 
+
+PI-MOT is an end-to-end multi-object tracking frame-work that models identity association as a learnable in-formation routing process guided by fundamental tracking regularities. PLM promotes spatial consistency in learned affinity, which QBAA uses to evaluate reciprocal support and alleviate ambiguous competition. RMC uses the result-ing interaction confidence to balance current observations and historical memory in track-query updates and to adjust the memory update rate. At frame 𝑡 , 𝐃 𝑡 ∈ ℝ𝑀 ×𝑑 denotes 𝑀 current detection queries, while 𝐓 𝑡 −1 , 𝐇 𝑡 −1 ∈ ℝ𝑁 ×𝑑 represent 𝑁 track queries                  
+
+> Jia et al.: Preprint submitted to Elsevier Page 3 of 15 1
+> 2
+> 3
+> t3:92%memory
+> Global integration
+> (PLM)
+> Align &Decode
+> Frozen detector
+> 2.60.7
+> 1.33.1
+> 0.30.8
+> .63.01
+> .03.72
+> .03.05
+> 1
+> 2
+> 3
+> +
+> +
+> +
+> EMA
+> ++
+> Inputs
+
+(a)  Track-query  stream 
+
+PLM  QBAA  RMC     
+
+> Track queries
+> Frame
+> Detection queries
+> Affinity-only attention
+> t1
+> t2
+> t3
+> d1
+> d2
+> Width ∝
+> t1
+> t2
+> t3
+> d1d2
+> ⊙
+> .643
+> .749
+> .080
+
+× LN       
+
+> Shared geometric prior t1t2t3
+> d1d2
+> Memory update
+
+(b)  Detection-query  stream       
+
+> d1
+> d2
+> d1d2t1t2t3Row Softmax
+
+× LN 
+
+Joint  prediction                                             
+
+> Updated track states
+> Visual Notation
+> 1Track ID
+> Detection
+> Query vectors
+> Memory
+> Background
+> 𝑄𝑄 =𝑇𝑇𝑡𝑡−1 ,𝐾𝐾 =𝐷𝐷𝑡𝑡
+> 𝑆𝑆trk =⁄𝑄𝑄𝐾𝐾 𝑇𝑇 𝑑𝑑
+> 𝑄𝑄 =𝐷𝐷𝑡𝑡 ,𝐾𝐾 =𝐷𝐷𝑡𝑡 ,𝑇𝑇𝑡𝑡−1
+> 𝑆𝑆det =⁄𝑄𝑄𝐾𝐾 𝑇𝑇 𝑑𝑑
+> 𝑀𝑀𝑡𝑡
+> 𝐴𝐴𝑡𝑡 = RowNorm 𝑀𝑀𝑡𝑡
+> 𝑐𝑐𝑡𝑡 = RowSum 𝑀𝑀𝑡𝑡
+> 𝐵𝐵geo trk
+> 𝑃𝑃 row 𝑃𝑃col
+> 𝑇𝑇𝑡𝑡−1
+> 𝑇𝑇𝑡𝑡 vis
+> Z𝑡𝑡 trk
+> 𝐵𝐵geo det
+> Z𝑡𝑡 det
+> 𝐷𝐷𝑡𝑡
+> 𝑇𝑇𝑡𝑡 u
+> 𝑐𝑐𝑡𝑡
+> 1− 𝑐𝑐𝑡𝑡
+> ⊙
+> ⊙𝐻𝐻𝑡𝑡−1
+> 𝐻𝐻𝑡𝑡 𝛼𝛼 𝑡𝑡 =𝑤𝑤base𝑐𝑐𝑡𝑡
+> 𝐷𝐷𝑡𝑡
+> 𝐷𝐷𝑡𝑡 u
+> 𝐷𝐷𝑡𝑡 ,𝒩𝒩
+> 𝒩𝒩
+> 𝑃𝑃det
+> 𝐵𝐵geo 𝑖𝑖𝑖𝑖 =−1−IOU 𝑖𝑖𝑖𝑖 2
+> 2𝜎𝜎 2
+> 𝜎𝜎 = 0.35
+> 𝑇𝑇𝑡𝑡−1
+> 𝐷𝐷𝑡𝑡
+> 𝑇𝑇𝑡𝑡−1 𝐷𝐷𝑡𝑡
+> 𝑃𝑃0 = softmax row 𝑆𝑆trk
+> 𝑃𝑃0
+> 𝐼𝐼𝑡𝑡
+> 𝑈𝑈𝑡𝑡 =𝑇𝑇𝑡𝑡 u,𝐷𝐷𝑡𝑡 u
+> 𝑇𝑇𝑡𝑡 u
+> 𝐷𝐷𝑡𝑡 u
+> 𝑇𝑇𝑡𝑡
+
+Figure 2: Overall architecture of PI-MOT. (a) PLM promotes spatial consistency in learned query affinity, and QBAA alleviates ambiguous competition through bidirectional reweighting. The resulting joint interaction matrix 𝐌 𝑡 provides aggregation weights 
+
+𝐀 𝑡 for observation aggregation and interaction confidence 𝐜 𝑡 for RMC to update track queries and historical memory. (b) Detection queries use spatially modulated attention. The updated track and detection queries are then integrated for final prediction. 
+
+and their historical memory propagated from the last frame; 
+
+𝑑 is the feature dimension. Detection features are sampled from the frozen detector’s feature maps, and box coordinates are sinusoidally encoded for attention. As shown in Fig. 2(a), the track stream aggregates 𝐃 𝑡 into 𝐓 𝑡 −1 and incorporates 
+
+𝐇 𝑡 −1 through RMC. The detection stream in Fig. 2(b) sup-ports new-target discovery and duplicate suppression. The updated queries are concatenated as 𝐔 𝑡 = [ 𝐓 𝑢 𝑡 , 𝐃 𝑢 𝑡 ] for global integration with PLM. To retain a favorable balance between tracking accuracy and computational efficiency, we use the decoupled end-to-end framework TBDQ-Net [12] for the surrounding pipeline, including encoding detector outputs as queries and final content–position alignment and decoding. 
+
+3.2. Prior-Informed Interaction Regularization 
+
+We detail the track-query computation in Fig. 2(a), start-ing with the construction of track–detection interaction log-its 𝐙 trk  
+
+> 𝑡
+
+. We then derive aggregation weights 𝐀 𝑡 for inte-grating current detections and interaction confidence 𝐜 𝑡 for regulating track-query and memory updates. 
+
+3.2.1. Proximity-Guided Logit Modulation (PLM) 
+
+PLM encourages spatially consistent observation aggre-gation with overlap-based modulation of learned query affin-ity. For query 𝑖 and key 𝑗 , let IoU 𝑖𝑗 denote the intersection-over-union between their associated bounding boxes, ob-tained from the propagated track predictions and current detector outputs, respectively. We define 
+
+𝑑 𝑖𝑗 = 1 − IoU 𝑖𝑗 , (𝐁 geo )𝑖𝑗 = − 𝑑 2
+
+> 𝑖𝑗
+
+2𝜎 2 , (1) where 𝜎 controls the strength of the geometric modulation. The interaction logits used to update track queries are: 
+
+𝐙 trk  
+
+> 𝑡
+
+= 𝐓 𝑡 −1 𝐃 ⊤𝑡 
+
+√𝑑 
+
++ 𝐁 trk geo . (2) The geometric term downweights low-overlap pairs while favoring pairs with greater overlap during observation ag-gregation. Its additive form preserves the contribution of learned query affinity, so that the interaction weights reflect both high-dimensional feature relationships and explicit spa-tial consistency. 
+
+3.2.2. Quasi-Bijective Attentional Alignment (QBAA) 
+
+When several track queries compete for the same de-tection, unconstrained observation aggregation can inject similar features into multiple identity representations, weak-ening their distinctiveness and increasing the risk of identity switches. QBAA alleviates this ambiguity through soft, dif-ferentiable reweighting of track–detection pairs according to their reciprocal support, without enforcing an exact one-to-one assignment. Starting from the spatially modulated logits 𝐙 trk  
+
+> 𝑡
+
+, QBAA constructs the joint interaction matrix 𝐌 𝑡 by combining row-
+
+Jia et al.: Preprint submitted to Elsevier Page 4 of 15 and column-wise softmax weights: 
+
+𝐏 row = sof tmax row (𝐙 trk  
+
+> 𝑡
+
+),
+
+𝐏 col = sof tmax col (𝐙 trk  
+
+> 𝑡
+
+),
+
+𝐌 𝑡 = 𝐏 row ⊙ 𝐏 col ,
+
+(3) where ⊙ denotes element-wise multiplication. 𝐏 row ex-presses each track’s preference over detections, and 𝐏 col each detection’s preference over tracks. Their product measures reciprocal support within each track–detection pair. For example, track 𝑖 may assign a large row-wise weight to detection 𝑗 , but a stronger response from another track reduces (𝐏 col )𝑖𝑗 and hence the joint weight (𝐌 t )𝑖𝑗 .For observation aggregation, we normalize each row of the joint interaction matrix 𝐌 𝑡 to obtain aggregation weights 
+
+𝐀 𝑡 :
+
+(𝐀 𝑡 )𝑖𝑗 = (𝐌 𝑡 )𝑖𝑗 
+
+∑𝑘 (𝐌 𝑡 )𝑖𝑘 
+
+, 𝐓 vis  
+
+> 𝑡
+
+= LN (𝐓 𝑡 −1 + 𝐀 𝑡 𝐃 𝑡 
+
+) . (4) Here, 𝐀 𝑡 weights the current detection features, and 𝐓 vis  
+
+> 𝑡
+
+is the track representation after observation aggregation. The operator LN denotes LayerNorm. For brevity, the equations and Fig. 2 omit attention projections, positional additions, dropout, and the residual feed-forward sublayers with their second LayerNorm. 
+
+3.2.3. Reliability-Guided Memory Compensation (RMC) 
+
+RMC uses interaction confidence to regulate both track-query and memory updates, increasing reliance on historical information when current reciprocal support is weak. To assess the overall support strength, we define interaction confidence 𝐜 𝑡 as the row sum of 𝐌 𝑡 :
+
+(𝐜 𝑡 )𝑖 = ∑
+
+> 𝑗
+
+(𝐌 𝑡 )𝑖𝑗 = ∑
+
+> 𝑗
+
+(𝐏 row )𝑖𝑗 (𝐏 col )𝑖𝑗 . (5) A track receives high-confidence interaction when its preferred detections also strongly favor it over competing tracks. Competition for those detections weakens this re-ciprocal support and lowers the confidence. We first use 𝐜 𝑡 ,broadcast across feature dimensions, to balance the visually updated track representation 𝐓 vis  
+
+> 𝑡
+
+with historical memory 
+
+𝐇 𝑡 −1 :
+
+𝐓 𝑢 𝑡 = 𝐜 𝑡 ⊙ 𝐓 vis  
+
+> 𝑡
+
++ (1 − 𝐜 𝑡 ) ⊙ 𝐇 𝑡 −1 . (6) Higher confidence increases the contribution of 𝐓 vis  
+
+> 𝑡
+
+, while lower confidence favors historical memory 𝐇 𝑡 −1 .After global interaction and decoding, the final track representations 𝐓 𝑡 are used to update historical memory. We use the interaction confidence 𝐜 𝑡 to modulate the update rate of an exponential moving average: 
+
+𝐇 𝑡 = ( 𝑤 base 𝐜 𝑡 ) ⊙ 𝐓 𝑡 + (1 − 𝑤 base 𝐜 𝑡 ) ⊙ 𝐇 𝑡 −1 , (7) where 𝑤 base is a fixed base update rate that stabilizes tempo-ral accumulation. 
+
+3.3. Detection Query Update and Prediction 
+
+Detection queries discover new objects while learning to suppress responses that duplicate existing tracks. In this stream, 𝐃 𝑡 serves as the queries and [𝐃 𝑡 , 𝐓 𝑡 −1 ] as the keys. PLM supplies the bias computed from the boxes associated with these query–key pairs: 
+
+𝐙 det  
+
+> 𝑡
+
+= 𝐃 𝑡 [𝐃 𝑡 , 𝐓 𝑡 −1 ]⊤
+
+√𝑑 
+
++ 𝐁 det geo . (8) The values are [𝐃 𝑡 ,  ], where  ∈ ℝ𝑁 ×𝑑 contains auxil-iary background values. These occupy the positions of the 𝑁 
+
+track keys, absorbing redundant responses associated with existing tracks. With 𝐏 det = sof tmax row (𝐙 det  
+
+> 𝑡
+
+), as shown in Fig. 2(b), the update is 
+
+𝐃 𝑢 𝑡 = LN (𝐃 𝑡 + 𝐏 𝑑𝑒𝑡 [𝐃 𝑡 ,  ]) . (9) We concatenate the updated track and detection queries as 𝐔 𝑡 = [ 𝐓 𝑢 𝑡 , 𝐃 𝑢 𝑡 ] and apply a spatially modulated global interaction to exchange contextual information between the two streams: 
+
+𝐙 𝑢 𝑡 = 𝐔 𝑡 𝐔 ⊤𝑡 
+
+√𝑑 
+
++ 𝐁 𝑢 
+
+> geo
+
+,
+
+𝐔 out  
+
+> 𝑡
+
+= LN (𝐔 𝑡 + sof tmax row (𝐙 𝑢 𝑡 )𝐔 𝑡 
+
+) .
+
+(10) Here, 𝐁 𝑢  
+
+> geo
+
+uses the boxes associated with the concatenated queries. Content–position alignment (CPA) then uses global image features to reconcile the updated query features with their positional states, followed by decoding into boxes and classification scores. These supporting operations [12] un-derpin the effectiveness of the decoupled end-to-end track-ing framework and form the “Align & decode” block in Fig. 2. The final track states are propagated as query inputs for the next frame. 
+
+3.4. Training and Online Inference 
+
+Training uses dual-label assignment [12]. Detection-query predictions are assigned to newly appearing objects by bipartite matching, while track queries receive tempo-ral identity supervision through inherited assignments. The training objective combines focal classification loss, L1 box regression loss, and generalized IoU loss: 
+
+ = 𝜆 cls cls + 𝜆 𝐿 1L1 + 𝜆 giou giou , (11) with (𝜆 cls , 𝜆 L1 , 𝜆 giou ) = (2 , 5, 2) .We introduce Endogenous Track Augmentation (ETA) to construct hard negatives from the model’s own track pre-dictions. During training, an active-track prediction whose box has IoU below 0.5 with its assigned ground-truth box is relabeled as background, and its corresponding track query is propagated to the next frame as a hard negative. These hard negatives encourage the model to suppress inaccurately localized track predictions. During online inference, detection-query predictions with classification scores above 0.5 initialize new tracks, while active track queries above the same threshold are propagated. Tracks falling below the threshold are marked inactive and removed after 20 consecutive inactive frames.   
+
+> Jia et al.: Preprint submitted to Elsevier Page 5 of 15
+
+Algorithm 1 Training and Inference Pipeline of PI-MOT 
+
+Require: Video {𝐼 𝑡 }𝐿 𝑡 =1 ; frozen detector Det ; 𝜏 𝑞 = 0.5;
+
+𝑤 base = 0 .3; 𝜏 𝑛 = 0 .5; max inactive age 𝐿 max = 20 
+
+Ensure: Tracklets  
+
+> 1:
+
+Initialize  ← ∅,  ← ∅, 𝜎 tr 0 ← ∅ 
+
+> 2:
+
+for 𝑡 = 1 , … , 𝐿 do  
+
+> 3:
+
+(𝐹 𝑡 , 𝑃 𝑡 , 𝐷 𝑡 , 𝐵 det  
+
+> 𝑡
+
+, 𝑠 𝑡 ) ← DETECT AND ENCODE (𝐼 𝑡 )      
+
+> 𝐹 𝑡 : image features; 𝑃 𝑡 : positional encodings; 𝐷 𝑡 : detection queries; 𝐵 det
+> 𝑡 : detection boxes; 𝑠 𝑡 : scores 4:
+
+Select qualified detection queries using 𝜏 𝑞  
+
+> 5:
+
+Retrieve 𝑇 𝑡 −1 , 𝐵 trk 
+
+> 𝑡 −1
+
+, 𝐻 𝑡 −1 from  ,  
+
+> 𝐵 trk
+> 𝑡 −1 : previously predicted track boxes 6:
+
+if |𝑇 𝑡 −1 | > 0 and qualified detection queries exist 
+
+then  
+
+> 7:
+
+Prepare auxiliary background candidates 𝑡  
+
+> 8:
+
+𝑍 trk  
+
+> 𝑡
+
+← PLM (𝑇 𝑡 −1 , 𝐷 𝑡 , 𝐵 trk 
+
+> 𝑡 −1
+
+, 𝐵 det  
+
+> 𝑡
+
+) 
+
+> 9:
+
+(𝑀 𝑡 , 𝐴 𝑡 , 𝑐 𝑡 ) ← QBAA (𝑍 trk  
+
+> 𝑡
+
+) 
+
+> 10:
+
+𝑇 vis  
+
+> 𝑡
+
+← AGGREGATE (𝑇 𝑡 −1 , 𝐴 𝑡 , 𝐷 𝑡 ) 
+
+> 11:
+
+𝑇 𝑢 𝑡 ← RMC (𝑇 vis  
+
+> 𝑡
+
+, 𝐻 𝑡 −1 , 𝑐 𝑡 ) 
+
+> 12:
+
+𝐷 𝑢 𝑡 ← DETECTION STREAM (𝐷 𝑡 , 𝑇 𝑡 −1 , 𝑡 ; PLM)  
+
+> 13:
+
+𝑈 𝑡 ← [𝑇 𝑢 𝑡 , 𝐷 𝑢 𝑡 ] 
+
+> 14:
+
+𝑈 out  
+
+> 𝑡
+
+← GLOBAL INTERACTION (𝑈 𝑡 ; PLM)  
+
+> 15:
+
+(𝑄 𝑡 , 𝑄 𝑝 𝑡 ) ← CPA (𝐹 𝑡 , 𝑃 𝑡 , 𝑈 out  
+
+> 𝑡
+
+) 
+
+> 16:
+
+else  
+
+> 17:
+
+(𝑄 𝑡 , 𝑄 𝑝 𝑡 ) ← ([ 𝐷 𝑡 , 𝑇 𝑡 −1 ], [𝐵 det  
+
+> 𝑡
+
+, 𝐵 trk 
+
+> 𝑡 −1
+
+])  
+
+> 18:
+
+end if  
+
+> 19:
+
+(̂𝑦 𝑡 , 𝑇 𝑡 ) ← PREDICT AND DECODE (𝐹 𝑡 , 𝑃 𝑡 , 𝑄 𝑡 , 𝑄 𝑝 𝑡 ) 
+
+> 20:
+
+if prior-informed interaction was performed then  
+
+> 21:
+
+𝐻 𝑡 ← (𝑤 base 𝑐 𝑡 ) ⊙ 𝑇 𝑡 + (1 − 𝑤 base 𝑐 𝑡 ) ⊙ 𝐻 𝑡 −1  
+
+> 22:
+
+else  
+
+> 23:
+
+𝐻 𝑡 ← 𝐻 𝑡 −1  
+
+> 24:
+
+end if  
+
+> 25:
+
+if training then  
+
+> 26:
+
+𝜎 det  
+
+> 𝑡
+
+← MATCH (̂𝑦 det  
+
+> 𝑡
+
+, 𝑦 new  
+
+> 𝑡
+
+) 
+
+> 27:
+
+𝜎 tr  
+
+> 𝑡
+
+← 𝜎 tr  
+
+> 𝑡 −1
+
+∪ 𝜎 det  
+
+> 𝑡
+> 28:
+
+Compute tracking loss and apply ETA  
+
+> 29:
+
+Update supervised track queries  
+
+> 30:
+
+else  
+
+> 31:
+
+Update existing tracks and initialize new tracks using 𝜏 𝑛  
+
+> 32:
+
+Remove tracks inactive for more than 𝐿 max 
+
+frames  
+
+> 33:
+
+end if  
+
+> 34:
+
+Maintain historical memory for retained and new tracks  
+
+> 35:
+
+end for  
+
+> 36:
+
+return 
+
+## 4. Experiments 
+
+We evaluate PI-MOT on three challenging MOT bench-marks to assess overall tracking performance. Beyond that, we investigate data efficiency, training convergence, and computational overhead to assess the optimization benefits and practical cost of the introduced structural regularization. Ablation studies quantify the contributions of the proposed mechanisms, while mechanism analysis examines the behav-ior and applicability of structurally regularized interaction. 
+
+4.1. Benchmarks and Metrics 
+
+We evaluate PI-MOT on three challenging MOT bench-marks: DanceTrack [38], SportsMOT [39], and MOT20 [40]. DanceTrack features targets with uniform appearances and complex non-linear motions, making it suitable for evaluating identity association under complex motion sce-narios. SportsMOT further introduces rapid camera motion and similar player appearances, posing additional challenges for robust tracking. MOT20 focuses on extremely crowded pedestrian scenes with severe occlusions, providing a chal-lenging benchmark for evaluating identity association in dense environments. Unless otherwise specified, controlled analyses are conducted on the DanceTrack validation set, whereas comparisons with state-of-the-art methods are re-ported on the official test set of each benchmark. Throughout all experiments, we do not employ external data, such as CrowdHuman [41], for trajectory synthesis. 
+
+Following standard evaluation protocols, we report HOTA [42], DetA, AssA, IDF1 [43], and MOTA [44] on Dance-Track and SportsMOT. For MOT20, we report HOTA, MOTA, IDF1, FP, FN, and IDSW following the MOTChal-lenge protocol. 
+
+4.2. Implementation Details 
+
+Our model is implemented in the PyTorch framework and trained on 2 NVIDIA RTX 4090 GPUs. The surround-ing tracking pipeline and common training settings follow TBDQ-Net [12] for its favorable balance between tracking accuracy and computational efficiency. Specifically, we uti-lize the publicly released YOLOX [45] model, pretrained by ByteTrack [3], as the frozen detector. The image processing and sequence sampling strategies follow standard practices commonly adopted in recent TBQ trackers such as MOTRv2 [9], CO-MOT [10], and TBDQ-Net [12], including random scaling, random cropping, and contiguous video clip sam-pling for temporal continuity. The initial learning rate is set to 1.2×10 −4 for all datasets. On DanceTrack, the model is trained for 12 epochs, with the learning rate decayed by a factor of 10 at epochs 6 and 10 . To properly accommodate the varying data volumes, the train-ing schedules are correspondingly extended for SportsMOT (20 epochs total, decayed at 12 and 16 ) and MOT20 ( 30 
+
+epochs total, decayed at 20 and 25 ). Core hyperparame-ters, including the base modulation weight 𝑤 𝑏𝑎𝑠𝑒 = 0.3
+
+(Sec. 3.2.3), the 0.5 confidence threshold, and the 20-frame inactive patience (Sec. 3.4), are shared across all evaluation datasets without scene-specific tuning. Due to the substantially smaller training scale and lim-ited scene diversity of MOT20 (merely 8.9K frames across 
+
+4 sequences, representing nearly 5× less volumes and 10× 
+
+fewer scenes than DanceTrack), training TBQ trackers poses a high risk of overfitting [6, 10, 12]. To mitigate data scarcity, we apply temporal augmentations exclusively for MOT20: expanding the training clip length and introducing a random dropout of track instances with a probability of 0.1. These 
+
+Jia et al.: Preprint submitted to Elsevier Page 6 of 15 Table 1 Comparison on the DanceTrack test set. TBD methods are listed above TBQ methods. Dash symbols (–) indicate the data is unavailable. ↑ denotes that higher values are preferable. Methods marked with an asterisk ( ∗) indicate the use of the identical pretrained YOLOX detector. Bold and ::::::::: 
+
+underwaved values represent the best and second-best performance in each category, respectively. Subscripts (e.g., +2 .5) report the performance gains of PI-MOT over the competitive methods for certain metrics.                                                                                                                             
+
+> Methods Year HOTA ↑DetA ↑AssA ↑MOTA ↑IDF1 ↑
+> ByteTrack ∗[3] 2022 47.7 71.0 32.1 89.6 53.9 OC-SORT ∗[4] 2023 55.1 80.3 38.3 92.0 54.6 ETTrack ∗[46] 2024 56.4 81.7 39.1 92.2 57.5 Hybrid-SORT ∗[5] 2024 65.7 ––91.8 67.4 MambaMOT ∗[47] 2025 56.1 80.8 39.0 90.3 54.9 C-TWiX ∗[25] 2025 62.1 81.8 47.2 91.4 63.6 REAL–SORT ∗[18] 2026 64.0 81.9 47.8 92.3 65.2 LDMOT ∗[31] 2026 65.8 81.6 53.3 91.4 68.4 MOTR [6] 2022 54.2 73.5 40.2 79.7 51.5 MeMOTR [33] 2023 68.5 80.5 58.4 89.9 71.2 MOTRv2 ∗[9] 2023 69.9 83.0 59.0 91.9 71.7 SambaMOTR [48] 2025 67.2 78.8 57.5 88.1 70.5 CO-MOT [10] 2025 69.4 82.1 58.9 91.2 71.9 MOTIP [11] 2025 70.0 80.8 +2 .560.8 91.0 +1 .475.1
+> LA–MOTR [35] 2025 71.1 84.4 59.0 +1 .193.5 71.8 +2 .2
+> DecoderTracker [49] 2026 54.5 79.0 35.6 88.1 54.5 TBDQ–Net ∗[12] 2026 69.4 80.8 +2 .559.8 89.5 +2 .973.4
+> PI-MOT ∗ours :::
+> 70.7 :::
+> 83.3 :::
+> 60.1 :::
+> 92.4 :::
+> 74.0
+
+MOT20-specific augmentation settings are inherited from TBDQ-Net, with no further dataset-specific tuning. Controlled Baseline. For the controlled analyses, we construct an affinity-driven baseline within the same track-ing pipeline as PI-MOT, without PLM, QBAA, or RMC. The frozen detector, query encoding, prediction pipeline, and corresponding training settings are shared between the two models. We use this baseline in the learning-efficiency and component analyses below. Its specific interaction and state-update settings are detailed in Sec. 4.5. 
+
+4.3. Comparison with State-of-the-Art Methods 
+
+Comparison on DanceTrack As presented in Tab. 1, PI-MOT achieves top-tier performance across all evaluation metrics on the DanceTrack benchmark. Compared with re-cent TBQ trackers, our method attains a favorable balance between detection accuracy and identity association, achiev-ing 83.3 DetA and 60.1 AssA simultaneously. In particular, compared with MOTIP, which excels in identity associ-ation, PI-MOT maintains competitive association perfor-mance while improving DetA/MOTA by +2.5/+1.4. Con-versely, compared with LA-MOTR, which exhibits strong detection performance, PI-MOT achieves comparable detec-tion accuracy while improving AssA/IDF1 by +1.1/+2.2. These results indicate that PI-MOT achieves a favorable balance between detection accuracy and identity association under highly ambiguous motion scenarios. 
+
+Comparison on SportsMOT Tab. 2 presents the evalu-ation on the SportsMOT benchmark, which involves rapid camera motion and highly similar player appearances. Under these challenging scenarios, PI-MOT achieves consistently strong tracking performance across both training settings. In the train setting, PI-MOT achieves the best overall per-formance with 75.0 HOTA, 87.4 DetA, and 64.5 AssA, surpassing previous TBQ trackers by clear margins. In the 
+
+train+val setting, PI-MOT further improves to 77.0 HOTA and achieves the best performance across nearly all evalua-tion metrics. Notably, in the train setting, PI-MOT already rivals or exceeds several methods trained with the larger train+val 
+
+split. This observation is consistent with its favorable learn-ing efficiency, which is further examined through controlled experiments in Sec. 4.4. 
+
+Comparison on MOT20 Tab. 3 reports the evaluation on the extremely crowded MOT20 benchmark, where compar-atively few TBQ trackers report competitive results due to the dense pedestrians and limited scene diversity. PI-MOT achieves the best overall performance among TBQ methods across all reported metrics. In particular, compared with TBDQ-Net, PI-MOT improves HOTA from 60.2 to 62.5 and IDF1 from 72.9 to 76.6, while simultaneously reducing FP, FN, and IDSW. These results demonstrate that the proposed structural regularization generalizes effectively from highly dynamic motion scenarios to densely crowded environments with limited data. 
+
+4.4. Learning and Computational Efficiency 
+
+Beyond final tracking accuracy, we examine data effi-ciency and convergence speed, together with the computa-tional cost of the complete framework. 
+
+Analysis of Data Efficiency To further evaluate the data efficiency of PI-MOT, we compare the affinity-driven base-line and the full framework under varying training data proportions on DanceTrack. For each proportion, we retain 
+
+Jia et al.: Preprint submitted to Elsevier Page 7 of 15 Table 2 Comparison on the SportsMOT test set. The evaluation is stratified into two regimes: Setting I utilizes only the training set (train ), while Setting II combines the training and validation sets ( train+val ). All other notations are consistent with those presented in Tab. 1. 
+
+Methods Year HOTA ↑ DetA ↑ AssA ↑ MOTA ↑ IDF1 ↑
+
+Setting I: train 
+
+ByteTrack ∗ [3] 2022 62.8 77.1 51.2 94.1 69.8 OC-SORT ∗ [4] 2023 71.9 86.4 59.8 94.5 72.2 ETTrack ∗ [46] 2024 72.2 ::: 
+
+86.9 60.1 94.9 72.5 MambaMOT ∗ [47] 2025 71.3 86.7 58.6 94.9 71.1 MeMOTR [33] 2023 70.0 83.1 59.1 91.5 71.4 SambaMOTR [48] 2025 69.8 82.2 59.4 90.3 71.9 MOTIP [11] 2025 71.9 83.4 +4 .0 62.0 92.9 +2 .4 ::: 
+
+75.0 LA-MOTR [35] 2025 ::: 
+
+72.4 86.6 61.8 +2 .7 95.6 73.3 +2 .5
+
+TBDQ-Net ∗ [12] 2026 72.1 82.8 +4 .6 ::: 
+
+62.8 89.5 +5 .8 72.9 
+
+PI-MOT ∗ ours 75.0 87.4 64.5 ::: 
+
+95.3 75.8 
+
+Setting II: train+val 
+
+ByteTrack ∗ [3] 2022 64.1 78.5 52.3 95.9 71.4 OC-SORT ∗ [4] 2023 73.7 88.5 61.5 96.5 74.0 MixSORT ∗ [39] 2023 74.1 88.5 62.0 96.5 74.4 ETTrack ∗ [46] 2024 74.3 ::: 
+
+88.8 62.1 ::: 
+
+96.8 74.5 MOTIP [11] 2025 75.2 86.5 +2 .7 65.4 96.1 +0 .9 78.2 
+
+TBDQ-Net ∗ [12] 2026 ::: 
+
+75.5 85.9 +3 .3 ::: 
+
+66.5 92.9 +4 .1 76.1 
+
+PI-MOT ∗ ours 77.0 89.2 66.6 97.0 ::: 
+
+77.6 
+
+Table 3 Comparison on the MOT20 test set. Scores marked in bold and :::::::: 
+
+underwave are the best and second-best among TBQ methods. All other notations are consistent with those presented in Tab. 1. 
+
+Methods Year HOTA ↑ MOTA ↑ IDF1 ↑ FP ↓ FN ↓ IDSW ↓
+
+ByteTrack ∗ [3] 2022 61.3 77.8 75.2 26249 87594 1223 OC-SORT ∗ [4] 2023 62.4 75.9 76.4 20,218 103,791 938 MSPNet [50] 2024 – 75.9 74.4 26,532 96,909 1,194 GLMB [51] 2024 54.2 67.7 67.3 29,597 134,534 2,911 OFTrack ∗ [24] 2025 61.9 75.3 74.7 – – –OTTrack ∗ [17] 2025 62.3 76.1 76.2 20,700 101,900 1070 PlugTrack ∗ [20] 2026 61.8 76.4 75.2 – – –ASDTracker ∗ [52] 2026 62.5 76.5 76.3 – 88,125 1,247 MeMOT [32] 2022 54.1 63.7 66.1 47,882 137,983 1,938 CO-MOT [10] 2025 57.5 60.1 70.5 – – –TBDQ-Net ∗ [12] 2026 ::: 
+
+60.2 ::: 
+
+72.2 ::: 
+
+72.9 ::::: 
+
+30,950 :::::: 
+
+111,869 :::: 
+
+1,200 
+
+PI-MOT ∗ ours 62.5 73.8 76.6 25,717 108,792 1,147 
+
+the first 25%, 50%, 75%, or 100% of frames from every train-ing sequence, preserving sequence coverage and temporal order. Both configurations use the same subset and the same total number of training epochs. Each epoch traverses the corresponding subset once, so the actual number of updates per epoch decreases with the subset size. As summarized in Tab. 4, PI-MOT maintains competi-tive tracking performance even under substantially reduced supervision. Notably, when trained with only 25% of the training data, PI-MOT still achieves 64.0 HOTA on the validation set and 67.6 HOTA on the official test set. Fur-thermore, the performance gap between the two models 
+
+Table 4 Data efficiency under reduced training data. Validation results compare PI-MOT with the affinity-driven baseline on the DanceTrack validation set; test results report PI-MOT on the official test set. Subscripts indicate gains over the baseline at the same data proportion. 
+
+Data (%) Baseline (val) PI-MOT (val) PI-MOT (test) HOTA DetA AssA HOTA DetA AssA HOTA DetA AssA 100 59.3 76.2 46.4 66 .9+7 .6 79 .2+3 .0 56 .7+10 .3 70.7 83.3 60.1 75 57.3 75.5 43.7 66 .0+8 .7 79 .2+3 .7 55 .2+11 .5 70.2 82.6 59.7 50 55.5 73.1 42.3 65 .2+9 .7 78 .2+5 .1 54 .6+12 .3 68.7 82.1 57.6 25 50.3 67.3 37.8 64 .0+13 .7 77 .7+10 .4 52 .9+15 .1 67.6 81.9 55.8 
+
+Jia et al.: Preprint submitted to Elsevier Page 8 of 15 1 2 3 4 5 6 7 8 9 10 11 12 
+
+> Epoch
+> 20 30 40 50 60
+> HOTA
+> Convergence Speed
+> Baseline Ours
+
+Figure 3: Convergence speed comparison between the base-line and PI-MOT on the DanceTrack validation set. Solid lines with circular markers represent PI-MOT, and dashed lines with square markers denote the baseline. Different colors indicate varying proportions of utilized training data. 
+
+Table 5 Computational efficiency comparison with representative TBQ methods. ‘Params’ count trainable weights in millions. Training time represents the duration on DanceTrack under the listed hardware configurations. Values are sourced from original publications, whereas the value marked by † is reproduced using the official implementation. FPS is evaluated on one NVIDIA RTX 4090 GPU with FP32 precision.                         
+
+> Methods Params (M) Training Time GPUs FPS MOTIP [11] 58.9 36h 8×4090 14.4 CO-MOT [10] 41.7 125h †2×4090 14.9 LA-MOTR [35] 50.3 ––12.9 TBDQ-Net [12] 8.5 22h 2×4090 22.0 PI-MOT (ours) 8.9 24.8h 2×4090 21.8
+
+widens as the training data decreases, expanding from a 7.6-point lead in HOTA using the full dataset to 13.7 points under the 25% setting, alongside a 15.1-point gain in AssA. These results suggest that introducing lightweight structural regularization reduces the reliance on extensive training data for learning complex motion patterns. 
+
+Analysis of Convergence Speed We further compare the convergence curves of PI-MOT and the affinity-driven base-line under varying training data proportions. Fig. 3 presents the validation HOTA across training epochs on DanceTrack. The horizontal axis denotes epochs over the corresponding subset; comparisons across different proportions therefore also involve different numbers of optimization steps per epoch. At each data proportion, PI-MOT reaches compet-itive performance in fewer epochs than the baseline. This advantage becomes more pronounced as the training data decreases. Notably, even with only 25% of the training data, PI-MOT reaches the best HOTA level of the full-data base-line. These observations suggest that structural regulariza-tion provides effective guidance during interaction learning, accelerating convergence even with limited supervision. 
+
+Table 6 Ablation study of the proposed components.                    
+
+> PLM QBAA RMC HOTA DetA AssA 59.3 76.2 46.4
+> ✓62.3 79.0 49.4
+> ✓✓65.4 78.9 54.3
+> ✓✓✓66.9 79.2 56.7
+
+Computational Efficiency Comparison Tab. 5 summa-rizes the model size, training time, and inference speed of representative TBQ trackers. PI-MOT contains 8.9M train-able parameters, achieves an inference speed of 21.8 FPS, and requires 24.8 training hours on two RTX 4090 GPUs. Compared with larger TBQ frameworks such as MOTIP, CO-MOT, and LA-MOTR, PI-MOT remains substantially more compact while maintaining competitive inference effi-ciency. Together with the tracking results in Tabs. 1-3, these results demonstrate a favorable balance between tracking performance and computational cost. 
+
+4.5. Ablation Studies 
+
+Ablation Configurations. We detail the component set-tings of the affinity-driven baseline introduced in Sec. 4.2. Relative to full PI-MOT, this configuration (1) removes the proximity-guided spatial bias 𝐁 𝑔𝑒𝑜 from all interaction matrices; (2) replaces QBAA’s bidirectional normalization with standard row-wise softmax attention; and (3) replaces confidence-guided state compensation with uniform addi-tion, 𝐓 𝑢 𝑡 = 𝐓 𝑣𝑖𝑠 𝑡 + 𝐇 𝑡 −1 ; historical memory is initialized with the query embedding when the track is confirmed and re-mains unchanged throughout its lifetime. This configuration provides the starting point for the progressive component analysis in Tab. 6. 
+
+Component Analysis To evaluate the contribution of each proposed module, we progressively integrate PLM, QBAA, and RMC into the baseline framework, as summarized in Tab. 6. Introducing PLM immediately improves the over-all tracking performance from 59.3 to 62.3 HOTA, with consistent gains in both detection and association accuracy. This result suggests that incorporating spatial regulariza-tion into affinity-driven interaction provides useful structural guidance in ambiguous motion scenarios. Building upon PLM, QBAA further improves HOTA from 62.3 to 65.4, with the gain mainly reflected in association accuracy (+4.9 AssA). This observation indicates that reducing ambiguous many-to-one competition is particularly beneficial for main-taining identity consistency during interaction. Equipping the framework with RMC further improves the overall per-formance to 66.9 HOTA and 56.7 AssA. Since RMC pri-marily addresses interaction ambiguity induced by temporal occlusion, the improvement is again more pronounced in association accuracy. Overall, the progressive gains across all three modules suggest that introducing complementary structural regularization into query interaction consistently benefits both detection and identity association. 
+
+Jia et al.: Preprint submitted to Elsevier Page 9 of 15 Table 7 Ablation study on the spatial decay parameter 𝜎 in Eq. (1).                              
+
+> 𝜎 HOTA DetA AssA 0.25 66.1 79.8 55.0 0.30 65.9 79.6 54.6 0.35 66.9 79.2 56.7 0.40 65.5 79.0 54.4
+> Table 8 Different Strategies for Historical Memory Update.
+> History Update Weights HOTA DetA AssA
+> 𝑤 base 65.2 79.7 53.5
+> 𝐜 65.2 79.9 53.3
+> 𝑤 base ⋅𝐜 66.9 79.2 56.7
+
+Analysis of the Spatial Decay Parameter We further investigate the impact of the spatial decay parameter 𝜎 in Eq. (1), which controls the spatial decay rate of the prox-imity modulation. As shown in Tab. 7, smaller values of 𝜎 
+
+impose a more restrictive spatial bias. Although these set-tings slightly improve detection accuracy, they also suppress flexible association across larger inter-frame displacements, leading to inferior association performance. In contrast, ex-cessively large 𝜎 weakens the spatial regularization effect and introduces noisier long-range interactions during asso-ciation, resulting in performance degradation across both DetA and AssA. Setting 𝜎 to 0.35 achieves the best balance between spatial selectivity and interaction flexibility, yield-ing the highest overall tracking performance. Notably, this configuration is kept fixed across all evaluation benchmarks without dataset-specific tuning, suggesting that the proposed spatial modulation generalizes well across different tracking scenarios. 
+
+Analysis of Memory Update Strategy Beyond regulating state integration under ambiguous interaction, the endoge-nous confidence vector 𝐜 also governs the historical-memory update. Tab. 8 compares different memory update strate-gies while keeping the rest of the framework unchanged. Here, 𝑤 base is fixed to 0.3 across all experiments. Since the memory mechanism mainly affects temporal occlusion handling, its impact is primarily reflected in association accuracy. Using only the static momentum 𝑤 base yields limited association performance, suggesting that a fixed update rate cannot adapt to changes in interaction reliability. Conversely, using 𝐜 alone can produce overly aggressive updates when reciprocal support is high, weakening stable long-term accumulation. Combining the static base rate with the confidence modulation 𝑤 base ⋅ 𝐜 achieves the best overall performance, reaching 56.7 AssA. This suggests that balanc-ing stable long-term accumulation with adaptive reliability-aware updates is beneficial for maintaining temporal identity consistency. 
+
+4.6. Mechanism Analysis 
+
+In addition to standard ablations, we examine how the proposed modules shape query interaction and analyze the conditions under which the encoded structural regularities remain informative. 
+
+Analysis of PLM To examine how PLM influences query interaction, we analyze the relationship between attention weights and box overlap, as shown in Fig. 4. The baseline distributes attention across a broad range of overlap levels, including weakly overlapping candidates. After introducing PLM, attention weights become more concentrated around spatially compatible candidates and exhibit clearer align-ment with box IoU. These observations suggest that PLM guides interaction toward spatially feasible regions and re-duces responses to spatially implausible candidates. 
+
+Analysis of QBAA To examine whether QBAA alleviates ambiguous many-to-one competition during interaction, we analyze the column distributions of the aggregation weights used by the PLM and PLM+QBAA settings. Each column represents the responses of competing track queries to the same detection. For analysis, each column is normalized across track queries. We measure three statistics: normalized Column Entropy, which quantifies response dispersion and is normalized by the logarithm of the number of track queries; Top-1 Margin, which measures the difference be-tween the largest and second-largest normalized responses; and Multi-peak Ratio, which measures the fraction of detec-tion columns in which at least two responses reach 50% of the maximum response in that column. As shown in Tab. 9, introducing QBAA substantially reduces the column entropy while increasing the Top-1 mar-gin. Meanwhile, the multi-peak ratio consistently decreases, indicating that fewer detections are simultaneously assigned strong responses by multiple competing tracks. These ob-servations suggest that QBAA encourages clearer and less ambiguous interaction patterns during target association. 
+
+Analysis of RMC To examine how RMC regulates state updating when track–detection interaction becomes unreli-able, we visualize a representative occlusion–recovery case in Fig. 5. During frames 361–373, ID 6 becomes fully occluded and later reappears with severe overlap with ID 1, producing ambiguous interaction responses between tracks and detections. Without RMC, the tracker fails to recover the occluded identity and eventually produces an ID switch. With RMC, the interaction confidence derived from 𝐌 𝑡 
+
+decreases as reciprocal support weakens and gradually re-covers as the two identities become distinguishable. RMC accordingly increases reliance on historical memory during ambiguous interaction, helping preserve identity continuity through the occlusion interval in this case. 
+
+Boundary Analysis PI-MOT encodes structural regulari-ties to guide learnable query interaction, but their benefits may diminish under extreme tracking conditions. Inaccu-rate localization or abrupt displacement may weaken spatial discrimination or favor an incorrect candidate; when all candidates have zero overlap, the IoU-based bias provides no additional cue for distinguishing among them. Reciprocal        
+
+> Jia et al.: Preprint submitted to Elsevier Page 10 of 15 0.0 0.2 0.4 0.6 0.8 1.0
+> IoU
+> 0.0 0.2 0.4 0.6 0.8 1.0
+> Mean Attention Weight
+> Baseline Baseline + PLM
+
+Figure 4: Mean attention weights with respect to box IoU on the DanceTrack validation set. The weights are derived from the track–detection interaction logits. Compared with the baseline, PLM produces clearer alignment between interaction strength and spatial overlap, indicating reduced responses to spatially implausible candidates during query interaction. 
+
+Table 9 Analysis of QBAA on the DanceTrack validation set. Lower normalized column entropy indicates less dispersed responses across competing track queries, a larger Top-1 margin reflects clearer separation between the dominant and competing responses, and a lower Multi-peak Ratio indicates fewer detection columns strongly shared by multiple tracks.             
+
+> Setting Column Entropy ↓Top-1 Margin ↑Multi-peak Ratio ↓
+> PLM 0.229 0.758 0.097 PLM + QBAA 0.112 0.842 0.085
+
+support helps regulate competition but does not establish identity correctness. Incorrect correspondences may there-fore receive strong interaction support and contaminate track memory. Persistent low confidence may also limit memory updates, leaving the stored state outdated. To systematically assess the robustness of the proposed structural regularization, we progressively weaken tempo-ral continuity of identities through frame subsampling. As shown in Tab. 10, we evaluate PI-MOT and the affinity-driven baseline on the DanceTrack validation set using sam-pling strides 𝑠 ∈ {1 , 2, 4, 6, 8, 10} , corresponding to input frame rates of 20∕ 𝑠 FPS. Starting from the first frame, we retain one frame every 𝑠 frames and consistently reindex the images and GT annotations. For each tracker, the check-point trained under the standard 20-FPS protocol is fixed across all sampling strides, without retraining. Tracking is rerun on each sampled sequence and evaluated against its corresponding GT. All inference hyperparameters, including track-lifecycle settings, remain unchanged. As the input frame rate decreases, the mean GT IoU falls from 0.91 to 0.60, indicating progressively weaker spatial continuity. PI-MOT maintains HOTA between 66.2 and 67.1 at 5–20 FPS, followed by a more pronounced decline under sparser observations. Its advantage over the baseline generally narrows: the HOTA and AssA gains decrease from 7.6 and 10.3 points at 20 FPS to 2.8 and 3.3 points at 2 FPS, respectively. Despite this tenfold reduction in observation frequency, PI-MOT retains positive HOTA and AssA gains across all tested settings. The narrowing performance gap is consistent with the reduced informativeness of spatial conti-nuity under increasingly sparse observations. Together with the previous multi-benchmark comparisons, these findings 
+
+Table 10 Tracking performance under temporal subsampling on the DanceTrack validation set. GT IoU denotes the mean box overlap of the same identity in consecutive sampled frames. Subscripts indicate absolute improvements over the affinity-driven baseline.                                                           
+
+> Sampling condition Baseline PI-MOT Stride FPS GT IoU HOTA DetA AssA HOTA DetA AssA 120.00 0.91 59.3 76.2 46.4 66 .9+7 .679 .2+3 .056 .7+10 .3
+> 210.00 0.85 59.4 75.9 46.7 67 .1+7 .779 .3+3 .456 .9+10 .2
+> 45.00 0.76 60.6 74.2 49.7 66 .2+5 .677 .4+3 .256 .9+7 .2
+> 63.33 0.69 59.2 71.7 49.0 62 .5+3 .375 .5+3 .851 .9+2 .9
+> 82.50 0.64 57.1 69.7 46.9 59 .8+2 .772 .2+2 .549 .6+2 .7
+> 10 2.00 0.60 52.3 67.4 40.7 55 .1+2 .869 .1+1 .744 .0+3 .3
+
+Jia et al.: Preprint submitted to Elsevier Page 11 of 15 w/o RMC          
+
+> Full version
+> Before occlusion ID 6 is fully occluded ID 6 reappears but heavily overlaps with ID 1
+> ID 6 and ID 1 start to separate
+> Occlusion
+> Interval Recovery Before Occlusion
+> ID Switch 356
+> 356 366
+> 366 373
+> 373 376
+> 376 Figure 5: Temporal analysis of RMC under severe occlusion on the DanceTrack validation set. ID 6 becomes occluded around frame 361 and reappears near frame 373 with severe overlap with ID 1. The upper and lower rows show the results without RMC and with the full model, respectively. The curves report the interaction confidence 𝐜 𝑡 of the full model (Eq. (5)). The full model preserves identity continuity in this case, whereas removing RMC results in an ID switch.
+
+support the practical value of encoding task-specific regu-larities as guidance for learnable interaction across diverse tracking conditions. 
+
+4.7. Qualitative Analysis 
+
+We further visualize several representative challenging cases on DanceTrack in Fig. 6. Under severe occlusion and dense interactions, missing or unreliable observations often cause the baseline tracker to gradually drift toward incorrect targets, eventually leading to ambiguous competition, ID switches, and failed target recovery during reappearance. In contrast, PI-MOT exhibits more reliable identity con-tinuity across representative challenging cases and remains more robust under long-term occlusion and heavy target overlap. These observations are consistent with the proposed structural regularization mechanisms for interaction modu-lation and reliability-aware temporal compensation. 
+
+4.8. Discussion and Limitations 
+
+The structural regularities encoded by PI-MOT arise from broadly applicable assumptions about object motion and identity association, but their effectiveness depends on the informativeness of the underlying cues. As illustrated by the temporal subsampling results in Tab. 10, the additional gains from structural regularization gradually diminish as inter-frame continuity weakens, yet remain positive even under substantially reduced observation frequencies. PI-MOT is also affected by upstream detection errors. The proposed interaction regularization improves associ-ation using standard detector outputs without relying on detector-specific enhancement, but it is not designed to recover persistently missed detections or correct systemat-ically biased boxes. In addition, the interaction confidence 𝐜 
+
+summarizes instantaneous reciprocal support. It can regulate state updates under transient interaction ambiguity, but per-sistent, mutually supported incorrect correspondences may still produce high confidence because longer-term uncer-tainty is not explicitly modeled. Future work could extend confidence estimation with longer-range temporal consis-tency and improve robustness to persistent detection errors. 
+
+## 5. Conclusion 
+
+This work investigates how task-specific structural reg-ularities can guide query interaction in tracking-by-query multi-object tracking. We reformulate query interaction as a structurally regularized information-routing process and introduce PI-MOT, which jointly regularizes the spatial se-lectivity, competitive structure, and temporal integration of observation information. This formulation preserves soft and differentiable interaction while promoting more reliable identity-oriented information routing. Experiments on DanceTrack, SportsMOT, and MOT20 demonstrate strong tracking performance. Further analy-ses show improved data efficiency and faster convergence,                      
+
+> Jia et al.: Preprint submitted to Elsevier Page 12 of 15 Occlusion Ambiguous Competition ID Switch
+> Occlusion Ambiguous Competition FN Target #11
+> FN
+> Ambiguous Competition ID Switch & FN
+> Target #3 & #7
+> Target #6 & #10 & #22 Occlusion
+> FN FN
+> 918
+> 918 914
+> 914
+> 911
+> 911
+> 908
+> 908
+> 52 56 59 62
+> 52 56 59 62
+> 150 154 158 162
+> 150 154 158 162
+
+Figure 6: Qualitative analysis of representative challenging cases on DanceTrack. The first row of each case corresponds to the baseline, and the second row shows the results of PI-MOT. 
+
+while computational comparisons indicate modest overhead. Mechanism analyses confirm that the proposed components reshape query interaction in their intended directions. Con-trolled temporal-subsampling evaluation characterizes the operating boundary of the framework: PI-MOT remains advantageous across a tenfold reduction in observation fre-quency, although its additional benefit gradually narrows when inter-frame continuity is severely weakened. Overall, these findings demonstrate the value of integrating task-specific structural regularities into data-driven interaction learning, providing a practical direction for more robust and efficient end-to-end tracking. 
+
+## Acknowledgements 
+
+We are grateful for the support of the National Natural Science Foundation of China (No. 62271143), the Frontier Technologies R&D Program of Jiangsu (No.BF2024060), and the Big Data Computing Center of Southeast University. 
+
+## Declaration of Generative AI 
+
+During the preparation of this work, the authors used ChatGPT to refine the academic phrasing, improve the over-all grammatical structure of the manuscript, and ensure correct spelling and formatting. After using this tool, the au-thors thoroughly reviewed and edited the content as needed and take full responsibility for the ultimate content of the publication. 
+
+Jia et al.: Preprint submitted to Elsevier Page 13 of 15 References 
+
+[1] Yihan Hu, Jiazhi Yang, Li Chen, Keyu Li, Chonghao Sima, Xizhou Zhu, Siqi Chai, Senyao Du, Tianwei Lin, Wenhai Wang, Lewei Lu, Xiaosong Jia, Qiang Liu, Jifeng Dai, Yu Qiao, and Hongyang Li. Planning-oriented autonomous driving. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition ,2023. [2] Yu-Yung Kao, Po-Yung Chou, and Cheng-Hung Lin. SRITrack: On-line multi-object tracking for sports broadcasting with re-entry iden-tity enhancement. Expert Systems with Applications , page 132499, 2026. [3] Yifu Zhang, Peize Sun, Yi Jiang, Dongdong Yu, Fucheng Weng, Zehuan Yuan, Ping Luo, Wenyu Liu, and Xinggang Wang. ByteTrack: Multi-object tracking by associating every detection box. In European Conference on Computer Vision , pages 1–21. Springer, 2022. [4] Jinkun Cao, Jiangmiao Pang, Xinshuo Weng, Rawal Khirodkar, and Kris Kitani. Observation-Centric SORT: Rethinking SORT for robust multi-object tracking. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , pages 9686–9696, 2023. [5] Mingzhan Yang, Guangxin Han, Bin Yan, Wenhua Zhang, Jinqing Qi, Huchuan Lu, and Dong Wang. Hybrid-SORT: Weak cues matter for online multi-object tracking. In Proceedings of the AAAI Conference on Artificial Intelligence , volume 38, pages 6504–6512, 2024. [6] Fangao Zeng, Bin Dong, Yuang Zhang, Tiancai Wang, Xiangyu Zhang, and Yichen Wei. MOTR: End-to-end multiple-object tracking with transformer. In European Conference on Computer Vision , pages 659–675. Springer, 2022. [7] Tianyu Zhu, Markus Hiller, Mahsa Ehsanpour, Rongkai Ma, Tom Drummond, Ian Reid, and Hamid Rezatofighi. Looking beyond two frames: End-to-end multi-object tracking using spatial and temporal transformers. IEEE Transactions on Pattern Analysis and Machine Intelligence , 45(11):12783–12797, 2022. [8] Tim Meinhardt, Alexander Kirillov, Laura Leal-Taixe, and Christoph Feichtenhofer. TrackFormer: Multi-object tracking with transformers. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , pages 8844–8854, 2022. [9] Yuang Zhang, Tiancai Wang, and Xiangyu Zhang. MOTRv2: Bootstrapping end-to-end multi-object tracking by pretrained object detectors. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , pages 22056–22065, 2023. [10] Feng Yan, Weixin Luo, Yujie Zhong, Yiyang Gan, and Lin Ma. CO-MOT: Boosting end-to-end transformer-based multi-object tracking via coopetition label assignment and shadow sets. In International Conference on Learning Representations , 2025. [11] Ruopeng Gao, Ji Qi, and Limin Wang. Multiple object tracking as id prediction. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , pages 27883–27893, 2025. [12] Shukun Jia, Shiyu Hu, Yichao Cao, Feng Yang, Xin Lu, and Xiaobo Lu. Tracking by detection and query: An efficient end-to-end frame-work for multi-object tracking. Pattern Recognition , 179:113552, 2026. [13] Kyujin Shim, Kangwook Ko, Yujin Yang, and Changick Kim. Focus-ing on tracks for online multi-object tracking. In Proceedings of the Computer Vision and Pattern Recognition Conference , pages 11687– 11696, 2025. [14] Alex Bewley, Zongyuan Ge, Lionel Ott, Fabio Ramos, and Ben Upcroft. Simple online and realtime tracking. In 2016 IEEE International Conference on Image Processing (ICIP) , pages 3464– 3468. IEEE, 2016. [15] Yanchao Wang, Dawei Zhang, Run Li, Zhonglong Zheng, and Minglu Li. PD-SORT: Occlusion-robust multi-object tracking using pseudo-depth cues. IEEE Transactions on Consumer Electronics , 2025. [16] Yaoqi Hu, Axi Niu, Jinqiu Sun, Yu Zhu, Qingsen Yan, Wei Dong, Marcin Woźniak, and Yanning Zhang. Dynamic center point learning for multiple object tracking under severe occlusions. Knowledge-Based Systems , 300:112130, 2024. [17] Mengzhen Li, Yukuan Zhang, Yunhua Jia, and Yang Yang. Advanc-ing multi-object tracking through occlusion-awareness and trajectory optimization. Knowledge-Based Systems , 310:112930, 2025. [18] Xinling Zhang, Huijuan Zhao, Shuangjiang He, and Yu Li. REAL-SORT: Relation-aware for real-time multiple object tracking. 
+
+Knowledge-Based Systems , 337:115373, 2026. [19] Songbo Gu, Miaohui Zhang, Qiyang Xiao, and Wentao Shi. Cas-caded matching based on detection box area for multi-object tracking. 
+
+Knowledge-Based Systems , 299:112075, 2024. [20] Seungjae Kim, SeungJoon Lee, and MyeongAh Cho. PlugTrack: Multi-perceptive motion analysis for adaptive fusion in multi-object tracking. In Proceedings of the AAAI Conference on Artificial Intelligence , volume 40, pages 5709–5716, 2026. [21] Weiyi Lv, Yuhang Huang, Ning Zhang, Ruei-Sung Lin, Mei Han, and Dan Zeng. Diffmot: A real-time diffusion-based multiple object tracker with non-linear prediction. In 2024 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 19321– 19330. IEEE, 2024. [22] Zheng Qin, Le Wang, Sanping Zhou, Panpan Fu, Gang Hua, and Wei Tang. Towards generalizable multi-object tracking. In 2024 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 18995–19004. IEEE, 2024. [23] Yukuan Zhang, Housheng Xie, Yunhua Jia, Jingrui Meng, Meng Sang, Junhui Qiu, Shan Zhao, and Yang Yang. AIPT: Adaptive information perception for online multi-object tracking. Knowledge-Based Systems , 285:111369, 2024. [24] Zikai Song, Run Luo, Lintao Ma, Ying Tang, Yi-Ping Phoebe Chen, Junqing Yu, and Wei Yang. Temporal coherent object flow for multi-object tracking. In Proceedings of the AAAI Conference on Artificial Intelligence , volume 39, pages 6978–6986, 2025. [25] Mehdi Miah, Guillaume-Alexandre Bilodeau, and Nicolas Saunier. Learning data association for multi-object tracking using only coor-dinates. Pattern Recognition , 160:111169, 2025. [26] Junwen Zhang, Xiaolong Zhang, Ziqi Zhu, and Chunhua Deng. Heterogeneous graph network for online multiple object tracking. 
+
+Knowledge-Based Systems , 326:114072, 2025. [27] Chongwei Liu, Haojie Li, Zhihui Wang, and Rui Xu. Is a pure transformer effective for separated and online multi-object tracking? 
+
+ACM Transactions on Multimedia Computing, Communications and Applications , 21(12):1–21, 2025. [28] Lifan Jiang, Zhihui Wang, Siqi Yin, Guangxiao Ma, Peng Zhang, and Boxi Wu. ConsistencyTrack: A robust multi-object tracker with a generation strategy of consistency model. Pattern Recognition , page 112225, 2025. [29] Yanchao Wang, Run Li, Dawei Zhang, Minglu Li, Jinli Cao, and Zhonglong Zheng. CATrack: Condition-aware multi-object tracking with temporally enhanced appearance features. Knowledge-Based Systems , 308:112760, 2025. [30] Rui Li, Baopeng Zhang, Wei Liu, Zhaoyang Li, Jack Fan, Zhu Teng, and Jianping Fan. HCgNet: A hierarchical context-guided network for multi-object tracking. Knowledge-Based Systems , 297:111859, 2024. [31] Jiaqi Zhong, Huaming Qian, and Peng Ding. A robust multi-object tracking framework based on local feature matching and dynamic feature exchange. Knowledge-Based Systems , 347:116288, 2026. [32] Jiarui Cai, Mingze Xu, Wei Li, Yuanjun Xiong, Wei Xia, Zhuowen Tu, and Stefano Soatto. MeMOT: Multi-object tracking with memory. In 
+
+Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , pages 8090–8100, 2022. [33] Ruopeng Gao and Limin Wang. MeMOTR: Long-term memory-augmented transformer for multi-object tracking. In Proceedings of the IEEE/CVF International Conference on Computer Vision , pages 9901–9910, 2023. [34] Yuqing Shao, Yuchen Yang, Rui Yu, Weilong Li, Xu Guo, Huaicheng Yan, Wei Wang, and Xiao Sun. From detection to association: Learning discriminative object embeddings for multi-object tracking. In CVPR , 2026. [35] Peng Wang, Yongcai Wang, Hualong Cao, Wang Chen, and Deying Li. LA-MOTR: End-to-end multi-object tracking by learnable asso-ciation. In Proceedings of the IEEE/CVF International Conference on Computer Vision , pages 12438–12448, 2025. 
+
+Jia et al.: Preprint submitted to Elsevier Page 14 of 15 [36] Wen Guo, Pengfei Zhao, Zongmeng Wang, Yufan Hu, and Junyu Gao. Dual-level adaptation for multi-object tracking: Building test-time calibration from experience and intuition. arXiv preprint arXiv:2603.21629 , 2026. [37] Shiyu Hu, Xin Zhao, Lianghua Huang, and Kaiqi Huang. Global in-stance tracking: Locating target more like humans. IEEE Transactions on Pattern Analysis and Machine Intelligence , 45(1):576–592, 2023. [38] Peize Sun, Jinkun Cao, Yi Jiang, Zehuan Yuan, Song Bai, Kris Kitani, and Ping Luo. DanceTrack: Multi-object tracking in uniform appear-ance and diverse motion. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , pages 20993–21002, 2022. [39] Yutao Cui, Chenkai Zeng, Xiaoyu Zhao, Yichun Yang, Gangshan Wu, and Limin Wang. SportsMOT: A large multi-object tracking dataset in multiple sports scenes. In Proceedings of the IEEE/CVF International Conference on Computer Vision , pages 9921–9931, 2023. [40] P Dendorfer. MOT20: A benchmark for multi object tracking in crowded scenes. arXiv preprint arXiv:2003.09003 , 2020. [41] Shuai Shao, Zijian Zhao, Boxun Li, Tete Xiao, Gang Yu, Xiangyu Zhang, and Jian Sun. Crowdhuman: A benchmark for detecting human in a crowd. arXiv preprint arXiv:1805.00123 , 2018. [42] Jonathon Luiten, Aljosa Osep, Patrick Dendorfer, Philip Torr, An-dreas Geiger, Laura Leal-Taixé, and Bastian Leibe. HOTA: A higher order metric for evaluating multi-object tracking. International Journal of Computer Vision , 129:548–578, 2021. [43] Ergys Ristani, Francesco Solera, Roger Zou, Rita Cucchiara, and Carlo Tomasi. Performance measures and a data set for multi-target, multi-camera tracking. In European Conference on Computer Vision ,pages 17–35. Springer, 2016. [44] Keni Bernardin and Rainer Stiefelhagen. Evaluating multiple object tracking performance: the CLEAR MOT metrics. EURASIP Journal on Image and Video Processing , 2008:1–10, 2008. [45] Zheng Ge, Songtao Liu, Feng Wang, Zeming Li, and Jian Sun. YOLOX: Exceeding yolo series in 2021. arXiv preprint arXiv:2107.08430 , 2021. [46] Xudong Han, Nobuyuki Oishi, Yueying Tian, Elif Ucurum, Rupert Young, Chris Chatwin, and Philip Birch. ETTrack: enhanced tempo-ral motion predictor for multi-object tracking. Applied Intelligence ,55:1–17, 2025. [47] Hsiang-Wei Huang, Cheng-Yen Yang, Wenhao Chai, Zhongyu Jiang, and Jenq-Neng Hwang. MambaMOT: State-space model as motion predictor for multi-object tracking. ICASSP 2025 - 2025 IEEE International Conference on Acoustics, Speech and Signal Processing (ICASSP) , 2025. [48] Mattia Segu, Luigi Piccinelli, Siyuan Li, Yung-Hsu Yang, Luc Van Gool, and Bernt Schiele. Samba: Synchronized set-of-sequences modeling for multiple object tracking. In International Conference on Learning Representations , volume 2025, pages 30057–30070, 2025. [49] Pan Liao, Feng Yang, Di Wu, Wenhui Zhao, Jinwen Yu, and Ding-wen Zhang. DecoderTracker: Decoder-only end-to-end method for multiple-object tracking. Pattern Recognition , 177:113242, 2026. [50] Yujin Zheng, Hang Qi, Lei Li, Shan Li, Yan Huang, Chu He, and Dingwen Wang. Motion-guided and occlusion-aware multi-object tracking with hierarchical matching. Pattern Recognition , 151: 110369, 2024. [51] Linh Van Ma, Tran Thien Dat Nguyen, Changbeom Shim, Du Yong Kim, Namkoo Ha, and Moongu Jeon. Visual multi-object tracking with re-identification and occlusion handling using labeled random finite sets. Pattern Recognition , 156:110785, 2024. [52] Yueying Wang, Chenyang Yan, Cairong Zhao, Weidong Zhang, and Dan Zeng. ASDTracker: Adaptively sparse detection with attention-guided refinement for efficient multi-object tracking. IEEE Transac-tions on Image Processing , 35:1993–2006, 2026. 
+
+Jia et al.: Preprint submitted to Elsevier Page 15 of 15

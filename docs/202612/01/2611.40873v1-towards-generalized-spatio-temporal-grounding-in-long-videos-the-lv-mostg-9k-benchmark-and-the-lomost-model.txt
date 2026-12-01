@@ -1,0 +1,4609 @@
+Towards Generalized Spatio-Temporal Grounding in Long Videos: The
+LV-MOSTG-9K Benchmark and the LOMOST Model
+Chenhe Wang1
+Linhui Xiao2,∗
+Kewei Feng1
+Kaiyuan Duan1
+Chaodong Han3
+Guoliang Chen1
+Fengquan Zhang1,∗
+1Beijing University of Posts and Telecommunications
+2Pengcheng Laboratory
+3Communication University of China
+chenhewang@bupt.edu.cn, xiaolinhui16@mails.ucas.ac.cn, zhangfq@bupt.edu.cn
+Abstract
+Given a natural language expression and a video, spatio-
+temporal video grounding (STVG) aims to identify the tem-
+poral segments and spatial locations of the described ob-
+jects. Existing benchmarks mostly focus on short videos
+or assume matching targets exist, leaving zero-target and
+multi-target scenarios in long videos underexplored.
+In
+these scenarios, existing methods still struggle with mod-
+eling target counts, achieving accurate spatio-temporal lo-
+calization, and the high cost of dense video frame encod-
+ing.
+To address these challenges, we introduce general-
+ized spatio-temporal grounding in long videos and con-
+struct the LV-MOSTG-9K benchmark. To our knowledge,
+it is the first STVG benchmark to jointly evaluate zero,
+single, and multiple target expressions in continuous 5–
+10-minute videos. It comprises 8,788 expressions across
+2,369 clips spanning films, documentaries, daily life, and
+travel, with 4.42 million bounding boxes annotated at the
+original frame rate.
+To bridge global long-video under-
+standing with fine-grained spatial localization, we pro-
+pose LOMOST, a coarse-to-fine grounding framework. LO-
+MOST first predicts the target interval and coarse anchor-
+frame boxes from sparsely sampled frames spanning the
+full video.
+Within the predicted interval, its Spatial Lo-
+calization Calibrator combines Semantic Query Contextual
+Modeling and Feature Prior Consistency Modulation, inte-
+grating query-conditioned contextual evidence with cross-
+frame feature consistency priors to refine frame-level tar-
+get boxes. We evaluate LOMOST on three STVG bench-
+marks and achieve state-of-the-art spatio-temporal ground-
+ing performance on BOSTVG and LV-MOSTG-9K. We will
+release the LOMOST code and the LV-MOSTG-9K dataset
+at https://github.com/chenhe-hehe/LOMOST.
+1. Introduction
+Spatio-temporal video grounding (STVG) identifies when
+and where referred objects appear in a video [47]. Early
+*Corresponding authors.
+Existing benchmarks
+VidSTG · Single-target dataset
+GT: 1.84 s · 30.6%
+6.01 s · Short video
+an adult man in white is speaking to adult man in red.
+0
+6.01 s
+BOSTVG · Multi-target dataset
+GT: 10.60 s · 23.0%
+46.08 s · Short video
+The elephant is drinking water, lion nearby.
+0
+46.08 s
+LV-MOSTG-9K · Long videos
+Multiple targets
+GT: 14.48 s · 4.8%
+5 min 00 s · Long video
+The bride in a white veil, the groom in a black tuxedo, and
+the priest in vestments standing together at the altar.
+0
+300.00 s
+Single target
+GT: 4.72 s · 1.3%
+6 min 09 s · Long video
+The woman speaking at the microphones with the sign
+language interpreter gesturing beside her.
+0
+369.28 s
+Zero-target Easy/Hard
+∅ No match
+5 min 00 s · Long video
+The woman sitting in the red armchair.
+0
+300.01 s
+0.4s
+2.6s
+3.60s
+4.34s
+5.6s
+6.7s
+20.0s
+26.7s
+36.56s
+40.80s
+45.0s
+59.1s
+126.08s
+128.96s
+174.5s
+216.3s
+258.2s
+50.1s
+101.56s
+103.44s
+148.9s
+193.0s
+237.1s
+281.1s
+325.2s
+42.3s
+84.5s
+126.8s
+169.1s
+211.4s
+253.7s
+297.17s
+298.80s
+Figure 1. Representative queries from VidSTG, BOSTVG, and
+LV-MOSTG-9K. Orange bars mark ground-truth intervals on
+timelines scaled to each video’s duration. Colored boxes show
+matching objects in selected frames. The two LV-MOSTG-9K
+queries with matches occupy 4.8% and 1.3% of their videos. Easy
+and hard zero-target queries both have no match.
+benchmarks such as VidSTG and HC-STVG pair each ex-
+pression with a single-object trajectory, jointly evaluat-
+ing temporal boundaries and frame-level spatial localiza-
+tion [38, 60]. DVD-ST and BOSTVG extend this setting to
+multiple objects per expression [18, 51]. When expressions
+describe actions and interactions, models must integrate
+cross-frame evidence to distinguish candidate instances and
+recover all referents.
+In the image domain, generalized referring expression
+1
+arXiv:2611.40873v1  [cs.CV]  30 Nov 2026
+
+
+comprehension and segmentation extend grounding beyond
+a single referent to variable-sized target sets, including un-
+matched expressions [14, 15, 17, 25, 42].
+Long-video understanding benchmarks such as MLVU
+and LongVideoBench assess whether models can find and
+use evidence across extended temporal contexts to answer
+questions [45, 61]. In spatio-temporal grounding, the rele-
+vant segment may last only a few seconds, while visually
+similar objects and scenes can recur elsewhere in the video.
+Existing long-video grounding benchmarks explore dif-
+ferent query formulations: VUE-STG pairs each expression
+with a single target [40], while Event-STVG uses an event
+type and occurrence index to localize specified roles [59].
+However, both assume matching targets and do not evalu-
+ate no-match recognition. Since queries in long videos may
+match zero, one, or multiple objects, evaluation should as-
+sess both no-match recognition and spatio-temporal local-
+ization of all matches.
+Inspired by GREC and its extensions to video segmenta-
+tion [8, 14, 27], we introduce generalized spatio-temporal
+grounding in long videos (GL-STVG) and construct
+the Long-Video Multi-Object Spatio-Temporal Grounding
+benchmark (LV-MOSTG-9K). Given a 5–10-minute video
+and a referring expression, the task requires rejecting un-
+matched queries or localizing all matching targets in time
+and space. Fig. 1 illustrates the zero-, single-, and multi-
+target settings with brief target intervals.
+Existing methods also struggle in this setting. Single-
+target methods such as TubeDETR, STCAT, CG-STVG,
+and TA-STVG [11, 12, 19, 49] require adaptation to rec-
+ognize unmatched queries and localize variable-sized target
+sets, while OmniTube [51] supports multi-target grounding
+in short videos without zero-target recognition in its origi-
+nal setting. Moreover, brief events and similar distractors in
+long videos degrade spatio-temporal localization, whereas
+dense full-video encoding incurs high inference cost.
+To bridge global long-video understanding with fine-
+grained spatial localization, we propose LOMOST (LOng-
+video Multi-Object Spatio-Temporal grounding), a coarse-
+to-fine grounding framework. LOMOST predicts the tar-
+get interval and coarse anchor-frame boxes from sparsely
+sampled frames spanning the full video, restricting sub-
+sequent dense localization to the predicted interval. Us-
+ing these predictions as temporal and spatial priors, its
+Spatial Localization Calibrator combines Semantic Query
+Contextual Modeling (SQCM) and Feature Prior Con-
+sistency Modulation (FPCM) for frame-level spatial re-
+finement. Visual Memory-Guided Query Refinement inte-
+grates object semantics, coarse positional cues, and visual
+memory to form queries for SQCM. SQCM uses these re-
+fined queries to evaluate candidate locations through query-
+conditioned spatial context, while FPCM modulates candi-
+date responses based on feature consistency with anchor-
+frame priors. Their scores are fused over a shared candidate
+grid, integrating contextual evidence with cross-frame fea-
+ture consistency priors. A Box Refinement Head then uses
+the fused scores and local features to update target centers
+and sizes within the predicted interval. Our contributions
+are threefold.
+• We introduce GL-STVG and construct LV-MOSTG-9K,
+a benchmark that evaluates expressions with zero, one,
+or multiple matching objects in continuous 5–10-minute
+videos.
+• We propose LOMOST, a coarse-to-fine model that uses
+sparse global sampling to predict the target interval and
+coarse anchor-frame boxes. Within that interval, its spa-
+tial localization calibrator fuses FPCM and SQCM scores,
+which guide the box refinement head.
+• We evaluate LOMOST on VidSTG, BOSTVG, and LV-
+MOSTG-9K, achieving state-of-the-art spatio-temporal
+grounding performance on BOSTVG and reaching
+30.27% m-vIoU on LV-MOSTG-9K.
+2. Related Work
+Visual
+and
+Spatio-Temporal
+Grounding.
+Image
+grounding localizes language-referred regions [6, 56, 62],
+with
+language-conditioned
+refinement
+and
+modula-
+tion [7, 46, 52, 54] and grounded pre-training [23, 26]
+supporting visual-language alignment.
+Spatio-temporal
+video grounding methods combine language with visual
+evidence across frames to predict both the target interval
+and spatial locations [37, 43].
+STGRN uses a spatio-
+temporal relation graph to model relationships between
+objects within frames and changes across frames [60].
+Among later Transformer methods, TubeDETR uses slow
+and fast branches to process frames at different sampling
+rates [49], STCAT uses a global multimodal template
+to guide predictions across frames [19], and CG-STVG
+uses instance context to capture appearance and motion
+cues [11]. Related work studies semantic-role-based video
+object grounding [34] and referring video object segmen-
+tation [35, 44]. For multi-object grounding, Ji et al. adapt
+TubeDETR and STCAT to predict multiple spatio-temporal
+tubes [18], while OmniTube uses language-guided object
+queries to localize multiple referents in a single expres-
+sion [51]. For long videos, ART-STVG processes frames
+in temporal order and uses spatial and temporal memory to
+retain past evidence for grounding [13].
+Vision-Language Models for Grounding.
+Multimodal
+language models connect language with spatial regions [4,
+24, 28, 31, 55] and pixel-level masks [21, 33].
+Refer-
+ring expressions that combine actions, spatial relations, and
+interactions require models to distinguish visually similar
+instances using language and video context.
+CurrSTVG
+builds a dataset of compositional expressions organized by
+2
+
+
+difficulty and trains a grounding model with curriculum-
+based reinforcement learning [41]. In the related task of
+referring multi-object tracking, ReferGPT uses 3D posi-
+tion and motion cues to generate object descriptions, then
+matches them to queries in a zero-shot setting [3]. STVG-
+R1 uses objects with consistent identifiers across frames
+as visual prompts and localizes targets by selecting in-
+stances [57]. Vidi2 supports video question answering and
+spatio-temporal grounding in a single model that directly
+predicts target intervals and bounding boxes [40]. Bridge-
+STG uses queries to pass semantic information from tempo-
+ral reasoning in a multimodal language model to a dedicated
+spatial decoder [39].
+Efficient Long-Video Processing.
+Visual token compres-
+sion reduces long-video processing costs. FastV and Spar-
+seVLM select tokens by attention or text relevance [5, 58];
+DivPrune promotes feature diversity [1]; VisionZip retains
+salient tokens and aggregates others [50]. FrameFusion and
+HoliTom merge similar tokens [9, 36], while SToP accounts
+for attention sinks during pruning [20]. SemVID allocates
+budgets using query relevance and frame changes, retain-
+ing object, motion, and context cues [22]. We compare five
+strategies at three retention rates to assess their effects on
+fine-grained grounding (Sec. 5.5).
+3. LV-MOSTG-9K Benchmark
+3.1. Task Definition and Design Principles
+Task definition.
+In GL-STVG, the model receives a long
+video V = {(Ii, ti)}N
+i=1 and a natural-language referring
+expression q. Here, Ii and ti denote the image and times-
+tamp of frame i, respectively, and N is the number of video
+frames. The model determines whether any object in the
+full video matches the expression and returns an empty re-
+sult if there is no match. Each expression with a match is
+associated with a single, semantically coherent target inter-
+val τ = [s, e). The model predicts the interval ˆτ = [ˆs, ˆe)
+and outputs a set of bounding boxes ˆBi = {ˆbi,j}ˆni
+j=1 for all
+visible matching objects on each evaluation frame satisfy-
+ing ˆs ≤ti < ˆe, where ˆni is the predicted number of objects
+and ˆbi,j is the j-th predicted box on frame i. The set may
+vary with target visibility and may be empty on individual
+frames. Cross-frame instance identities are optional.
+Design principles.
+LV-MOSTG-9K follows six design
+principles.
+(i) Scenario and category diversity: Videos
+span films, documentaries, and vlogs, covering people, an-
+imals, plants, vehicles, and everyday objects. (ii) Seman-
+tic richness: Expressions describe attributes, actions, state
+changes, and interactions requiring contextual understand-
+ing. (iii) Same-category instance selection: Expressions
+Table 1. Comparison of STVG benchmarks. Durations describe
+input videos or evaluation contexts.
+Benchmark
+Input duration Query targets
+VidSTG [60]
+∼28 s (mean)
+One object
+BOSTVG [51]
+∼37 s (mean)
+One or more
+VUE-STG [40]
+∼10 s–30 min One object
+Event-STVG [59] Up to 10 min
+Specified event roles
+LV-MOSTG-9K
+5–10 min
+Zero, one, or multiple
+distinguish subsets of same-category instances through spa-
+tial, appearance, action, or relational cues. (iv) Generalized
+reference: Following GREC [14], queries refer to zero, one,
+or multiple matching objects. (v) Long videos with dense
+annotations: Continuous 5–10-minute videos retain back-
+ground and distractors, with visible targets annotated at the
+original frame rate within target intervals. (vi) Temporal
+uniqueness and coherence: Each matched query identifies
+one semantically coherent interval; ambiguous queries are
+revised or excluded.
+Comparison with existing benchmarks.
+As shown in
+Tab. 1, BOSTVG evaluates queries with one or more tar-
+gets, and VUE-STG pairs each query with a single target.
+Event-STVG specifies an event by type and occurrence or-
+der and asks for its designated roles. LV-MOSTG-9K uses
+referring expressions that may match zero, one, or multiple
+objects across a continuous 5–10-minute video.
+3.2. Data Collection and Annotation
+Data collection.
+Unlike existing benchmarks such as Vid-
+STG and BOSTVG that rely on shorter videos [51, 60],
+we source long videos from two long-video QA datasets,
+MLVU dev (569 videos) and LongVideoBench (1,180
+videos) [45, 61], covering films, documentaries, daily life,
+and travel with diverse actions and object interactions.
+Reusing only the raw videos and category metadata, we
+construct new annotations for referring expressions, tar-
+get intervals, and frame-level bounding boxes. To prevent
+repetitive scenes across clips from the same source, we re-
+strict most source videos to 300–1,200 seconds, split them
+into 300-second segments, and merge shorter remainders
+into the preceding segment to yield 5–10-minute clips. We
+retain source mappings, frame timestamps, and clip bound-
+aries for exact annotation alignment, then screen candidate
+events, construct expressions, and verify temporal unique-
+ness across the full clip. Dataset statistics are detailed in
+Sec. 3.3 and Supplementary Sec. A.3.
+Zero-target expression construction.
+Easy zero-target
+queries are constructed by pairing existing expressions with
+videos whose content differs substantially. Hard zero-target
+3
+
+
+5
+6
+7
+8
+9
+10
+Video duration (min)
+0
+500
+1000
+Unique clips
+Average: 6.5
+(a)  n = 2,369
+0
+25
+50
+75
+100
+Query length (words)
+0
+1000
+2000
+Expressions
+Average: 21.1
+(b)  n = 8,788
+0
+1
+10
+100
+Target interval (s)
+0
+800
+1600
+Expressions
+Average: 12.3
+(c)  n = 6,775
+0
+0.25
+1
+10
+100
+Interval / video (%)
+0
+800
+1600
+Expressions
+Average: 3.3
+(d)  n = 6,775
+0
+2
+4
+6
+8
+10
+12
+Target instances
+0
+1500
+3000
+Expressions
+Average: 1.7
+(e)  n = 8,788
+0
+100
+1000
+10000
+Boxes per expression
+0
+800
+1600
+Expressions
+Average: 652.9
+(f)  n = 6,775
+Movies
+(15.3%)
+Movie
+recaps
+(11.9%)
+Travel
+(11.3%)
+Lifestyle
+/ vlogs
+(10.3%)
+Cooking
+(9.9%)
+Unknown
+(8.1%)
+Geography
+(6.6%)
+History
+(6.4%)
+STEM
+(5.6%)
+Art (3.8%)
+News (3.6%)
+Documentary (2.1%)
+Computer
+science (1.4%)
+TV series (1.2%)
+Animation (1.1%)
+Surveillance (0.9%)
+Gaming (0.4%)
+Egocentric (0.2%)
+LV-MOSTG
+2,369
+videos
+man
+woman
+white
+standing
+holding
+red
+black
+blue
+shirt
+dark
+jacket
+green
+right
+left
+together
+wooden
+seated
+grey
+wearing
+yellow
+two
+sitting
+table
+walking
+suit
+icon
+text
+person
+top
+large
+t-shirt
+hair
+pink
+brown
+dress
+displayed
+labeled
+front
+background
+light
+orange
+three
+hat
+lying
+glass
+bowl
+metal
+water
+circular
+glasses
+small
+conversing
+facing
+hands
+tank
+patterned
+side-by-side
+coat
+men
+hand
+long
+alongside
+beige
+interacting
+purple
+bed
+striped
+young
+figure
+hoodie
+boy
+plaid
+robe
+wall
+displaying
+central
+gesturing
+cap
+open
+blonde
+resting
+girl
+cat
+uniform
+sweater
+book
+map
+screen
+stone
+soldier
+using
+desk
+board
+field
+positioned
+room
+vest
+older
+camera
+sofa
+car
+carrying
+head
+four
+side
+box
+speaking
+face
+ground
+knife
+center
+dog
+back
+building
+character
+containing
+cutting
+path
+sheep
+sign
+bald
+plate
+rectangular
+silver
+grassy
+arranged
+overlay
+appearing
+graphic
+counter
+robes
+street
+surface
+one
+flag
+past
+floor
+child
+illustration
+smartphone
+vehicle
+leaning
+pot
+teal
+apron
+logo
+tree
+bag
+floral
+denim
+night
+pointing
+reading
+pan
+mouse
+spoon
+animated
+cup
+eating
+tan
+all
+block
+bottle
+diagram
+foreground
+window
+female
+grass
+laptop
+outdoor
+people
+placeholder
+backpack
+tie
+blazer
+door
+doorway
+moving
+object
+food
+label
+liquid
+nearby
+soldiers
+structure
+shorts
+bearded
+helmet
+male
+away
+video
+microphone
+portrait
+tall
+observing
+arms
+display
+panel
+inset
+crouching
+image
+mouth
+paper
+riding
+slide
+gold
+clothing
+adult
+chair
+looking
+maroon
+leather
+surrounding
+kitchen
+opposite
+bright
+cardigan
+military
+forest
+held
+meat
+shirtless
+group
+row
+shoulder
+talking
+2
+conversation
+figures
+placing
+arrow
+camouflage
+lifting
+mug
+plastic
+raising
+showing
+boat
+podium
+stands
+sunglasses
+truck
+1
+beach
+colorful
+driving
+horse
+line
+painting
+visible
+horizontally
+outdoors
+parked
+embracing
+fish
+kneeling
+news
+pouring
+silhouette
+uniforms
+view
+corridor
+ear
+running
+sweatshirt
+hanging
+posing
+bar
+beneath
+bottom
+clear
+flowers
+frame
+ball
+lit
+titled
+police
+round
+anchor
+beanie
+bench
+container
+gathered
+illustrated
+title
+watching
+mirror
+photograph
+polo
+second
+women
+forward
+holds
+suv
+baboon
+brick
+floating
+tray
+curly
+elderly
+Figure 2. LV-MOSTG-9K statistics. Left: distributions of (a) clip duration, (b) expression length, (c) target interval duration, (d) interval-
+to-clip duration ratio, (e) target count, and (f) box count per expression. Panels (c), (d), and (f) cover expressions with matching targets.
+Dashed lines mark means. Right: video categories (top) and frequent words in referring expressions (bottom).
+queries are constructed by modifying one key semantic con-
+dition in a positive expression for the same video while
+preserving the remaining scene, action, and relational con-
+text as much as possible. Candidates are screened through
+vision-language model verification and human review.
+3.3. Dataset Characteristics and Quality Analysis
+LV-MOSTG-9K
+contains
+2,369
+clips
+(1,678
+from
+LongVideoBench and 691 from MLVU), each lasting
+5–10 minutes (mean: 6.45), totaling 254.777 hours.
+It
+comprises 8,788 expressions (5,402 multi-target, 1,373
+single-target, and 2,013 zero-target) and 4,423,061 frame-
+level boxes. Videos span films, documentaries, daily life,
+and travel; expressions average 21.14 words and describe
+attributes, actions, and relations.
+For matching-target
+expressions, intervals average 12.28 seconds with a median
+interval-to-video ratio of 1.99%; each expression refers to
+1–12 objects and averages 652.85 boxes, with visible target
+counts varying across frames.
+Figure 2 shows temporal
+and linguistic distributions (a–d), target counts including
+zero-target queries (e), box counts for matching-target
+expressions (f),
+and video categories and vocabulary
+(right).
+3.4. Dataset Split and Evaluation Protocol
+Dataset split.
+The LV-MOSTG-9K test split contains
+1,500 expressions. We evaluate grounding on 1,158 expres-
+sions with matching targets and zero-target recognition on
+the full split, which contains 342 zero-target expressions.
+We group the 1,158 queries with matching targets by the
+ratio of the ground-truth interval duration to the full clip
+duration. The Low group covers [0%, 1%) (164 queries),
+Medium covers [1%, 3%] (483 queries), and High covers
+(3%, 100%] (511 queries).
+Evaluation metrics.
+Following BOSTVG [51], we report
+mean temporal IoU (m-tIoU), mean video IoU (m-vIoU),
+and vIoU@R (R ∈{0.3, 0.5}), aligning predicted and
+ground-truth box sets via original frame timestamps un-
+der BOSTVG’s matching and scoring rules (cross-frame in-
+stance identities are optional). Inspired by VUE-STG [40],
+we also report vIoU-Int. All on LV-MOSTG-9K: for each
+query, we average frame-level spatial IoU over the intersec-
+tion of predicted and ground-truth intervals on the 2 FPS
+grid, then average over all test expressions with matching
+targets, assigning zero upon no temporal overlap or spatial
+failure. For zero-target expressions, where empty predic-
+tions are expected, we treat them as the positive class and
+report precision, recall, and F1.
+4. Long-Video Multi-Object Spatio-Temporal
+Grounding (LOMOST)
+4.1. Overview
+As shown in Fig. 3, LOMOST combines sparse global
+understanding with dense frame-level localization. In the
+first stage, a supervised fine-tuned Qwen3-VL-4B [2] takes
+sparsely sampled frames from the full video and the re-
+ferring expression as input.
+It predicts a target interval
+ˆτ = [ˆs, ˆe) and coarse bounding boxes on three anchor
+frames. Inspired by the use of token representations to con-
+dition dense prediction in Qwen3-VL-Seg [53], we intro-
+duce a special token <SPAT> and use its hidden-state vec-
+tor Hspat as an object representation. Each anchor frame
+also receives a visual memory T mm from the visual tokens
+of the nearest sparse visual unit in time. Visual token com-
+pression can optionally be applied before or within the lan-
+guage decoder, depending on the strategy; we evaluate its
+accuracy–efficiency trade-off in Sec. 5.5.
+In the second stage, a Spatial Localization Calibrator
+adapts the sparse anchor-frame priors to each current frame
+4
+
+
+𝑭cand
+𝑽cnn
+𝑷cand
+𝑺context
+𝑪𝑡
+𝑺source
+𝒒0
+𝑭vis
+𝑳
+𝑭coarse
+𝑡
+Tokenizer
+Qwen3 LM Decoder
+Tmm
+Hspat
+Time Interval τ̂
+Sparse Frame 
+Sampling
+Vision Encoder 
+Spatial 
+Localization 
+Calibrator
+Box 
+Refinement 
+Head
+Anchor 
+Boxes
+CNN Encoder
+Dense Frame 
+Sampling
+Fvis
+Fvis
+Projector
+Fourier PE
+Add&Norm
+CrossAttn 𝒎𝒆𝒎
+1X1 
+Conv
+1X1 
+Conv
+Channel Concat 
+X Horizontal 
+Offset
+Y Vertical 
+Offset
+Normalized Relative
+Offsets Δxy
+𝑪𝑎
+𝑪𝑡
+Normalize + Fuse
+𝒃0
+𝐻spat
+Box Refinement
+Peak & 3 ×3 Readout
++
+Local Features
+Size Head
+Size Update
+Assemble Box
+§4.4 SQCM
+§4.5 FPCM
+Fcand
+Pcand
+Vcnn
+Scontext
+q₀
+Ssource
+Fused 
+Score L
+L
+Δc
+c0
+Δw, Δh
+w0, h0
+GT example b̂j
+t
+1X1 
+Conv
+1X1 
+Conv
+Cosine 
+Similarity
+Wtd.
+Avg.
+Center (ĉx, ĉy)
+Fvis
+The two red 
+macaws perched 
+side-by-side on a 
+tree branch.
+Text
+Tmm
+Linear
+Cᵗ
+Fᵗcoarse
+Token Compression (optional)
+Token Compression (optional)
+§4.3 Visual 
+Memory-Guided
+Query Refinement
+CrossAttn 𝒔𝒑𝒂𝒕
+MLP
+Figure 3. LOMOST architecture. The global stage predicts a target interval and coarse boxes on anchor frames from sparse video observa-
+tions. The calibrator uses the VLM hidden state associated with each anchor box and the visual memory associated with each anchor frame
+to refine object queries for frame-level localization. Within the predicted interval, the spatial localization calibrator combines Feature Prior
+Consistency Modulation (FPCM) and Semantic Query Contextual Modeling (SQCM) to score candidate locations. The box refinement
+head uses the fused scores and local features to predict frame-level boxes. Dashed compression blocks indicate alternative insertion loca-
+tions, not sequential stages.
+within ˆτ. We extract multilayer visual features F vis for
+these frames. Visual Memory-Guided Query Refinement
+combines the object representation Hspat and coarse box
+b0 from the selected anchor to initialize an object query q0.
+Memory cross-attention first updates the query with T mm
+to obtain qmm. Spatial cross-attention then incorporates the
+fused visual features of the current frame to obtain q1.
+The calibrator integrates two complementary branches
+on a shared candidate grid.
+Semantic Query Contex-
+tual Modeling (SQCM) uses the refined object query
+and current-frame features to evaluate candidate loca-
+tions.
+Feature Prior Consistency Modulation (FPCM)
+supplies anchor-referenced appearance consistency scores.
+Their scores are fused into a map L, combining query-
+conditioned context with the anchor’s appearance prior. The
+Box Refinement Head reads the center displacement from L
+and predicts width and height residuals from local features
+to refine the coarse box, yielding a set of target boxes for
+each processed frame within ˆτ.
+4.2. Sparse Global Understanding
+We sparsely sample frames from the full video and feed
+them, along with their timestamps and the referring expres-
+sion, to Qwen3-VL-4B. We fine-tune the model to produce
+structured grounding outputs. To construct the supervision,
+we use the 1/6, 1/2, and 5/6 positions within the ground-
+truth target interval as reference points and select three an-
+chor frames from the sparsely sampled frames with valid
+box annotations. The model learns to predict the target in-
+terval ˆτ, the three anchor timestamps, and the list of coarse
+boxes at each anchor, with one <SPAT> token per box. We
+pair each box with the hidden state of its token to provide
+geometric and semantic information for the corresponding
+object query.
+The global stage passes the following representation to
+the frame-level localization stage:
+G
+=
+
+ˆτ,
+n
+uk, Ak, T k
+mm
+o3
+k=1
+
+,
+Ak
+=
+n
+(bk
+0,j, Hk
+spat,j)
+oNk
+j=1 .
+(1)
+Here, uk and Nk are the timestamp and number of coarse
+boxes of anchor k. The pair (bk
+0,j, Hk
+spat,j) contains the j-th
+coarse box and the hidden state of its associated <SPAT>
+token. All object queries from anchor k share T k
+mm, the
+visual tokens of the sparse visual unit closest in time to uk.
+4.3. Visual Memory-Guided Query Refinement
+For each frame at time t in ˆτ, we select the temporally near-
+est anchor a and initialize one query per coarse box j:
+q0,j = LN
+ W sLN(Ha
+spat,j) + MLPbox(γ(ba
+0,j))
+
+.
+(2)
+Here, Ha
+spat,j is the associated <SPAT> hidden state, and γ
+Fourier-encodes the box center and log width/height; both
+5
+
+
+terms are mapped to the same dimension. We project anchor
+memory T a
+mm and add 1D positional encoding to obtain
+M a. We fuse four layers of current-frame features F t
+vis and
+add 2D positional encoding to obtain F t
+coarse. Two succes-
+sive cross-attentions incorporate anchor memory and spatial
+evidence:
+qmm,j = CrossAttnmem(q0,j, M a),
+(3)
+qt
+1,j = CrossAttnspat(qmm,j, F t
+coarse).
+(4)
+The refined query is passed to SQCM.
+4.4. Semantic Query Contextual Modeling
+The SQCM branch models current-frame context condi-
+tioned on the refined semantic query. For each object query,
+we construct a 15 × 15 grid of candidate centers around the
+center of its anchor-frame coarse box b0. The SQCM and
+FPCM branches share this grid.
+We sample the fused current-frame feature map F t
+coarse
+at the candidate centers and apply a 1 × 1 convolution to
+obtain candidate visual features F cand. We also extract a
+7×7 patch from the current-frame CNN feature map Ct for
+each candidate center. A shared 1 × 1 convolution projects
+the CNN features from 128 to 32 channels. We then take a
+normalized weighted average over the 49 positions in each
+patch and stack the resulting descriptors over the candidate
+grid to obtain V cnn.
+We project the updated object query qt
+1,j for object j to
+16 dimensions and broadcast it over the 15 × 15 grid to ob-
+tain Qgrid. For each candidate, we record the horizontal
+and vertical offsets from the coarse box center and normal-
+ize them by the box width and height, respectively. Stack-
+ing these offsets over the grid gives ∆xy. We also include
+the grid of valid sampling weight fractions, V valid. We con-
+catenate these features along the channel dimension and use
+a small convolutional network to score the candidates:
+X = Concatch
+ F cand, V cnn, Qgrid,
+∆xy, V valid
+
+,
+(5)
+Scontext = fcontext(X).
+(6)
+The SQCM branch outputs a 15 × 15 context score map
+Scontext for each object query.
+4.5. Feature Prior Consistency Modulation
+The FPCM branch assesses appearance consistency be-
+tween current-frame candidates and the anchor-frame tar-
+get. We use the center, width, and height of the coarse box
+b0 to sample a 7 × 7 appearance template P a
+anc from the
+anchor-frame CNN feature map Ca. We reuse the candi-
+date center grid defined in Sec. 4.4. For each candidate cen-
+ter c, we extract a 7 × 7 feature patch P t
+cand(c) centered
+at c from the current-frame CNN feature map Ct, using the
+same relative sampling layout as the anchor template.
+We apply the same learnable 1 × 1 convolution to P a
+anc
+and P t
+cand(c) to project the features at each sampling loca-
+tion to 32 dimensions. We denote the projected features at
+relative position r by f a
+r for the anchor template and f t
+c,r
+for the candidate patch. For each valid candidate center c,
+we compute the cosine similarity at corresponding positions
+and take a weighted average to obtain its appearance consis-
+tency score.
+ssource(c) =
+49
+X
+r=1
+˜wc,r cos(f a
+r, f t
+c,r),
+(7)
+where ˜wc,r is the normalized spatial weight. We arrange the
+candidate scores on the grid to obtain the 15×15 appearance
+consistency score map Ssource.
+Finally, we normalize the FPCM and SQCM score maps,
+Ssource and Scontext, separately over valid candidate loca-
+tions to obtain Zsource and Zcontext. We combine them us-
+ing learnable positive weights α and β as L = αZsource +
+βZcontext. The fused map L contains the final scores for
+the 225 candidate displacements. The box refinement head
+uses this map to read out the target center displacement.
+4.6. Box Refinement Head
+To update the center and dimensions of each coarse box b0,
+we first add the weighted-average displacement from the
+3 × 3 neighborhood of the highest-scoring candidate in L
+to the center of b0, obtaining the predicted center (ˆcx, ˆcy).
+Using the center, width, and height of b0, we then define
+a 15 × 15 local grid G0, on which we sample and project
+current-frame fused visual and CNN features to obtain F loc
+and Cloc, and project and broadcast qt
+1,j to obtain Qloc.
+We also compute the similarity between qt
+1,j and F t
+coarse at
+each spatial location p (with feature vector f t
+coarse(p) and
+projection dimension d), sample the normalized response
+P loc on G0, and concatenate it with local features, rela-
+tive grid coordinates ∆loc, and validity mask M loc into
+Xsize = Concatch(F loc, Cloc, Qloc, P loc, ∆loc, M loc) to
+predict width and height residuals (∆w, ∆h) and update
+(w0, h0):
+P loc = M loc ⊙SampleG0
+h
+Np
+
+(W qqt
+1,j)⊤(W kf t
+coarse(p))
+√
+d
+i
+,
+(8)
+( ˜w, ˜h) = σ
+
+logit(w0, h0)
++ MLP
+ Flatten(Conv(Xsize))
+
+,
+(9)
+where Np applies spatial softmax over valid locations and
+divides by the peak response. Finally, we constrain ( ˜w, ˜h)
+so that the box at (ˆcx, ˆcy) lies within the image boundaries,
+yielding ˆb
+t
+j = (ˆcx, ˆcy, ˆw, ˆh).
+6
+
+
+Training objectives.
+We first fine-tune the VLM, then
+freeze it to train the localization modules:
+L =
+(
+LAR + Ltoken,
+stage 1,
+Lbox + Lcand + Laux,
+stage 2.
+(10)
+Loss definitions, weights, and training details are in Supple-
+mentary Secs. B.1–B.2.
+5. Experiments
+5.1. Experimental Setup
+Implementation Details.
+We build LOMOST on Qwen3-
+VL-4B [2] using PyTorch [30] and conduct experiments on
+LV-MOSTG-9K, BOSTVG, and VidSTG. All experiments
+run on a server equipped with four NVIDIA A800 GPUs.
+Comparison Protocol.
+We compare against task-specific
+STVG models (TubeDETR, STCAT, CG-STVG, TA-
+STVG, and OmniTube), open-source VLMs (GLM, In-
+ternVideo3, Qwen3.5, and LLaVA-OneVision-2), and pro-
+prietary API models (Gemini and GPT). Tables 2–4
+list dataset-specific baselines and model variants.
+LV-
+MOSTG-9K. Adapted baselines follow Sec. 3.4, with spa-
+tial scoring at 2 FPS. BOSTVG. Baseline results follow
+OmniSTVG [51]; LOMOST uses the official training split
+and the same test protocol with native-timestamp scoring.
+On both datasets, LOMOST uses 0.5/2 FPS for global/local
+processing during training and inference.
+VidSTG. We
+re-evaluate four official baseline checkpoints on 10,303
+test expressions using shared 2 FPS inputs and uncapped
+2 FPS scoring.
+LOMOST uses 64/128-frame caps for
+training/evaluation and localizes within predicted intervals.
+Box interpolation and further settings are in Supplementary
+Secs. C.1–C.3.
+5.2. Main Results
+LV-MOSTG-9K.
+LOMOST (4B) outperforms all eval-
+uated open-source vision-language baselines in overall
+spatio-temporal grounding (Tab. 2). Compared with TA-
+STVG, the strongest task-specific baseline, LOMOST
+achieves 30.27% m-vIoU and 48.16% vIoU-Int. All, gains
+of 6.63 and 15.04 percentage points, respectively.
+LO-
+MOST also achieves the highest overall m-tIoU (49.34%),
+2.01 points above GPT-5.6 Luna, the strongest baseline
+on this metric. LOMOST reaches 92.51% zero-target F1,
+13.75 points above Gemini 3.5 Flash-Lite, the strongest
+baseline on this metric. In the Low interval-ratio group, LO-
+MOST exceeds TA-STVG in m-tIoU (37.78% vs. 34.69%)
+but trails in m-vIoU (23.40% vs. 25.05%). Global sampling
+at 0.5 FPS may miss spatial evidence in brief events despite
+better temporal overlap. For comparison with a task-fine-
+tuned VLM of the same size, we report Qwen3-VL-4B with
+nearest-anchor box copying in Table 5 and with linear inter-
+polation in Supplementary Table 19.
+BOSTVG.
+LOMOST achieves 22.10% m-vIoU on the of-
+ficial test split, improving on OmniTube by 12.63 percent-
+age points (Tab. 3).
+VidSTG.
+On this single-object grounding benchmark,
+LOMOST leads the evaluated methods on all four reported
+metrics under the common evaluation protocol (Tab. 4). It
+reaches 28.34% m-vIoU and improves m-tIoU and m-vIoU
+by 5.20 and 0.84 percentage points over the strongest base-
+line for each metric, respectively.
+5.3. Ablation Studies
+Ablation Settings.
+Table 5 compares four configurations
+on BOSTVG TEST1912 and LV-MOSTG-9K TEST1500.
+(1) Qwen + Box Copy uses zero-shot Qwen3-VL-4B and
+copies boxes from the nearest anchor frame to each frame
+in the predicted interval.
+(2) SFT + Box Copy applies
+the same copying rule to the predictions of the task-fine-
+tuned Qwen3-VL-4B, allowing a direct comparison before
+and after supervised fine-tuning.
+Configurations (2)–(4)
+share the same fine-tuned VLM, predicted intervals, and
+anchor boxes within each benchmark. (3) SFT + FPCM
+uses FPCM alone, while (4) SFT + FPCM + SQCM (LO-
+MOST) uses both modules.
+Results and Analysis.
+Compared with SFT + Box Copy,
+LOMOST with FPCM and SQCM improves m-vIoU by
+1.54 points on BOSTVG and 1.60 points on LV-MOSTG-
+9K, and improves vIoU-Int. All by 3.13 and 2.27 points,
+respectively (Tab. 5). On LV-MOSTG-9K, zero-target pre-
+cision, recall, and F1 are 97.08%, 38.89%, and 55.53% for
+the original Qwen and 92.92%, 92.11%, and 92.51% for all
+three SFT configurations.
+5.4. Efficiency Analysis
+As shown in Tab. 6, LOMOST uses 19.83 GiB of peak allo-
+cated GPU memory on an A800, compared with 5.15, 6.95,
+25.41, and 25.40 GiB for TubeDETR, STCAT, TA-STVG,
+and CG-STVG, respectively. Its mean end-to-end latency is
+45.35 s, exceeding the first three methods by 3.02–13.42 s
+and falling below CG-STVG’s 77.98 s. At this computa-
+tional cost, LOMOST achieves substantially higher spatio-
+temporal grounding accuracy (Tab. 2). Efficiency settings
+and runtime breakdowns are in Supplementary Sec. D.1.
+5.5. Visual Token Compression
+We compare five visual token compression strategies at re-
+tention rates of 10%, 20%, and 50% to evaluate their ef-
+fects on long-video spatio-temporal grounding and infer-
+7
+
+
+Table 2. Results on the LV-MOSTG-9K test split (1,500 expressions, %). Grounding metrics use 1,158 expressions with matching targets.
+Zero-target recognition treats the 342 no-match expressions as the positive class. For LOMOST, 4B denotes the backbone scale. Dashes
+indicate unavailable results. Best scores are bold and second-best scores are underlined.
+Overall grounding
+Grounding by interval ratio
+Zero-target recognition
+Low (164)
+Medium (483)
+High (511)
+Method
+m-tIoU m-vIoU vIoU-Int. All vIoU@0.3 vIoU@0.5 m-tIoU m-vIoU m-tIoU m-vIoU m-tIoU m-vIoU Prec. Rec.
+F1
+TubeDETR (adapted) [49]
+33.42
+16.48
+24.77
+24.44
+9.59
+30.35
+13.95
+34.48
+17.30
+33.40
+16.51 79.84 59.06
+67.90
+STCAT (adapted) [19]
+25.93
+12.08
+19.07
+16.75
+6.22
+32.71
+15.07
+30.18
+14.20
+19.73
+9.11
+76.71 55.85
+64.64
+TA-STVG (adapted)
+34.29
+23.64
+33.12
+38.26
+21.07
+34.69
+25.05
+36.41
+24.76
+32.16
+22.12 76.49 67.54
+71.74
+GLM-4.6V-Flash (9B) [16] 34.07
+8.34
+14.90
+3.11
+0.17
+24.55
+6.04
+34.93
+8.65
+36.31
+8.78
+83.52 66.67
+74.15
+InternVideo3-8B [48]
+11.29
+3.05
+10.03
+0.60
+0.09
+6.78
+1.35
+11.22
+3.00
+12.80
+3.64
+52.91 34.50
+41.77
+Qwen3.5-4B [32]
+3.24
+0.73
+3.56
+0.00
+0.00
+0.76
+0.13
+1.46
+0.42
+5.72
+1.21
+49.25 85.96
+62.62
+Qwen3.5-27B [32]
+36.65
+9.20
+13.54
+8.29
+0.69
+18.20
+4.94
+32.93
+7.53
+46.08
+12.15 45.15 51.75
+48.23
+Qwen3.5-122B-A10B [32] 38.91
+6.91
+10.60
+3.20
+0.35
+21.62
+4.62
+36.83
+6.79
+46.42
+7.76
+72.39 34.50
+46.73
+LLaVA-OneVision-2-8B
+3.20
+0.69
+4.80
+0.26
+0.00
+1.02
+0.15
+3.82
+0.78
+3.31
+0.78
+34.10 39.18
+36.46
+Gemini 3.5 Flash-Lite [10] 45.84
+13.34
+21.91
+13.64
+2.25
+34.57
+11.56
+52.73
+15.01
+42.95
+12.32 89.26 70.47
+78.76
+GPT-5.6 Luna [29]
+47.33
+14.75
+23.39
+13.82
+1.47
+31.23
+9.53
+46.19
+14.49
+53.59
+16.67 88.79 30.12
+44.98
+LOMOST (4B, ours)
+49.34
+30.27
+48.16
+49.91
+22.11
+37.78
+23.40
+50.28
+31.09
+52.15
+31.70 92.92 92.11
+92.51
+Table 3. Results on the official BOSTVG test split (1,912 expres-
+sions). Scores are percentages, with failed predictions scored as
+zero. Best scores are bold and second-best scores are underlined.
+Method
+m-tIoU m-vIoU vIoU@0.3 vIoU@0.5
+TubeDETR (adapted)
+31.05
+7.52
+3.14
+0.17
+STCAT (adapted)
+33.31
+8.03
+3.35
+0.31
+CG-STVG (adapted)
+32.09
+7.66
+3.56
+0.26
+BOSTVG baseline
+25.73
+5.38
+1.10
+0.21
+OmniTube
+35.83
+9.47
+6.17
+0.89
+LOMOST (4B, ours)
+36.03
+22.10
+34.78
+12.50
+Table 4. Results on the full VidSTG test split (10,303 expressions).
+All scores are percentages. Baselines are re-evaluated with their
+official checkpoints under the common input and scoring protocol.
+Best scores are bold and second-best scores are underlined.
+Method
+m-tIoU m-vIoU vIoU@0.3 vIoU@0.5
+TubeDETR [49]
+45.08
+25.79
+36.02
+22.60
+STCAT [19]
+44.05
+26.41
+37.68
+22.35
+CG-STVG [11]
+43.91
+27.28
+39.83
+23.66
+TA-STVG
+44.54
+27.50
+40.22
+24.23
+LOMOST (4B, ours)
+50.28
+28.34
+41.33
+27.38
+Table 5. Ablations on BOSTVG TEST1912 and LV-MOSTG-9K
+TEST1500 (%). Parentheses show changes in percentage points
+over the previous configuration on the same split. vIoU-Int. All
+uses per-query vIoU/tIoU on BOSTVG (zero for no overlap) and
+the definition in Sec. 3.4 on LV-MOSTG-9K.
+Configuration
+m-tIoU
+m-vIoU
+Int. All
+@0.3
+@0.5
+BOSTVG TEST1912
+Qwen + Box Copy
+22.64
+2.08
+8.96
+0.21
+0.00
+SFT + Box Copy
+36.03(+13.39) 20.56(+18.48) 42.00(+33.04) 30.13(+29.92) 10.51(+10.51)
+SFT + FPCM
+36.03(0.00)
+21.54(+0.98)
+43.92(+1.92)
+32.69(+2.56)
+11.72(+1.21)
+SFT + FPCM + SQCM
+(LOMOST)
+36.03(0.00)
+22.10(+0.56)
+45.13(+1.21)
+34.78(+2.09)
+12.50(+0.78)
+LV-MOSTG-9K TEST1500
+Qwen + Box Copy
+7.09
+0.91
+4.97
+0.00
+0.00
+SFT + Box Copy
+49.34(+42.25) 28.67(+27.76) 45.89(+40.92) 46.20(+46.20) 20.29(+20.29)
+SFT + FPCM
+49.34(0.00)
+29.77(+1.10)
+46.75(+0.86)
+47.84(+1.64)
+21.93(+1.64)
+SFT + FPCM + SQCM
+(LOMOST)
+49.34(0.00)
+30.27(+0.50)
+48.16(+1.41)
+49.91(+2.07)
+22.11(+0.18)
+ence cost. As shown in Tab. 7, HoliTom achieves the high-
+est m-vIoU at 10% and 20% retention. Its spatio-temporal
+merging mechanism may be well suited to reducing re-
+peated observations across long background segments [36].
+SemVID achieves the highest m-tIoU at 10% and 50%, sug-
+gesting that allocating token budgets according to query rel-
+evance and inter-frame variation may help preserve bound-
+ary cues for brief events [22]. For multi-target expressions,
+Table 6. End-to-end latency and peak allocated GPU memory on
+32 shared LV-MOSTG-9K queries using one A800 and a query
+batch size of one. Memory is the maximum per-query peak across
+the 32 queries.
+Method
+Mean (s)
+P95 (s)
+Peak alloc. (GiB)
+TubeDETR
+31.93
+82.06
+5.15
+STCAT
+33.06
+82.34
+6.95
+TA-STVG
+42.33
+83.53
+25.41
+CG-STVG
+77.98
+111.82
+25.40
+LOMOST (4B, ours)
+45.35
+110.55
+19.83
+compression should also consider evidence coverage across
+instances to reduce the risk of discarding briefly visible or
+less visually salient targets.
+6. Conclusion
+We introduced GL-STVG, a task for generalized spatio-
+temporal grounding in long videos, along with the LV-
+MOSTG-9K benchmark and the LOMOST model. To our
+knowledge, LV-MOSTG-9K is the first STVG benchmark
+to jointly evaluate zero, single, and multiple target expres-
+sions in 5–10-minute videos, with 4.42 million bounding
+8
+
+
+Table 7.
+Token compression on TEST1500 (accuracy:
+%).
+Triplets:
+10/20/50% retention; FULL: 100% (accuracy from
+Tab. 2). Efficiency: 32 shared queries, one A800, batch 1, XGram-
+mar. Bold/underlined: best/second-best per retention rate.
+Method
+m-tIoU ↑
+m-vIoU ↑
+Mean (s)
+↓
+P95 (s)
+↓
+Peak alloc.
+(GiB) ↓
+FULL
+49.34
+30.27
+25.5
+50.7
+19.4
+Uniform
+29.6/36.8/46.8 11.2/15.0/25.4 18.5/21.2/22.0 44.5/43.6/42.3 15.4/15.4/15.9
+DivPrune
+25.0/34.0/45.3 8.4/13.7/23.5 20.0/22.8/25.7 39.9/48.4/52.2 23.8/23.9/23.9
+SemVID
+37.6/42.5/47.3 14.9/19.9/26.5 21.8/22.5/26.3 39.2/42.2/51.3 15.4/15.4/15.9
+SparseVLM+ 21.5/35.6/46.6 8.2/16.9/26.9 20.3/23.0/25.7 48.3/40.0/49.6 42.3/42.3/42.9
+HoliTom
+37.5/45.0/46.7 15.5/23.0/26.5 23.9/24.0/25.4 55.9/43.1/45.0 15.4/15.4/16.0
+boxes annotated at the original frame rate across 2,369
+clips. In LOMOST, SQCM models query-conditioned spa-
+tial context to evaluate candidate locations in the current
+frame, while FPCM computes candidate responses using a
+cross-frame feature consistency prior derived from the an-
+chor frame. The fused responses guide frame-level box re-
+finement within the predicted interval. Evaluated on three
+benchmarks, LOMOST achieves state-of-the-art results on
+BOSTVG and LV-MOSTG-9K.
+Acknowledgments
+This work was supported in part by the National Natural
+Science Foundation of China under Grants 61402016 and
+62602315, and in part by the Major Key Project of PCL
+under Grant PCL2025A14.
+LLM Usage Statement
+The authors wrote the initial manuscript draft and used Ope-
+nAI GPT for language polishing. The authors selected and
+verified the references and prepared and checked the figures
+and tables. OpenAI Codex assisted with writing and review-
+ing research code under author supervision. We used Qwen
+to assist with data annotation for LV-MOSTG-9K. The au-
+thors designed the experiments, interpreted the results, and
+developed the research ideas, hypotheses, claims, and con-
+clusions.
+References
+[1] Saeed Ranjbar Alvar, Gursimran Singh, Mohammad Akbari,
+and Yong Zhang. Divprune: Diversity-based visual token
+pruning for large multimodal models. In 2025 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 9392–9401. IEEE, 2025. 3, 27
+[2] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, Zesen Cheng, Lianghao Deng, Wei Ding, Chang Gao,
+Chunjiang Ge, et al.
+Qwen3-vl technical report.
+arXiv
+preprint arXiv:2511.21631, 2025. 4, 7
+[3] Tzoulio Chamiti, Leandro Di Bella, Adrian Munteanu, and
+Nikos Deligiannis.
+Refergpt:
+Towards zero-shot refer-
+ring multi-object tracking. In 2025 IEEE/CVF Conference
+on Computer Vision and Pattern Recognition Workshops
+(CVPRW), pages 3849–3858. IEEE, 2025. 3
+[4] Keqin Chen, Zhao Zhang, Weili Zeng, Richong Zhang,
+Feng Zhu, and Rui Zhao.
+Shikra:
+Unleashing multi-
+modal llm’s referential dialogue magic.
+arXiv preprint
+arXiv:2306.15195, 2023. 2
+[5] Liang Chen, Haozhe Zhao, Tianyu Liu, Shuai Bai, Junyang
+Lin, Chang Zhou, and Baobao Chang. An image is worth 1/2
+tokens after layer 2: Plug-and-play inference acceleration for
+large vision-language models. In European Conference on
+Computer Vision, pages 19–35. Springer, 2024. 3, 27
+[6] Jiajun Deng, Zhengyuan Yang, Tianlang Chen, Wengang
+Zhou, and Houqiang Li. Transvg: End-to-end visual ground-
+ing with transformers.
+In 2021 IEEE/CVF International
+Conference on Computer Vision (ICCV), pages 1749–1759.
+IEEE, 2021. 2
+[7] Jiajun Deng, Zhengyuan Yang, Daqing Liu, Tianlang Chen,
+Wengang Zhou, Yanyong Zhang, Houqiang Li, and Wanli
+Ouyang. Transvg++: End-to-end visual grounding with lan-
+guage conditioned vision transformer.
+IEEE transactions
+on pattern analysis and machine intelligence, 45(11):13636–
+13652, 2023. 2
+[8] Henghui Ding, Chang Liu, Shuting He, Kaining Ying,
+Xudong Jiang, Chen Change Loy, and Yu-Gang Jiang.
+Mevis: A multi-modal dataset for referring motion expres-
+sion video segmentation.
+IEEE Transactions on Pattern
+Analysis and Machine Intelligence, 2025. 2
+[9] Tianyu Fu, Tengxuan Liu, Qinghao Han, Guohao Dai, Shen-
+gen Yan, Huazhong Yang, Xuefei Ning, and Yu Wang.
+Framefusion:
+Combining similarity and importance for
+video token reduction on large vision language models. In
+2025 IEEE/CVF International Conference on Computer Vi-
+sion (ICCV), pages 22654–22663. IEEE, 2025. 3, 27
+[10] Google DeepMind.
+Gemini 3.5 Flash-Lite: Model card,
+2026.
+Published July 21, 2026. Accessed November 17,
+2026. 8
+[11] Xin Gu, Heng Fan, Yan Huang, Tiejian Luo, and Libo
+Zhang. Context-guided spatio-temporal video grounding. In
+2024 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 18330–18339. IEEE, 2024.
+2, 8
+[12] Xin Gu, Yaojie Shen, Chenxi Luo, Tiejian Luo, Yan Huang,
+Yuewei Lin, Heng Fan, and Libo Zhang. Knowing your tar-
+get: Target-aware transformer makes better spatio-temporal
+video grounding. In International Conference on Learning
+Representations, pages 62122–62142, 2025. 2
+[13] Xin Gu, Bing Fan, Jiali Yao, Zhipeng Zhang, Yan Huang,
+Cheng Han, Heng Fan, and Libo Zhang. Towards long-form
+spatio-temporal video grounding. In European Conference
+on Computer Vision, pages 286–303. Springer, 2026. 2
+[14] Shuting He, Henghui Ding, Chang Liu, and Xudong Jiang.
+Grec:
+Generalized referring expression comprehension.
+arXiv preprint arXiv:2308.16182, 2023. 2, 3
+[15] Bhathiya Hemanthage, Hakan Bilen, Phil Bartie, Christian
+Dondrup, and Oliver Lemon. Recantformer: Referring ex-
+pression comprehension with varying numbers of targets. In
+Proceedings of the 2024 Conference on Empirical Methods
+in Natural Language Processing, pages 21784–21798, 2024.
+9
+
+
+2
+[16] Wenyi Hong, Wenmeng Yu, Xiaotao Gu, Guo Wang, Guob-
+ing Gan, Haomiao Tang, Jiale Cheng, Ji Qi, Junhui Ji, Li-
+hang Pan, et al. Glm-4.5 v and glm-4.1 v-thinking: Towards
+versatile multimodal reasoning with scalable reinforcement
+learning. arXiv preprint arXiv:2507.01006, 2025. 8
+[17] Yutao Hu, Qixiong Wang, Wenqi Shao, Enze Xie, Zhen-
+guo Li, Jungong Han, and Ping Luo.
+Beyond one-to-
+one: Rethinking the referring image segmentation. In 2023
+IEEE/CVF International Conference on Computer Vision
+(ICCV), pages 4044–4054. IEEE, 2023. 2
+[18] Wei Ji, Xiangyan Liu, Yingfei Sun, Jiajun Deng, You Qin,
+Ammar Nuwanna, Mengyao Qiu, Lina Wei, and Roger Zim-
+mermann. Described spatial-temporal video detection. arXiv
+preprint arXiv:2407.05610, 2024. 1, 2
+[19] Yang Jin, Zehuan Yuan, Yadong Mu, et al. Embracing con-
+sistency: A one-stage approach for spatio-temporal video
+grounding. Advances in Neural Information Processing Sys-
+tems, 35:29192–29204, 2022. 2, 8
+[20] Kibum Kim, Jiwan Kim, Kyle Min, Yueqi Wang, Jinyoung
+Moon, Julian McAuley, and Chanyoung Park. Sink-token-
+aware pruning for fine-grained video understanding in effi-
+cient video llms. In European Conference on Computer Vi-
+sion, pages 284–303. Springer, 2026. 3, 27
+[21] Xin Lai, Zhuotao Tian, Yukang Chen, Yanwei Li, Yuhui
+Yuan, Shu Liu, and Jiaya Jia. Lisa: Reasoning segmentation
+via large language model. In 2024 IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+9579–9589. IEEE, 2024. 2
+[22] Jiaqi Li, Shuntian Zheng, Yixian Shen, Jia-Hong Huang, Xi-
+aoman Lu, Minzhe Ni, and Yu Guan. Keeping the evidence
+chain: Semantic evidence allocation for training-free token
+pruning in video temporal grounding. In European Confer-
+ence on Computer Vision, pages 549–567. Springer, 2026. 3,
+8, 27
+[23] Liunian Harold Li, Pengchuan Zhang, Haotian Zhang, Jian-
+wei Yang, Chunyuan Li, Yiwu Zhong, Lijuan Wang, Lu
+Yuan, Lei Zhang, Jenq-Neng Hwang, et al.
+Grounded
+language-image pre-training. In 2022 IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+10955–10965. IEEE, 2022. 2
+[24] Zhaowei Li, Qi Xu, Dong Zhang, Hang Song, Yiqing Cai, Qi
+Qi, Ran Zhou, Junting Pan, Zefeng Li, Vu Tu, et al. Ground-
+inggpt: Language enhanced multi-modal grounding model.
+In Proceedings of the 62nd Annual Meeting of the Associa-
+tion for Computational Linguistics (Volume 1: Long Papers),
+pages 6657–6678, 2024. 2
+[25] Chang Liu, Henghui Ding, and Xudong Jiang. Gres: Gener-
+alized referring expression segmentation. In 2023 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 23592–23601. IEEE, 2023. 2
+[26] Shilong Liu, Zhaoyang Zeng, Tianhe Ren, Feng Li, Hao
+Zhang, Jie Yang, Qing Jiang, Chunyuan Li, Jianwei Yang,
+Hang Su, et al.
+Grounding dino:
+Marrying dino with
+grounded pre-training for open-set object detection. In Euro-
+pean conference on computer vision, pages 38–55. Springer,
+2024. 2
+[27] Zhengtao Liu, Jinrong Xu, Shiu-Hong Kao, Huixin Sun,
+and Yicong Li.
+Sekai:
+Incremental event memory for
+generalized reasoning video segmentation.
+arXiv preprint
+arXiv:2611.06685, 2026. 2
+[28] Chuofan Ma, Yi Jiang, Jiannan Wu, Zehuan Yuan, and Xiao-
+juan Qi. Groma: Localized visual tokenization for grounding
+multimodal large language models. In European Conference
+on Computer Vision, pages 417–435. Springer, 2024. 2
+[29] OpenAI. GPT-5.6 Luna. OpenAI API model documentation,
+2026. Accessed November 17, 2026. 8
+[30] Adam Paszke, Sam Gross, Francisco Massa, Adam Lerer,
+James Bradbury, Gregory Chanan, Trevor Killeen, Zeming
+Lin, Natalia Gimelshein, Luca Antiga, et al. Pytorch: An im-
+perative style, high-performance deep learning library. Ad-
+vances in neural information processing systems, 32, 2019.
+7
+[31] Zhiliang Peng, Wenhui Wang, Li Dong, Yaru Hao, Shaohan
+Huang, Shuming Ma, Qixiang Ye, and Furu Wei. Ground-
+ing multimodal large language models to the world. In In-
+ternational Conference on Learning Representations, pages
+51575–51598, 2024. 2
+[32] Qwen Team. Qwen3.5: Towards native multimodal agents,
+2026. 8
+[33] Hanoona Rasheed, Muhammad Maaz, Sahal Shaji, Abdel-
+rahman Shaker, Salman Khan, Hisham Cholakkal, Rao M
+Anwer, Eric Xing, Ming-Hsuan Yang, and Fahad S Khan.
+Glamm: Pixel grounding large multimodal model. In 2024
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 13009–13018. IEEE, 2024. 2
+[34] Arka Sadhu, Kan Chen, and Ram Nevatia.
+Video object
+grounding using semantic roles in language description. In
+2020 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 10414–10424. IEEE, 2020.
+2
+[35] Seonguk Seo, Joon-Young Lee, and Bohyung Han. Urvos:
+Unified referring video object segmentation network with a
+large-scale benchmark. In European conference on computer
+vision, pages 208–223. Springer, 2020. 2
+[36] K Shao, K Tao, C Qin, H You, Y Sui, and H Wang. Holitom:
+Holistic token merging for fast video large language models
+(2025). URL https://arxiv. org/abs/2505.21334. 3, 8, 27
+[37] Rui Su, Qian Yu, and Dong Xu.
+Stvgbert:
+A visual-
+linguistic transformer based framework for spatio-temporal
+video grounding. In 2021 IEEE/CVF International Confer-
+ence on Computer Vision (ICCV), pages 1513–1522. IEEE,
+2021. 2
+[38] Zongheng Tang, Yue Liao, Si Liu, Guanbin Li, Xiaojie Jin,
+Hongxu Jiang, Qian Yu, and Dong Xu.
+Human-centric
+spatio-temporal video grounding with visual transformers.
+IEEE Transactions on Circuits and Systems for Video Tech-
+nology, 32(12):8238–8249, 2021. 1
+[39] Xuezhen Tu, Jingyu Wu, Fangyu Kang, Qingpeng Nong,
+Kaijin Zhang, Chaoyue Niu, and Fan Wu.
+Bridging time
+and space: Decoupled spatio-temporal alignment for video
+grounding. arXiv preprint arXiv:2604.08014, 2026. 3
+[40] Vidi Team, Celong Liu, Chia-Wen Kuo, Chuang Huang,
+Dawei Du, Fan Chen, Guang Chen, Haoji Zhang, Haojun
+Zhao, Lingxi Zhang, Lu Guo, Lusha Li, Longyin Wen, Qi-
+hang Fan, Qingyu Chen, Rachel Deng, Sijie Zhu, Stuart
+10
+
+
+Siew, Tong Jin, Weiyan Tao, Wen Zhong, Xiaohui Shen, Xin
+Gu, Zhenfang Chen, and Zuhua Lin. Vidi2: Large multi-
+modal models for video understanding and creation. arXiv
+preprint arXiv:2511.19529v1, 2025. 2, 3, 4
+[41] Xingjian Wang, Shijian Wang, Yibo Wang, Zihao Yu, Run-
+hao Fu, Xuelian Cheng, and Zongyuan Ge. Learning compo-
+sitional spatio-temporal video grounding with synthetic cur-
+riculum. In Findings of the Association for Computational
+Linguistics: EMNLP 2026, pages 355–370, 2026. 3
+[42] Yaxian Wang, Henghui Ding, Shuting He, Xudong Jiang,
+Bifan Wei, and Jun Liu. Hierarchical alignment-enhanced
+adaptive grounding network for generalized referring expres-
+sion comprehension. In Proceedings of the AAAI Conference
+on Artificial Intelligence, pages 8042–8050, 2025. 2
+[43] Syed Talal Wasim, Muzammal Naseer, Salman Khan, Ming-
+Hsuan Yang, and Fahad Shahbaz Khan. Videogrounding-
+dino:
+Towards open-vocabulary spatio-temporal video
+grounding. In 2024 IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition (CVPR), pages 18909–18918.
+IEEE, 2024. 2
+[44] Dongming Wu, Tiancai Wang, Yuang Zhang, Xiangyu
+Zhang, and Jianbing Shen.
+Onlinerefer: A simple online
+baseline for referring video object segmentation. In 2023
+IEEE/CVF International Conference on Computer Vision
+(ICCV), pages 2749–2758. IEEE, 2023. 2
+[45] Haoning Wu, Dongxu Li, Bei Chen, and Junnan Li.
+Longvideobench: A benchmark for long-context interleaved
+video-language understanding. Advances in Neural Informa-
+tion Processing Systems, 37:28828–28857, 2024. 2, 3
+[46] Linhui Xiao, Xiaoshan Yang, Fang Peng, Yaowei Wang,
+and Changsheng Xu. Hivg: Hierarchical multimodal fine-
+grained modulation for visual grounding.
+In Proceedings
+of the 32nd ACM International Conference on Multimedia,
+pages 5460–5469, 2024. 2
+[47] Linhui Xiao, Xiaoshan Yang, Xiangyuan Lan, Yaowei Wang,
+and Changsheng Xu. Towards visual grounding: A survey.
+IEEE Transactions on Pattern Analysis and Machine Intelli-
+gence, 2025. 1
+[48] Ziang Yan, Sheng Xia, Jiashuo Yu, Yue Wu, Tianxiang
+Jiang, Songze Li, Kanghui Tian, Yicheng Xu, Yinan He,
+Kai Chen, et al. Internvideo3: Agentify foundation mod-
+els with multimodal contextual reasoning.
+arXiv preprint
+arXiv:2606.12195, 2026. 8
+[49] Antoine Yang, Antoine Miech, Josef Sivic, Ivan Laptev, and
+Cordelia Schmid. Tubedetr: Spatio-temporal video ground-
+ing with transformers. In 2022 IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pages
+16421–16432. IEEE, 2022. 2, 8
+[50] Senqiao Yang, Yukang Chen, Zhuotao Tian, Chengyao
+Wang, Jingyao Li, Bei Yu, and Jiaya Jia. Visionzip: Longer
+is better but not necessary in vision language models.
+In
+2025 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 19792–19802. IEEE, 2025.
+3, 27
+[51] Jiali Yao, Xin Gu, Xinran Deng, Mengrui Dai, Bing
+Fan, Zhipeng Zhang, Yan Huang, Heng Fan, and Libo
+Zhang.
+Omnistvg:
+Toward spatio-temporal omni-object
+video grounding. In International Conference on Learning
+Representations, pages 14584–14605, 2026. 1, 2, 3, 4, 7, 21,
+22
+[52] Ruilin Yao, Shengwu Xiong, Yichen Zhao, and Yi Rong. Vi-
+sual grounding with multi-modal conditional adaptation. In
+Proceedings of the 32nd ACM International Conference on
+Multimedia, pages 3877–3886, 2024. 2
+[53] Yuan Yao, Qiushi Yang, Humen Zhong, Jiangning Wei,
+Yifang Men, Shuai Bai, Miaomiao Cui, and Zhibo Yang.
+Qwen3-vl-seg:
+Unlocking open-world referring segmen-
+tation with vision-language grounding.
+arXiv preprint
+arXiv:2605.07141, 2026. 4
+[54] Jiabo Ye, Junfeng Tian, Ming Yan, Xiaoshan Yang, Xuwu
+Wang, Ji Zhang, Liang He, and Xin Lin. Shifting more atten-
+tion to visual backbone: Query-modulated refinement net-
+works for end-to-end visual grounding. In 2022 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 15481–15491. IEEE, 2022. 2
+[55] Haoxuan You, Haotian Zhang, Zhe Gan, Xianzhi Du, Bowen
+Zhang, Zirui Wang, Liangliang Cao, Shih-Fu Chang, and
+Yinfei Yang. Ferret: Refer and ground anything anywhere
+at any granularity. In International Conference on Learning
+Representations, pages 57153–57180, 2024. 2
+[56] Licheng Yu, Zhe Lin, Xiaohui Shen, Jimei Yang, Xin Lu,
+Mohit Bansal, and Tamara L Berg. Mattnet: Modular at-
+tention network for referring expression comprehension. In
+2018 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition, pages 1307–1315. IEEE, 2018. 2
+[57] Xiaowen Zhang, Zhi Gao, Licheng Jiao, Lingling Li, and
+Qing Li.
+Stvg-r1: Incentivizing instance-level reasoning
+and grounding in videos via reinforcement learning. arXiv
+preprint arXiv:2602.11730, 2026. 3
+[58] Yuan Zhang, Chun-Kai Fan, Junpeng Ma, Wenzhao Zheng,
+Tao Huang, Kuan Cheng, Denis Gudovskiy, Tomoyuki
+Okuno, Yohei Nakata, Kurt Keutzer, et al. Sparsevlm: Vi-
+sual token sparsification for efficient vision-language model
+inference. arXiv preprint arXiv:2410.04417, 2024. 3, 27
+[59] Yizhe Zhang, Xujia Wang, Songqi Tang, Xujie Tang, Leo Ji-
+ahao Jiang, Jiacheng Wang, Bowen Qu, JinBo Li, Qin
+Wang, Ji Qi, et al.
+Event-stvg:
+Spatio-temporal video
+grounding for long-form event reasoning.
+arXiv preprint
+arXiv:2610.22444, 2026. 2, 3
+[60] Zhu Zhang, Zhou Zhao, Yang Zhao, Qi Wang, Huasheng
+Liu, and Lianli Gao.
+Where does it exist:
+Spatio-
+temporal video grounding for multi-form sentences.
+In
+2020 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 10665–10674. IEEE, 2020.
+1, 2, 3
+[61] Junjie Zhou, Yan Shu, Bo Zhao, Boya Wu, Zhengyang
+Liang, Shitao Xiao, Minghao Qin, Xi Yang, Yongping
+Xiong, Bo Zhang, et al. Mlvu: Benchmarking multi-task
+long video understanding. In 2025 IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+13691–13701. IEEE, 2025. 2, 3
+[62] Chaoyang Zhu, Yiyi Zhou, Yunhang Shen, Gen Luo, Xingjia
+Pan, Mingbao Lin, Chao Chen, Liujuan Cao, Xiaoshuai Sun,
+and Rongrong Ji. Seqtr: A simple yet universal network for
+visual grounding. In European Conference on Computer Vi-
+sion, pages 598–615. Springer, 2022. 2
+11
+
+
+Towards Generalized Spatio-Temporal Grounding in Long Videos: The
+LV-MOSTG-9K Benchmark and the LOMOST Model
+Supplementary Material
+This supplement describes the construction of LV-MOSTG-9K and presents implementation details and further analyses of
+LOMOST, our strong baseline for generalized spatio-temporal grounding in long videos (GL-STVG).
+Contents
+A. Dataset Construction and Analysis . . . . . . . . . . . . . . . . . . . . . . 12
+B. Training Objectives and Implementation . . . . . . . . . . . . . . . . . 18
+C. Evaluation Protocols and Baseline Adaptation . . . . . . . . . . . . 20
+D. Efficiency and Visual Token Compression. . . . . . . . . . . . . . . .22
+E. Additional Analysis . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 24
+A. Dataset Construction and Analysis
+A.1. Video Sources and Clip Preparation
+All LV-MOSTG-9K experiments reported in the main pa-
+per use the final version of the benchmark described here,
+which comprises 2,369 clips. It includes 594 clips from 427
+MLVU Dev source videos, 97 clips from 74 MLVU Test
+source videos, and 1,678 clips from 1,022 LongVideoBench
+source videos. The source-video counts in Sec. 3.2 refer
+to the videos selected for the original dataset construction.
+After further screening and the inclusion of additional sam-
+ples that passed quality checks, the final benchmark has the
+source-video and clip counts given above.
+For most sources, we select videos between 300 and
+1,200 seconds, cut them at frame-aligned five-minute
+boundaries, and merge any shorter remainder into the pre-
+ceding clip. For longer sources, we retain up to three non-
+overlapping windows of approximately five to ten minutes.
+We retain source identifiers, original frame bounds, and pre-
+sentation timestamps to map clip annotations back to the
+source timeline. We screened the clips for shared footage
+using perceptual frame hashes and manually reviewed the
+resulting candidates. The final train, validation, and test
+splits share no source identifiers, exact source-file hashes,
+or exact clip hashes.
+A.2. Annotation and Quality Control
+Five-stage annotation pipeline.
+We construct referring
+expressions with matching targets and their annotations in
+five stages (Fig. 4). We identify candidate intervals in each
+full input clip, determine the referring expression, target set,
+and target time interval, and annotate bounding boxes for
+the visible targets in each frame of that interval.
+1. Candidate interval discovery. We scan each full in-
+put clip using windows of approximately 30 seconds and
+sample 10 frames per window. We prompt Qwen3.7-
+Flash to identify candidate intervals from the sampled
+frames, prioritizing intervals with clearly visible targets
+that can be localized individually. The model returns
+Stage 1  Candidate Interval Discovery
+Scan 30-s 
+windows
+10 frames per 
+window
+Identify candidate 
+intervals
+Stage 2  Interval Merging and Temporal Alignment
+Compare 
+neighboring 
+windows
+Merge matching 
+intervals
+Map to clip 
+timestamps
+Stage 3   Referring Expression Drafting
+Inspect 
+representative 
+frames
+Draft the referring 
+expression
+Record target 
+phrases and 
+counts
+Checkpoint 1   Expression and Target Localizability Check   (VLM + program)
+Verify visual evidence
+Check target count and 
+visibility
+Stage 4   Clip-Wide Uniqueness and Temporal Boundaries
+Compare 
+expressions 
+within the clip
+Search outside 
+the candidate 
+interval
+Confirm start and 
+end frames
+Checkpoint 2   Expression, Target Set, and Interval Review   (Human review)
+Verify expression and 
+target set
+Confirm unique interval 
+and boundaries
+Stage 5   Native-Rate Box Annotation and Completion
+Generate boxes 
+on guide frames
+Select boxes 
+matching the 
+expression
+Propagate boxes 
+and fill gaps
+Checkpoint 3   Box Verification on Sampled Frames   (VLM + program)
+Sample up to three frames
+Flag missing or incorrect 
+boxes
+Checkpoint 4   Final Box Review and Correction   (Human review)
+Review boxes for every 
+entry
+Correct boxes and 
+propagation drift
+The man on the left wearing a dark suit 
+and patterned tie and the man on the 
+right wearing a dark suit and holding a 
+jacket, both walking side-by-side 
+through a hallway.
+Figure 4. Five annotation stages and four quality checkpoints. Au-
+tomated checks inspect entries at checkpoints 1 and 3. Human re-
+viewers verify each entry at checkpoints 2 and 4.
+structured records containing visual descriptions, tem-
+poral cues, candidate target categories, and supporting
+frames.
+2. Candidate interval merging and temporal alignment.
+Adjacent windows may yield separate records for the
+same continuous content. Qwen3.7-Flash compares the
+supporting frames in the two records and the interven-
+12
+
+
+Table 8. Counts across annotation and quality-control stages. Each row states its counting unit. Counts from different units or review
+stages do not form a single retention series.
+Stage
+Counting unit
+Recorded outcome
+Candidate interval discovery
+Clips, windows, records
+3,834 clips scanned across 50,807 windows, yielding 62,994 valid
+candidate records.
+Candidate interval merging
+Groups, records
+5,721 of 7,245 candidate groups merged. 5,733 redundant records
+skipped.
+Expression drafting and Checkpoint 1
+Candidate records
+29,770 of 62,994 passed. Of the remainder, 27,286 were rejected,
+5,733 were skipped as redundant, and 205 had processing errors.
+Clip-wide uniqueness screening
+Expressions
+14,805 of 29,770 retained by automated screening. 11,950 were
+assigned to human review after further selection.
+Checkpoint 2
+Reviewed entries
+All 11,950 assigned entries received a decision. Reviewers ac-
+cepted 9,093, rejected 2,583 as unsuitable, and rejected 274 for
+repeated matches.
+Spatial annotation and box completion
+Expressions
+8,932 completed spatial processing. Of the remaining accepted
+entries, 20 had recorded failures and 141 could not be matched to
+downstream records.
+Checkpoint 3
+Expressions
+All 8,932 entries were processed. The VLM reviewed sampled
+frames for 8,639 entries, and 293 were flagged for manual box
+annotation.
+Checkpoint 4 and initial export
+Expressions
+6,872 passed human review, including 2,080 with recorded manual
+corrections. Of those approved, 6,868 passed the export checks.
+Final benchmark
+Expressions
+5,468 directly annotated expressions and 1,307 derived single-
+target expressions with matching targets. The zero-target set con-
+tains 1,166 easy and 847 hard expressions.
+ing footage to determine whether they refer to the same
+content.
+The pipeline merges matching records and
+their time ranges, retains the correspondence between
+the original and merged records, and converts times rela-
+tive to each window to timestamps on the full input clip’s
+timeline.
+3. Referring
+expression
+drafting
+and
+localizability
+checks. A vision-language model (VLM) drafts a re-
+ferring expression based on each candidate interval and
+its representative frames, using observable attributes, ac-
+tions, or relationships to distinguish instances of the
+same category. It records the target phrases and the num-
+ber of instances each phrase refers to. For example, in
+the person standing next to the car, the car specifies the
+person’s location and the person is the target. At Check-
+point 1, the VLM and automated checks verify that the
+footage supports the expression, that each target is suffi-
+ciently clear, and that each target can be boxed individu-
+ally.
+4. Clip-wide
+uniqueness
+verification
+and
+temporal
+boundary confirmation. We first compare candidate
+expressions within the same clip, then sample frames
+from windows outside the candidate interval to check
+whether another part of the clip satisfies all conditions
+in the same expression. At Checkpoint 2, human re-
+viewers use the full input clip and the potential matching
+intervals flagged by the model to confirm the referring
+expression, the target set, and the start and end frames
+of the target time interval. Reviewers may revise the ex-
+pression or the temporal boundaries. If they revise the
+expression, they reconfirm the target set. We discard en-
+tries that still have a distinct match elsewhere in the clip
+or cannot be annotated reliably.
+5. Spatial annotation and box completion at the native
+frame rate.
+For entries that pass Checkpoint 2, the
+pipeline selects guide frames shot by shot within the
+target time interval, and SAM3.1 generates candidate
+boxes. Given the full referring expression, the VLM se-
+lects matching instances from the numbered candidate
+boxes and links each selected box to the correspond-
+ing target phrase. SAM3.1 then propagates annotations
+within local windows in the same shot. The pipeline
+rechecks portions of the clip with potentially missing
+boxes and adds boxes for confirmed visible targets. At
+Checkpoint 3, each entry undergoes automated spatial
+review, with the VLM inspecting sampled frames when
+boxes are available. At Checkpoint 4, human reviewers
+inspect the spatial annotations and correct missing, in-
+correct, or duplicate boxes, as well as propagation drift.
+Each frame is annotated only for targets that are visible
+and identifiable in that frame. If all targets are temporar-
+ily invisible in a frame within the target time interval, the
+frame remains in the interval and its box set is empty.
+13
+
+
+Multi-target
+(a) The woman in a white shirt and the man holding focus mitts who are boxing together in the gym.
+00:31.16
+01:23.98
+01:28.46
+01:42.50
+02:44.90
+03:47.29
+04:49.69
+05:52.09
+06:54.48
+0:00
+07:25.68
+GT 01:19.51–01:28.49 · 2.0%
+(b) A person in blue moving through the bathroom, and the person in red and the person in green stripes, both among those chasing him.
+00:49.64
+02:28.92
+04:08.24
+05:47.52
+07:26.80
+08:21.68
+08:36.56
+0:00
+08:41.16
+GT 08:13.48–08:38.16 · 4.7%
+(c) The man seated at the workstation in the foreground, the woman carrying blue objects while walking through the background room,
+and the man entering near the motorcycle.
+00:34.04
+01:42.17
+02:46.62
+02:52.54
+02:59.12
+04:07.25
+05:15.38
+0:00
+05:49.46
+GT 02:43.67–02:52.58 · 2.6%
+(d) The black dog and the white-and-brown dog that are wrestling and playing on the grassy field.
+00:30.93
+01:32.87
+02:34.80
+02:45.37
+02:48.90
+03:45.17
+04:47.07
+05:49.00
+06:50.93
+0:00
+07:21.90
+GT 02:41.17–02:49.63 · 1.9%
+(e) The monk facing the camera and the monk with his back to the camera, both wearing grey robes and conversing in a crowded outdoor
+area.
+00:29.24
+01:27.80
+01:59.84
+02:04.64
+02:33.60
+03:32.16
+04:30.72
+0:00
+05:00.00
+GT 01:59.84–02:07.08 · 2.4%
+(f) The man in the green jacket and the woman in black walking together through the crowd at the Piazzale Michelangelo viewpoint.
+00:31.50
+01:30.29
+01:32.59
+01:36.93
+02:39.99
+03:43.06
+04:46.12
+05:49.18
+06:52.25
+0:00
+07:23.78
+GT 01:30.29–01:32.63 · 0.5%
+(g) The man in a beige robe, the woman in a white dress, and the black horse standing behind them in the sandy courtyard.
+00:23.92
+01:11.76
+01:15.76
+02:01.32
+03:00.40
+03:48.24
+04:36.08
+0:00
+05:00.00
+GT 01:15.76–02:16.56 · 20.3%
+(h) The two lion cubs play-fighting and wrestling with each other in the grass.
+00:22.84
+01:08.52
+01:54.24
+02:39.92
+03:25.64
+04:11.32
+04:57.04
+05:27.00
+05:28.16
+05:47.44
+06:33.16
+07:18.84
+0:00
+07:41.72
+GT 05:25.84–05:30.56 · 1.0%
+(i) The adult elephant and the calf walking together along a dirt path through green bushes near a river.
+00:31.36
+01:34.16
+02:36.96
+03:39.76
+04:20.76
+04:25.96
+04:53.00
+05:55.80
+06:58.60
+0:00
+07:30.00
+GT 04:20.76–04:31.20 · 2.3%
+Yellow marks the GT interval on each full-clip timeline.
+Figure 5. Examples of multi-target referring expressions in LV-MOSTG-9K.
+14
+
+
+Single-target
+(a) An adult gazelle running alongside a smaller gazelle fawn across a grassy plain.
+00:31.88
+01:35.72
+02:39.52
+03:27.96
+03:29.00
+03:46.60
+04:50.44
+05:54.24
+06:58.08
+0:00
+07:30.00
+GT 03:26.88–03:30.12 · 0.7%
+(b) The soccer player wearing a red jersey with number 7 who is clapping and walking off the field.
+00:25.99
+01:18.01
+02:16.49
+02:23.48
+02:34.00
+03:26.02
+04:18.04
+05:10.06
+06:02.08
+0:00
+06:28.10
+GT 02:04.51–02:28.50 · 6.2%
+(c) The woman in the white dress playing the white piano.
+00:34.56
+01:21.36
+01:23.40
+01:43.00
+02:56.04
+04:05.20
+05:14.40
+0:00
+05:49.00
+GT 01:21.36–01:24.44 · 0.9%
+Easy zero-target · Paired videos
+(d) The man in the green jacket and the knife he is using to dice onions on a wooden cutting board
+00:33.13
+01:39.40
+02:45.67
+03:51.93
+04:58.23
+06:04.50
+07:10.76
+08:17.03
+09:23.30
+0:00
+09:56.46
+No match
+(e) The seated man holding his face and the standing man in a dark suit positioned behind him.
+00:26.69
+01:20.15
+02:13.57
+03:06.99
+04:00.44
+04:53.86
+05:47.28
+06:40.73
+07:34.15
+0:00
+08:00.88
+No match
+(f) The metal spoon and the heart-shaped bowl it is scooping yogurt from.
+00:17.85
+00:53.64
+01:29.42
+02:05.21
+02:40.99
+03:16.78
+03:52.57
+04:28.35
+05:04.14
+0:00
+05:22.07
+No match
+Hard zero-target
+(g) The blue teapot pouring dark tea into the clear glass cup resting on a saucer.
+In video: green teapot
+00:26.27
+01:05.70
+01:08.07
+01:22.43
+02:15.00
+03:07.60
+04:00.17
+04:52.73
+05:45.30
+0:00
+06:11.60
+No match
+(h) The man in the green shirt placing a hand on the shoulder of the man in the dark t-shirt giving a peace sign
+In video: giving a thumbs-up
+00:20.98
+01:02.98
+01:44.98
+02:26.98
+03:08.98
+03:50.98
+04:01.49
+04:03.49
+04:38.99
+0:00
+05:00.01
+No match
+(i) The black and white cat lying on the concrete ground while the boy in a grey jacket is petting it.
+In video: black and white dog
+00:41.33
+02:04.03
+03:26.73
+04:49.47
+06:12.17
+07:34.87
+08:57.57
+09:17.27
+09:20.03
+0:00
+09:43.17
+No match
+For hard negatives, highlighted words give the changed condition. Brackets mark frames showing the original condition.
+Figure 6. Examples of single-target, easy zero-target, and hard zero-target referring expressions in LV-MOSTG-9K.
+15
+
+
+Table 9. Video sources by split. Entries give unique source videos
+/ clips. MLVU counts combine its Dev and Test subsets.
+Split
+MLVU
+LongVideoBench
+All sources
+Train
+269 / 385
+591 / 1,005
+860 / 1,390
+Validation
+59 / 73
+131 / 183
+190 / 256
+Test
+173 / 233
+300 / 490
+473 / 723
+Total
+501 / 691
+1,022 / 1,678
+1,523 / 2,369
+Quality control.
+Figure 4 shows where the four quality
+checkpoints occur in the five-stage annotation pipeline. A
+vision-language model (VLM) and automated checks han-
+dle Checkpoints 1 and 3. Human reviewers examine every
+entry assigned to Checkpoints 2 and 4.
+1. Checkpoint 1: Target localizability and expression
+screening. We first discard candidates with more than
+12 targets. Qwen3.7-Flash then examines representative
+frames sampled from the candidate interval. It checks
+whether the target count is manageable, whether the tar-
+gets are large and clear enough to localize, whether the
+expression relies on excessively subtle visual details, and
+whether the footage provides clear evidence for the de-
+scription. A candidate must pass all four checks to pro-
+ceed.
+2. Checkpoint 2: Human verification and target time
+interval confirmation. For every entry assigned to hu-
+man review, reviewers consult the full input clip and the
+potential matching intervals flagged by the model. They
+verify that the targets are distinguishable and that the re-
+ferring expression corresponds to a single interval that
+can be annotated reliably. Reviewers may revise the ex-
+pression, adjust the targets and their counts, and refine
+the start and end frames of the target time interval. If
+they revise the expression, they reconfirm the target set.
+Entries with a distinct match elsewhere in the clip or with
+targets that cannot be annotated reliably are discarded.
+3. Checkpoint 3: Spatial annotation verification. Ev-
+ery entry reaching this checkpoint is processed. Entries
+without boxes are flagged for manual box annotation.
+For each remaining entry, we select up to three represen-
+tative frames from the beginning, middle, and end of the
+sequence of frames that have annotated boxes within the
+target time interval. We overlay the boxes on the selected
+frames. Given the referring expression, the VLM checks
+whether any targets lack boxes, whether any boxes mark
+incorrect objects, and whether the annotated instances
+match the expression.
+Its preliminary assessment in-
+forms the final human review.
+4. Checkpoint 4: Final human review of spatial anno-
+tations. Reviewers inspect the annotations within the
+target time interval for missing, incorrect, or duplicate
+boxes and for propagation drift. The interface lets re-
+viewers add, remove, or adjust boxes and propagate an-
+notations again over a specified range using manually
+drawn guide boxes. Annotations enter the final export
+only after reviewers confirm that they can be corrected
+and verified reliably.
+Single-target expression construction.
+To help the
+model learn which targets to localize and how many based
+on the language of a referring expression, we construct most
+single-target referring expressions by rewriting verified
+multi-target expressions. A small number are constructed
+directly through the five-stage annotation pipeline.
+The
+original multi-target expression and the rewritten single-
+target expression share the same video clip and target time
+interval, and the rewrite preserves the relevant scene, ac-
+tions, and interactions as much as possible. The original ex-
+pression requires localizing multiple objects, and the rewrit-
+ten expression requires localizing only one of them. The
+other objects can still serve as references in the description.
+Compared with using the five-stage pipeline to construct
+unrelated multi-target and single-target samples separately,
+this approach holds the visual content fixed, requiring the
+model to use the constraints in the referring expression to
+determine which targets to localize and how many. This
+provides direct supervision for learning target selection and
+counting. We describe the derivation steps and quality con-
+trol below.
+1. Screening source samples and candidate targets. The
+program first applies strict screening criteria to all source
+samples. It prioritizes multi-target expressions in which
+each target phrase refers to exactly one instance. Each
+target in these expressions has exactly one valid box
+in every native frame of the original ground-truth in-
+terval. This criterion excludes expressions that group
+multiple instances of the same category under a sin-
+gle plural phrase, such as two men.
+Splitting such a
+phrase could introduce unverified qualifiers and change
+the meaning. For eligible targets, the expression can be
+faithfully rewritten by narrowing its grammatical focus
+and retaining the other participants as contextual quali-
+fiers.
+2. Selecting a target from the video and rewriting the
+expression. The rewrite retains one instance as the lo-
+calization target and preserves the other participants and
+their relationships with that instance as qualifiers. We
+call the Qwen3.8-Flash API and uniformly sample the
+original ground-truth interval at approximately 4 FPS,
+retaining the first and last annotated frames. If this yields
+more than 32 frames, we uniformly sample 32 frames
+across the interval. We provide the VLM with the origi-
+nal expression, the eligible target phrases, and the frames
+overlaid with the corresponding target IDs. The prompt
+asks the model to compare the candidates in terms of
+visual clarity, distinguishability, occlusion, whether the
+16
+
+
+boxes correspond to the objects, and whether the objects
+can be reliably localized. The model then selects one
+eligible target and rewrites the expression so that this in-
+stance is its sole referent. The prompt instructs it to re-
+tain the other participants as context or qualifiers and to
+preserve the original actions, attributes, temporal order,
+and roles in the interactions.
+3. Retaining the target time interval and the selected
+target’s per-frame boxes. Given the structured output
+from Qwen3.8-Flash, the program retains the original
+video’s target time interval and the per-frame boxes for
+the selected instance. It preserves the box coordinates
+and records the original frame, the box’s position in the
+original annotation, and the hash.
+Quality control by human review.
+Human reviewers
+check every derived single-target expression retained in the
+final dataset. They verify that the rewrite refers to exactly
+one instance, preserves the key conditions of the original
+scene, and matches the inherited per-frame boxes.
+Sec-
+tion E.1 evaluates the original and rewritten expressions to-
+gether on the test split.
+Zero-target expression construction.
+To train the model
+to determine whether a long video contains any targets that
+match a referring expression, we construct 2,013 zero-target
+expressions. This part of the dataset comprises easy and
+hard zero-target expressions, which we construct using dif-
+ferent procedures.
+For easy zero-target expressions, we
+keep the expression unchanged and replace the video that
+originally matched it with another video. For hard zero-
+target expressions, we keep the original video clip, first
+rewrite a multi-target expression to refer to a single target,
+and then construct a fine-grained, highly confusable coun-
+terfactual negative. The construction and quality control
+procedures are as follows.
+1. Easy zero-target expressions. We retain the original
+multi-target expression and its target metadata and pair
+it with a referring-expression sample from a different
+video. We first apply a low lexical similarity filter, re-
+quiring the maximum TF–IDF cosine similarity for the
+corresponding group to be at most 0.05. Among the el-
+igible pairs, we prioritize those with higher referring-
+expression similarity and replace the video associated
+with the original expression with the video associated
+with the selected expression. The resulting expression
+and replacement video are semantically related but do
+not describe exactly the same content, making the re-
+sulting samples moderately challenging.
+2. Hard zero-target expressions.
+We first construct a
+single-target expression using the derivation pipeline de-
+scribed above. Given the original expression and frames
+sampled from the target time interval, Qwen3.8-Max
+generates three candidate rewrites that do not match the
+video content. We prioritize replacing the target object
+or a key contextual object with which it interacts, or
+changing the appearance, shape, or color of that object
+to make it clearly distinct from the original. We pre-
+serve the main scene, actions, and relationships while
+introducing a mismatch with the actual video content.
+Qwen3.8-Flash then selects the best rewrite from the
+three candidates based on frames sampled at approxi-
+mately 2 FPS within the target time interval, with a maxi-
+mum of 32 frames. This design yields challenging coun-
+terfactual samples.
+3. Quality verification. We first use a model to check sam-
+pled frames for matching targets in both types of zero-
+target samples, followed by human verification.
+For easy zero-target samples, Qwen3.7-Flash examines
+up to 64 frames from the receiving video. We sample up
+to 32 frames at approximately 2 FPS from its existing an-
+notated target time interval, retaining the endpoints, and
+uniformly sample up to 32 additional frames from out-
+side that interval. The prompt requires that no instance
+satisfying any target phrase be found for the sample to
+pass.
+For hard zero-target samples, Qwen3.7-Flash searches
+the full input clip at approximately 1 FPS using windows
+of 32 frames with an overlap of two frames between ad-
+jacent windows. A sample passes only if no instance
+satisfying all the conditions of the rewritten expression
+is found in any sampled window.
+Human reviewers then examine every sample of both
+types. They manually revise or remove expressions for
+which they confirm a match.
+Table 10. Referring expressions and frame-level boxes by split.
+Easy zero-target expressions are counted in the split of the replace-
+ment clip.
+Referring expressions
+Split
+Single Multi Easy zero Hard zero
+All
+Boxes
+Train
+1,039 3,859
+838
+611 6,347 3,132,546
+Validation
+153
+566
+130
+92
+941
+456,276
+Test
+181
+977
+198
+144 1,500
+834,239
+Total
+1,373 5,402
+1,166
+847 8,788 4,423,061
+Annotation and screening statistics.
+Table 8 summa-
+rizes the recorded stages of annotation and review. These
+counts aggregate construction records and include items
+that were later excluded.
+The final benchmark contains
+5,468 directly annotated expressions with matching targets,
+1,307 single-target expressions derived from existing anno-
+tations, 1,166 easy zero-target expressions, and 847 hard
+zero-target expressions.
+17
+
+
+Annotation examples.
+Figure 5 shows how referring ex-
+pressions identify multiple objects through their appear-
+ance, actions, and relationships. Colored boxes link the tar-
+gets to the corresponding phrases, and yellow bars mark the
+ground-truth intervals on the full clip timelines.
+Figure 6 shows annotated single targets alongside two
+types of zero-target queries. For easy zero-target queries,
+we show sampled frames from the replacement clip used
+as input to the model.
+For hard zero-target queries, the
+highlighted phrase identifies the changed condition, and the
+bracketed frames show the conflicting visual evidence.
+A.3. Dataset Statistics and Splits
+For the final LV-MOSTG-9K benchmark, Table 9 lists the
+video sources for each split, and Table 10 reports counts by
+expression type and the number of frame-level boxes. Upon
+acceptance, we will release the LV-MOSTG-9K annotations
+and official dataset splits, along with the LOMOST code
+and trained model weights. The annotations will include
+source video IDs, clip boundaries, and frame timestamps.
+A.4. Annotation Verification
+As described in Sec. A.2, we used four quality control
+checkpoints during annotation.
+At checkpoints 1 and 3,
+checks were performed automatically through a VLM API.
+At checkpoints 2 and 4, human reviewers checked each item
+individually.
+After annotation, we selected 200 test queries for inde-
+pendent review, stratifying by query type. For queries with
+matching targets, we further stratified by the fraction of the
+video duration occupied by the target time interval. To en-
+sure sufficient coverage of zero-target queries, we supple-
+mented the sample drawn in proportion to the query types
+in the test set with additional zero-target queries. The fi-
+nal sample comprised 121 multi-target, 28 single-target, 21
+easy zero-target, and 30 hard zero-target queries, with a
+slightly higher proportion of hard zero-target queries than
+in the test set.
+Two reviewers independently checked the annotations
+and agreed on whether any target matched the query for
+199/200 queries (99.5%, Cohen’s κ = 0.987). Following
+adjudication by a third reviewer and final review, we revised
+the annotations for 7 queries (agreement on whether to flag
+an annotation issue was κ = 0.457). We corrected bound-
+ing boxes for 4 queries, extended the target time intervals
+and annotated the additional frames for 2, and reclassified 1
+hard zero-target query as having a matching target. Across
+the 149 queries originally annotated as having matching tar-
+gets, the annotations before and after revision had a mean
+temporal IoU of 0.9925 and a mean frame-level box-set IoU
+of 0.9930 within the original target time intervals.
+B. Training Objectives and Implementation
+B.1. Loss Definitions and Weights
+The two objectives in the main paper correspond to task-
+specific video SFT and localization training, the final two
+stages of each dataset’s training pipeline. All three pipelines
+begin with shared image SFT. The LV-MOSTG-9K pipeline
+also includes mixed video SFT before its task-specific video
+SFT. During localization training, we freeze the resulting
+VLM and train the Spatial Localization Calibrator and Box
+Refinement Head with cached VLM outputs and represen-
+tations.
+Task-specific video SFT.
+Let CE(U) be the mean next-
+token cross-entropy over positions in U for one example.
+Let A be the active assistant-answer positions, S ⊆A the
+active <SPAT> positions, and E ⊆A the positions encod-
+ing the Boolean value of confirmed empty. We use
+LVLM = LAR + Ltoken,
+(11)
+LAR = CE(A),
+(12)
+Ltoken = CE(S) + 0.1 CE(E).
+(13)
+Each term is normalized by its own active token count
+before averaging across examples, and an empty set con-
+tributes zero. The answer loss supervises the structured out-
+put, including interval and anchor timestamps, coarse box
+coordinates, and the end-of-sequence token for complete
+answers. The spatial marker and presence losses give ad-
+ditional weight to positions already covered by the answer
+loss. LLaVA replay examples use the answer loss alone.
+In the formal LV-MOSTG-9K VLM training records,
+1,021 examples with spatial-only supervision mask the nu-
+meric tokens for the interval and anchor timestamps while
+retaining box, format, presence, and spatial marker supervi-
+sion. Another 1,449 zero-target examples supervise a struc-
+tured empty answer. BOSTVG and VidSTG use the same
+output schema for expressions with matching targets, with
+temporal and box tokens supervised.
+Structured SFT example.
+The user message pairs sam-
+pled video frames with a referring expression, the clip du-
+ration, and a frame table:
+{"referring_expression": "The red bird on the branch.",
+"duration_sec": 12.0,
+"logical_frames": [
+{"source_frame_idx": 0,
+"timestamp_sec": 0.0},
+{"source_frame_idx": 50,
+"timestamp_sec": 2.0},
+{"source_frame_idx": 100, "timestamp_sec": 4.0},
+{"source_frame_idx": 150, "timestamp_sec": 6.0}
+]}
+The following illustrative target answer contains one match-
+ing object at each of the three anchors. Coordinates are nor-
+malized and ordered as center x, center y, width, and height.
+Each anchor can contain multiple matching objects on LV-
+MOSTG-9K and BOSTVG.
+18
+
+
+Table 11. Training configuration for LOMOST on LV-MOSTG-9K. Checkpoint steps count optimizer updates and identify the weights
+used for initialization or main-table evaluation.
+Stage
+Initialization
+Training data / input
+Optimizer / LR sched-
+ule
+Effective
+batch
+Checkpoint
+used
+1. Shared image SFT
+Qwen3-VL-4B-
+Instruct
+One pass over 45,000 grounding +
+15,000 LLaVA examples
+RGB images, 8,192-token limit
+AdamW,
+standard
+SFT schedule
+8 examples
+(1 GPU)
+7,500
+steps
+(best)
+2. Mixed video SFT
+Image
+SFT
+(7,500 steps)
+7,504 BOSTVG matches + 1,251
+constructed zero-target examples
++ 2,501 VidSTG + 1,251 LLaVA
+Full video at 0.5 FPS, 32,768-
+token limit
+AdamW,
+standard
+SFT schedule
+8 examples
+1,564
+steps
+(best)
+3.
+LV-MOSTG-9K
+video SFT
+Mixed video SFT
+(1,564 steps)
+6,344 grounding + 793 LLaVA
+Full clip at 0.5 FPS
+AdamW,
+standard
+SFT schedule
+8 examples
+600 steps (best)
+4. Localization train-
+ing
+Frozen
+VLM
+(600
+steps),
+new
+localization
+weights
+39,732 planned frame records
+Predicted
+interval
+at
+2
+FPS,
+nearest-anchor sampling
+AdamW,
+constant
+10−4
+32 frames
+1,242
+steps
+(end of run)
+Across the three tables, SFT data counts are in examples or labeled exposures, and localization data counts are in frame records. The standard SFT schedule
+uses 100 warm-up updates to a peak learning rate of 10−5, followed by cosine decay to 10−6. Weight decay is 0.01 throughout. The shared image SFT
+checkpoint is both the final checkpoint and the best on validation. LV-MOSTG-9K task-specific video SFT ended at 893 updates.
+{"proposal": {
+"confirmed_empty": false,
+"time_interval_sec": [1.5, 7.0],
+"anchors": [
+{"frame_id": "frame_0000", "timestamp_sec": 2.0,
+"objects": [{"bbox_cxcywh": [0.41,0.55,0.18,0.39],
+"spatial_marker": "<SPAT>"}]},
+{"frame_id": "frame_0001", "timestamp_sec": 4.0,
+"objects": [{"bbox_cxcywh": [0.43,0.55,0.18,0.39],
+"spatial_marker": "<SPAT>"}]},
+{"frame_id": "frame_0002", "timestamp_sec": 6.0,
+"objects": [{"bbox_cxcywh": [0.44,0.56,0.18,0.39],
+"spatial_marker": "<SPAT>"}]}
+]
+}}
+For a zero-target expression on LV-MOSTG-9K, the answer
+is
+{"proposal": {"confirmed_empty": true,
+"time_interval_sec": null, "anchors": []}}
+Localization training.
+The seven loss terms are grouped
+as follows:
+Lloc = Lbox + Lcand + Laux,
+(14)
+Lbox = Lreg + Lsize,
+(15)
+Lcand = Lmap + Lcenter + 0.1 Lrank,
+(16)
+Laux = Lpreserve + 0.1 Lresponse.
+(17)
+For a matched prediction, let ˆb be the final box, b0 the
+coarse anchor box, and b∗the ground-truth box. Let ˜s be
+the predicted width and height before boundary constraints,
+and s0 and s∗the coarse and ground-truth sizes. The box
+terms are
+Lreg = 1
+4∥ˆb −b∗∥1 + 1 −GIoU(ˆb, b∗),
+(18)
+Lsize = 1
+2∥˜s −s∗∥1.
+(19)
+Let pi be the softmax probability of candidate i over sup-
+ported cells of the 15 × 15 grid, using the fused SQCM and
+FPCM logit Li. Let qi be the corresponding normalized
+Gaussian target centered at c∗, with per-axis standard devi-
+ation equal to one candidate-grid step. Let ¯c = P
+i pici be
+the expected center over the supported cells. The candidate
+losses are
+Lmap = −
+X
+i
+qi log pi,
+(20)
+Lcenter = 1
+2
+X
+k∈{x,y}
+SmoothL10.1
+
+¯ck −c∗
+k
+s0,k + 10−6
+
+, (21)
+Lrank = softplus
+ 1 + max
+i∈N Li −Li+
+.
+(22)
+Here i+ is the nearest supported candidate to the ground-
+truth center in coarse-box-normalized distance, and N con-
+tains supported candidates outside its 3 × 3 neighbor-
+hood. The map and ranking losses supervise both branches
+through their fused logits. The center loss uses the full sup-
+ported grid, while the final prediction reads out a softmax-
+weighted center in the supported 3 × 3 neighborhood of the
+peak.
+The auxiliary losses penalize refinements that reduce box
+overlap and supervise the query response before matching:
+Lpreserve = [sg(IoU(b0, b∗)) −IoU(ˆb, b∗)]+,
+(23)
+Lresponse = −
+X
+u
+qr
+u log pr
+u.
+(24)
+Here sg stops the gradient and [z]+ = max(z, 0).
+The
+response probability pr
+u is obtained by softmax over valid
+19
+
+
+cells of the dense query response map. Its Gaussian target
+qr
+u is centered at the ground-truth center, with per-axis stan-
+dard deviation set to the larger of half the corresponding
+ground-truth box dimension and one feature-grid step.
+Matching and valid supervision.
+LV-MOSTG-9K and
+BOSTVG use per-frame Hungarian matching to maximize
+IoU between detached final predictions and the ground-
+truth box set. VidSTG pairs its single predicted slot directly
+with the annotated target trajectory at each valid frame. Un-
+matched slots and frames without valid ground-truth boxes
+contribute no localization loss. LV-MOSTG-9K zero-target
+expressions are excluded from this stage. Candidate map,
+center, and ranking supervision require the ground-truth
+center to lie within the lattice bounds and at least one sup-
+ported candidate. Ranking additionally requires a supported
+negative. Each loss is averaged over its eligible pairs within
+each frame, then frame losses are averaged.
+B.2. Training Configuration
+Tables 11, 12, and 13 list the training stages and check-
+points for LV-MOSTG-9K, BOSTVG, and VidSTG, respec-
+tively.
+Each pipeline begins with the same image SFT
+checkpoint. The tables number the full training pipelines
+from this shared stage.
+C. Evaluation Protocols and Baseline Adapta-
+tion
+C.1. Dataset-Specific Evaluation
+Frame-Level
+Matching
+and
+Spatial
+Scoring.
+LV-
+MOSTG-9K provides box annotations at the native video
+frame rate, allowing evaluation on a chosen subset of frames
+or on all native frames. In this paper, we evaluate all meth-
+ods on a common 2 FPS grid. For each scoring frame f
+of query q, let Aqf and Bqf be the ground-truth and pre-
+dicted box sets. Each set is empty outside its respective time
+interval. We apply Hungarian matching independently in
+each frame to maximize the sum of IoUs between matched
+boxes. Let Mqf denote the resulting set of matched pairs.
+The intersection and union areas for frame f are
+Iqf =
+X
+(a,b)∈Mqf
+area(a ∩b),
+(25)
+Uqf =
+X
+a∈Aqf
+area(a) +
+X
+b∈Bqf
+area(b) −Iqf.
+(26)
+The union term Uqf includes the areas of unmatched boxes.
+If both box sets are empty, the frame contributes zero to
+both area sums.
+LV-MOSTG-9K Grounding Metrics.
+Let Q+ denote
+the 1,158 test queries with matching targets. For each query
+q, let Gq and Pq be the ground-truth and predicted time in-
+tervals, respectively. Both intervals are half-open.
+1. tIoU and m-tIoU.
+Temporal IoU measures the overlap
+between the predicted and ground-truth intervals.
+tIoU(q) = |Gq ∩Pq|
+|Gq ∪Pq|,
+(27)
+m-tIoU =
+1
+|Q+|
+X
+q∈Q+
+tIoU(q).
+(28)
+In the first equation, | · | denotes interval duration. The
+query-level tIoU is zero if the predicted interval is miss-
+ing, invalid, or disjoint from the ground-truth interval. We
+compute m-tIoU as the arithmetic mean of query-level tIoU.
+2. vIoU and m-vIoU.
+For each query, we sum intersec-
+tion and union areas over the scoring grid before taking their
+ratio. A zero denominator yields a score of zero. We obtain
+m-vIoU by averaging the query-level scores.
+vIoU(q) =
+P
+f Iqf
+P
+f Uqf
+,
+(29)
+m-vIoU =
+1
+|Q+|
+X
+q∈Q+
+vIoU(q).
+(30)
+3. vIoU@R.
+The LOMOST scorer reports the fraction of
+queries whose vIoU strictly exceeds R, for R ∈{0.3, 0.5}.
+vIoU@ R =
+1
+|Q+|
+X
+q∈Q+
+1[vIoU(q) > R] .
+(31)
+4. vIoU-Int. All.
+Let Hq = {f : tf ∈Gq ∩Pq} denote
+the scoring frames in the intersection of the predicted and
+ground-truth intervals, where tf is the frame timestamp. For
+each query, we average frame-level spatial IoU over Hq.
+vIoU-Int(q) =
+1
+|Hq|
+X
+f∈Hq
+(
+Iqf/Uqf,
+Uqf > 0,
+0,
+Uqf = 0.
+(32)
+Frames with two empty box sets count as zero in the frame
+average.
+If Hq is empty or spatial prediction fails, the
+query-level score is zero. The suffix All denotes averaging
+over all 1,158 queries with matching targets.
+vIoU-Int. All =
+1
+|Q+|
+X
+q∈Q+
+vIoU-Int(q).
+(33)
+Excluding frames where both box sets are empty preserves
+the vIoU-Int. All ranking of all 12 methods in Table 2 of the
+main paper and changes scores by at most 0.42 percentage
+points.
+20
+
+
+Table 12. Training configuration for LOMOST on BOSTVG.
+Stage 1. Shared image SFT
+Initialization
+Shared with LV-MOSTG-9K (Table 11).
+Checkpoint used
+7,500 steps (best)
+Stage 2. BOSTVG video SFT
+Initialization
+Image SFT (7,500 steps)
+Training data / input
+7,504 grounding + 938 LLaVA
+Full clip at 0.5 FPS, 32,768-token limit
+Optimizer / LR
+schedule
+AdamW, standard SFT schedule, then two cosine
+continuations
+Effective batch
+8 examples
+Checkpoint used
+1,806 steps (best)
+Stage 3. Localization training
+Initialization
+Frozen VLM (1,806 steps), new localization
+weights
+Training data / input
+39,874 eligible frame records
+Predicted interval at 2 FPS, nearest-anchor
+sampling
+Optimizer / LR
+schedule
+AdamW, constant 10−4
+Effective batch
+32 frames
+Checkpoint used
+1,247 steps (final)
+BOSTVG video SFT ended at 2,049 cumulative optimizer updates, including
+continuations.
+Table 13. Training configuration for LOMOST on VidSTG.
+Stage 1. Shared image SFT
+Initialization
+Shared with LV-MOSTG-9K (Table 11).
+Checkpoint used
+7,500 steps (best)
+Stage 2. VidSTG video SFT
+Initialization
+Image SFT (7,500 steps)
+Training data / input
+Initial: 10,667 grounding + 1,333 LLaVA.
+Continuation: 12,000 exposures to fresh grounding
+and replay data.
+Official segment at 2 FPS, up to 64 frames and
+32,768 tokens
+Optimizer / LR
+schedule
+AdamW, standard SFT schedule, then constant
+10−6
+Effective batch
+8 examples
+Checkpoint used
+1,750 steps (best)
+Stage 3. Localization training
+Initialization
+Frozen VLM (1,750 steps), new localization
+weights
+Training data / input
+59,808 frames used from 10,000 cached training
+queries
+Same capped 2 FPS frame list, restricted to the
+predicted interval
+Optimizer / LR
+schedule
+AdamW, constant 10−4
+Effective batch
+32 frames
+Checkpoint used
+1,869 steps (last)
+VidSTG video SFT ended at 3,000 cumulative optimizer updates, including
+the continuation.
+We report the LV-MOSTG-9K scores as percentages. A
+query with a valid predicted interval and a failed spatial pre-
+diction retains its tIoU, with spatial scores set to zero.
+Zero-Target
+Recognition.
+We
+evaluate
+zero-target
+recognition on all 1,500 test queries and treat the 342
+queries with no matching targets as the positive class.
+We count a prediction as zero-target when the evaluation
+record is valid, has a null predicted interval, and contains
+no predicted boxes on any scoring frame. Sec. B.1 gives an
+example of LOMOST’s structured empty output. A miss-
+ing or unparseable response fails to register a zero-target
+prediction and counts as a false negative on a zero-target
+query. We report precision, recall, and F1.
+BOSTVG.
+We evaluate LOMOST with the scorer from
+the official BOSTVG repository. Citation numbers in this
+supplement refer to the reference list in the main paper.
+The baseline scores in our BOSTVG table come from Om-
+niSTVG [51], which uses the same official evaluation pro-
+tocol.
+VidSTG.
+On the official VidSTG test split, all methods
+use the same input frames, sampled at 2 FPS and uniformly
+subsampled if the count exceeds 128. When reconstructing
+a trajectory, we linearly interpolate between adjacent valid
+box predictions using the original frame timestamps. We
+score all methods at the same 2 FPS timestamps with no
+cap on the number of scoring frames.
+C.2. Task-Specific Baselines
+For LV-MOSTG-9K, we initialize TubeDETR, STCAT, and
+TA-STVG from the official VidSTG checkpoints released
+by their respective authors and train the adapted models on
+the LV-MOSTG-9K training split. Section B.2 details the
+initialization and training data for each stage of LOMOST.
+Table 14 summarizes the shared and model-specific changes
+made to adapt the baselines to LV-MOSTG-9K.
+CG-STVG on LV-MOSTG-9K.
+Our CG-STVG adapta-
+tion showed overlapping predictions across object slots and
+missed intervals after window merging on the validation set.
+We therefore omit it from the LV-MOSTG-9K test accuracy
+table.
+VidSTG.
+We
+re-evaluate
+TubeDETR,
+STCAT,
+CG-
+STVG, and TA-STVG using their official checkpoints. All
+four baselines receive the same frames sampled at a target
+rate of 2 FPS, with a cap of 128 input frames. We score
+spatial predictions on the shared 2 FPS frame set without
+a frame cap. For TA-STVG, we prepend the subject field
+from the authors’ test metadata to the referring expression.
+BOSTVG.
+We take the results for adapted TubeDETR,
+STCAT, and CG-STVG, as well as OmniTube, from Om-
+21
+
+
+Table 14.
+Adaptation of task-specific baselines to LV-MOSTG-9K. The shared settings apply to the three methods with results on
+TEST1500. The CG-STVG entry describes the configuration used for validation diagnostics and efficiency measurements.
+Shared adaptation for TubeDETR, STCAT, and TA-STVG
+Long-video input
+Sample the full clip at 2 FPS and process it in 25-second windows with a 12.5-second stride.
+Multi-target output
+Use 12 candidate slots per frame. Each window predicts one time interval shared by its slots.
+Training supervision
+Match predicted slots to ground-truth boxes independently in each frame using Hungarian matching. Zero-
+target queries supervise only window-level rejection. Background windows verified to have no match also
+supervise empty box sets on all valid frames.
+Zero-target prediction
+Return a null interval and no boxes when no window passes the confidence threshold for a match.
+Model-specific adaptations
+Method
+Multi-target extension
+Temporal prediction
+TubeDETR
+Retain the fast and slow video encoding streams. Add a
+learnable offset to the original query for each slot and pre-
+dict boxes and objectness per slot.
+Average the decoded slot features at each frame
+and pass them to the original start and end pre-
+diction heads.
+STCAT
+Add learnable four-dimensional slot offsets to the reference
+box from the template generator. Refine the slot-specific
+boxes with the shared spatial decoder.
+Run the original temporal decoder once per
+window.
+TA-STVG
+Use the full spatio-temporal decoder for the first slot and
+extend the spatial queries for the remaining slots.
+Use the first slot’s temporal features for the
+shared interval.
+During inference, refine the
+queries in a second pass using frames selected
+by first-pass actionness scores.
+CG-STVG
+(engineering
+adapta-
+tion)
+Extract appearance and motion features within each slot’s
+predicted box. Use quality scores to select context for the
+next decoder layer.
+Diagnose
+temporal
+selection
+and
+window
+merging on the validation split.
+No formal
+TEST1500 accuracy is reported.
+niSTVG [51]. The BOSTVG baseline is the authors’ sim-
+plified OmniTube variant with the text-guided object query
+generation module and spatio-temporal attention blocks re-
+moved. Its results come from Table 3(d) of an earlier public
+version of OmniSTVG.
+C.3. Vision-Language and API Baselines
+For the evaluation of general-purpose VLMs on LV-
+MOSTG TEST1500,
+we run GLM-4.6V-Flash (9B),
+InternVideo3-8B, Qwen3.5-4B, and LLaVA-OneVision-
+2-8B locally and access Qwen3.5-27B, Qwen3.5-122B-
+A10B, Gemini 3.5 Flash-Lite, and GPT-5.6 Luna through
+cloud APIs. All eight general-purpose VLM baselines in
+Table 2 of the main paper receive the text query and video
+frames sampled globally at 0.5 FPS, matching the global
+sampling rate of LOMOST. The model predicts the target
+time interval and bounding boxes on keyframes. We match
+predicted boxes across adjacent keyframes using Hungar-
+ian matching on box IoU, linearly interpolate pairs with
+positive IoU, and copy unmatched boxes from the nearer
+keyframe. We evaluate the reconstructed boxes on a com-
+mon 2 FPS time grid.
+For the task-specific fine-tuned
+Qwen3-VL-4B baseline, Sec. E.5 (Table 19) compares SFT
++ Box Copy from the ablation study in Sec. 5.3 of the main
+paper with SFT + Linear, both using the same 0.5 FPS
+global sampling rate as the VLM baselines above.
+(a) Token retention
+0
+5
+10
+15
+20
+25
+30
+m-vIoU (%)
+10
+20
+50
+Nominal visual token retention (%)
+FULL 30.27
+(b) Inference latency
+0
+5
+10
+15
+20
+25
+30
+m-vIoU (%)
+10
+14
+18
+22
+26
+Mean latency (s/query)
+Spatial Uniform
+DivPrune
+SemVID
+SparseVLM+
+HoliTom
+FastV
+VisionZip
+FrameFusion
+SToP
+FULL
+Nominal retention
+10%
+20%
+50%
+Figure 7. Visual token compression on LV-MOSTG-9K. (a) m-
+vIoU on TEST1500 at three equally spaced nominal retention set-
+tings. (b) the same scores against mean latency measured on 32
+queries. Lines connect the three settings for each method. The
+dashed line and open diamond indicate uncompressed LOMOST
+(FULL).
+D. Efficiency and Visual Token Compression
+D.1. Efficiency Protocol and Runtime Breakdown
+Evaluation setup.
+Tables 6 and 7 of the main paper both
+use a single NVIDIA A800 with a batch size of 1, and we
+time each query individually after warm-up. For efficiency
+evaluation, we select 32 representative queries by strati-
+22
+
+
+fying on video duration and including zero-target, single-
+target, and multi-target samples to reflect the overall distri-
+bution of the dataset. We report the mean runtime per query,
+P95 latency, and the maximum peak allocated GPU tensor
+memory across the 32 queries.
+Runtime breakdown.
+LOMOST in main-paper Table 6
+(45.35 s) and FULL in main-paper Table 7 (25.52 s) use
+the same weights, but the former includes decoding video
+files and extracting frames, whereas the latter includes read-
+ing and decompressing a prebuilt RGB frame cache, with
+the largest difference between the two runs occurring in
+global frame loading and preprocessing.
+For these two
+runs, respectively, frame loading and preprocessing took
+24.66/3.23 s per query, VLM generation took 15.84/19.17
+s, and the remaining steps took 4.85/3.12 s.
+For all methods in Table 6 of the main paper, end-to-end
+latency includes video decoding, frame sampling, and pre-
+processing. Compared with TA-STVG, the strongest task-
+specific baseline by m-vIoU on LV-MOSTG-9K, LOMOST
+takes only 3.02 s longer per query on average (45.35 vs.
+42.33 s) and raises m-vIoU from 23.64% to 30.27%, a gain
+of 6.63 percentage points. This corresponds to a 7.1% in-
+crease in mean latency and a 28.0% relative gain in m-vIoU.
+D.2. Compression Setup and Additional Results
+We apply visual token compression only in the global
+VLM, and the localizer continues to use the original
+reference-frame and local visual features.
+We evaluate
+DivPrune, SemVID, SparseVLM+, HoliTom, FastV, Vi-
+sionZip, FrameFusion, and SToP, along with the Spatial
+Uniform baseline, with their adaptations to LOMOST de-
+scribed in Table 15.
+To examine which visual token compression strategies
+are best suited to GL-STVG, we select eight representa-
+tive compression methods developed for general-purpose
+vision-language models and include Spatial Uniform as a
+baseline. We adapt all nine strategies to LOMOST and com-
+pare their grounding accuracy and inference latency on LV-
+MOSTG-9K. Due to space constraints, Table 7 in the main
+paper reports results for five of these methods. Table 16 and
+Figure 7 in the supplementary material add results for FastV,
+VisionZip, FrameFusion, and SToP, providing a comparison
+of grounding accuracy and inference latency across all nine
+methods on LV-MOSTG-9K.
+The target interval may occupy only a small frac-
+tion of a long video, so how a limited token budget is
+distributed across segments affects temporal grounding.
+SemVID allocates tokens across segments and frames based
+on the referring expression and inter-frame variation.
+It
+achieves the highest overall m-tIoU at both 10% and 50%
+retention. At 10% retention, SemVID achieves an m-tIoU
+of 24.66% on target intervals lasting only 2–4 seconds,
+Paired queries on the same video frames
+A   Gold and teal dancers
+1:55.02
+1:55.52
+1:56.02
+Multi-target query
+The female dancer in the gold outfit and the female dancer in the teal outfit, both performing on stage.
+Single-target query
+The female dancer in the gold outfit performing on stage along with the female dancer in the teal outfit.
+B   Baby and adult baboons
+4:16.00
+4:16.50
+4:17.00
+Multi-target query
+The baby baboon and the adult baboon, with the baby baboon riding on the back of the adult baboon.
+Single-target query
+The baby baboon riding on the back of the adult baboon.
+GT
+LOMOST
+Figure 8. Paired queries on identical frames. The multi-target
+query refers to both dancers in A and both baboons in B. The
+single-target query retains the gold-clad dancer or the baby ba-
+boon and uses the other instance as context. Dashed yellow boxes
+show ground truth and solid green boxes show LOMOST predic-
+tions. We selected examples from annotations before inspecting
+predictions and show the three eligible frames nearest each se-
+lected timestamp. Both dancer rows use the same crop.
+compared with 15.50% for Spatial Uniform. One possible
+explanation is that when most of the footage is irrelevant to
+the query, query-guided allocation helps preserve cues that
+mark when a target appears, an action changes, or an inter-
+action ends, allowing the model to locate temporal bound-
+aries more precisely.
+For multi-target queries, the model must also pre-
+serve cues about the location and interactions of each
+instance. HoliTom reduces redundant observations through
+spatio-temporal merging and achieves the highest overall
+m-vIoU at both 10% and 20% retention. On multi-target
+queries at 20% retention, HoliTom achieves an m-vIoU
+of 22.36%, compared with 14.45% for Spatial Uniform.
+Adjacent frames in long videos often share similar back-
+grounds.
+Merging these repeated observations may al-
+low the model to retain more visual information useful for
+grounding within a limited budget. Figure 7 also illustrates
+how the trade-off between accuracy and latency varies with
+23
+
+
+the placement of compression and the token budget. FastV
+reduces the visual tokens to the target budget immediately
+after the second language-model block. At 10% retention,
+it has the lowest latency, but its m-vIoU falls to 2.89%. One
+possible explanation is that aggressive early compression
+discards cues about briefly visible targets, making it difficult
+for later layers to predict the correct time interval and an-
+chor boxes. At the more generous 50% retention rate, Spar-
+seVLM+, which prunes tokens progressively at three layers,
+achieves the highest m-vIoU (26.92%). These results sug-
+gest that compression strategies for GL-STVG should con-
+sider when to prune, which video segments are relevant
+to the query, and whether the retained visual cues cover
+multiple target instances.
+E. Additional Analysis
+E.1. Grounding under Paired Single- and Multi-
+Target Queries
+We pair 119 of the 181 TEST1500 single-target queries with
+their original multi-target expressions (112 clips, 95 source
+videos). Each pair shares the clip, interval, and boxes of
+the retained instance. The single-target query mentions the
+other instances as context.
+Evaluation protocol.
+We reuse the final TEST1500 pre-
+dictions for all 238 queries. On the 2 FPS grid used in
+our experiments, we score frames within the shared ground-
+truth interval where both the retained instance and at least
+one context instance are visible. All pairs contribute eligi-
+ble frames (2,314 in total). Each query’s prediction is empty
+outside its predicted interval. A predicted set is exact if all
+predicted and visible ground-truth boxes match one-to-one
+at IoU ≥0.5, with no extra or missed boxes. Paired exact-
+set accuracy requires both queries to be exact on the same
+frame. For context leakage on the single-target query, we
+reserve the best qualifying prediction for the retained in-
+stance, match the remaining predictions to visible context
+instances, and count the fraction of visible context instances
+matched. We compute each rate within a pair and average
+equally over pairs.
+Results.
+LOMOST achieves 25.81% paired exact-set ac-
+curacy, compared with 9.49% for TA-STVG (Table 17).
+The difference is 16.32 percentage points (95% CI
+[11.25, 21.62]). LOMOST also localizes context-only in-
+stances less often (2.89% vs. 12.64%). When scoring target
+counts alone, LOMOST and SFT + Box Copy both reach
+58.00% paired accuracy, compared with 12.65% for TA-
+STVG. Spatial refinement preserves the predicted counts
+and yields an observed gain of 2.05 points in paired exact-
+set accuracy over box copying (95% CI [−0.59, 4.44]).
+Both intervals use 20,000 paired bootstrap resamples of
+source videos. Figure 8 illustrates how predictions change
+when a participant serves as context.
+E.2. Easy and Hard Zero-Target Queries
+All 12 models reject cross-video negatives more reliably
+than same-video counterfactuals (Fig. 12). This ordering
+is consistent with the construction of hard negatives, which
+preserve most of the scene and description while changing
+one condition, such as an object’s color, action, or state. As
+described in Sec. A.2, we use the Qwen3.7-Flash VLM API
+to check sampled windows across the full clip for matches
+to each hard negative, followed by human verification of ev-
+ery sample. LOMOST correctly rejects 196/198 easy nega-
+tives (98.99%) and 119/144 hard negatives (82.64%), with
+25 of its 27 missed rejections occurring on hard queries. It
+falsely rejects 24/1,158 target-present queries (2.07%).
+The false rejection rate helps interpret the high easy-
+negative scores.
+Qwen3.5-4B nearly matches LOMOST
+on easy negatives (98.48%) but rejects 26.17% of target-
+present queries, the highest rate among the three Qwen3.5
+variants. Positive-query grounding scores also reveal lit-
+tle about this behavior in the two API models: Gemini 3.5
+Flash-Lite and GPT-5.6 Luna attain similar m-tIoU (45.84%
+and 47.33%) and zero-target precision (both approximately
+89%), yet correctly reject 241 and 103 of the same 342 neg-
+atives, respectively (70.47% vs. 30.12% recall). All rates
+follow the TEST1500 scoring rules in Sec. C.1 and retain
+missing and invalid outputs in the denominators.
+E.3. Qualitative Results
+Figures 9 and 10 show a visual comparison of predictions
+from LOMOST and three adapted spatio-temporal ground-
+ing baselines on four representative test queries from LV-
+MOSTG-9K.
+A1. Similar instance disambiguation.
+The query asks
+the model to localize the man in a black jacket and the man
+in a striped tracksuit walking side by side down a hallway.
+The intervals predicted by STCAT and TA-STVG have no
+overlap with the ground-truth interval, missing the target
+period entirely. Although TubeDETR roughly localizes the
+interval (36.97% tIoU), its predicted instance count is in-
+consistent. The ground truth contains two boxes, but Tube-
+DETR predicts three boxes at 2:16.50 and merges the two
+men into a single large box at 2:18.00. LOMOST predicts
+a more accurate interval than the baselines (60.00% tIoU),
+consistently separates the two target men throughout the in-
+terval, and excludes the women mentioned as contextual
+references (37.63% vIoU).
+B1. Short target interval and shot transitions.
+All three
+baselines miss a box at 5:11.51. LOMOST achieves the
+24
+
+
+LV-MOSTG / Qualitative grounding
+GT box
+Method box / interval
+GT interval
+Primary cases · 1 / 2
+A1 Similar instances
+2 targets · 8:07.72 clip
+The man in the black jacket and the man in the striped tracksuit walking together down a corridor past two women on the left.
+Before GT · no overlays
+GT interval · box overlays
+After GT · no overlays
+TubeDETR
+Predicted interval 2:14.00 – 2:18.54
+tIoU
+36.97%
+vIoU
+22.52%
+2:13.50 · outside
+2:16.00 · 2 boxes
+2:16.50 · 3 boxes
+2:18.00 · 1 box
+2:19.01 · outside
+2:19.51 · outside
+2:22.51 · outside
+STCAT
+Predicted interval 4:23.03 – 4:25.57
+tIoU
+0.00%
+vIoU
+0.00%
+2:13.50 · outside
+2:16.00 · outside
+2:16.50 · outside
+2:18.00 · outside
+2:19.01 · outside
+2:19.51 · outside
+2:22.51 · outside
+TA-STVG
+Predicted interval 2:36.02 – 2:38.56
+tIoU
+0.00%
+vIoU
+0.00%
+2:13.50 · outside
+2:16.00 · outside
+2:16.50 · outside
+2:18.00 · outside
+2:19.01 · outside
+2:19.51 · outside
+2:22.51 · outside
+LOMOST
+Predicted interval 2:15.40 – 2:20.41
+tIoU
+60.00%
+vIoU
+37.63%
+2:13.50 · outside
+2:16.00 · 2 boxes
+2:16.50 · 2 boxes
+2:18.00 · 2 boxes
+2:19.01 · 2 boxes
+2:19.51 · 1 box
+2:22.51 · outside
+Full clip 0:00.00
+8:07.72
+GT 2:16.50 – 2:19.51 · 0.62%
+Detail 2:14.70
+2:21.31
+At 2:18.00, TubeDETR returns one box for the two men. The women are references in the query.
+B1 Short interval
+2 targets · 7:18.04 clip
+The woman in a black coat and the man in a plaid shirt walking together through a dry, grassy landscape.
+Before GT · no overlays
+GT interval · box overlays
+After GT · no overlays
+TubeDETR
+Predicted interval 5:09.01 – 5:15.55
+tIoU
+70.92%
+vIoU
+54.70%
+5:05.00 · outside
+5:09.01 · 1 box
+5:10.01 · 2 boxes
+5:11.51 · 1 box
+5:13.51 · 2 boxes
+5:14.51 · 1 box
+5:18.52 · outside
+STCAT
+Predicted interval 5:09.51 – 5:15.05
+tIoU
+82.63%
+vIoU
+70.41%
+5:05.00 · outside
+5:09.01 · outside
+5:10.01 · 3 boxes
+5:11.51 · 1 box
+5:13.51 · 2 boxes
+5:14.51 · no box
+5:18.52 · outside
+TA-STVG
+Predicted interval 5:08.01 – 5:14.55
+tIoU
+70.92%
+vIoU
+67.20%
+5:05.00 · outside
+5:09.01 · no box
+5:10.01 · 2 boxes
+5:11.51 · 1 box
+5:13.51 · 2 boxes
+5:14.51 · no box
+5:18.52 · outside
+LOMOST
+Predicted interval 5:09.41 – 5:14.41
+tIoU
+92.67%
+vIoU
+82.82%
+5:05.00 · outside
+5:09.01 · outside
+5:10.01 · 2 boxes
+5:11.51 · 2 boxes
+5:13.51 · 2 boxes
+5:14.51 · outside
+5:18.52 · outside
+Full clip 0:00.00
+7:18.04
+GT 5:09.48 – 5:14.11 · 1.06%
+Detail 5:06.69
+5:16.90
+At 5:11.51 all three baselines return one box for the pair. The adjacent shots show different scenes.
+Figure 9. LV-MOSTG-9K predictions for two multi-target queries. The first requires distinguishing similar instances, and the second
+requires localizing a short target time interval.
+25
+
+
+LV-MOSTG / Qualitative grounding
+GT box
+Method box / interval
+GT interval
+Primary cases · 2 / 2
+C1 Spatial correction in motion
+1 target · 6:25.27 clip
+The knife that is slicing the two peeled onion halves on the wooden cutting board.
+Before GT · no overlays
+GT interval · box overlays (* anchor)
+After GT · no overlays
+TubeDETR
+Predicted interval 1:59.00 – 2:45.03
+tIoU
+37.80%
+vIoU
+26.50%
+1:47.00 · outside
+2:01.50 · 1 box
+2:07.50 · 1 box
+2:08.00* · 1 box
+2:08.50 · 1 box
+2:19.50 · no box
+2:34.00 · no box
+STCAT
+Predicted interval 2:42.50 – 2:44.03
+tIoU
+0.00%
+vIoU
+0.00%
+1:47.00 · outside
+2:01.50 · outside
+2:07.50 · outside
+2:08.00* · outside
+2:08.50 · outside
+2:19.50 · outside
+2:34.00 · outside
+TA-STVG
+Predicted interval 1:56.00 – 2:44.03
+tIoU
+36.22%
+vIoU
+32.65%
+1:47.00 · outside
+2:01.50 · no box
+2:07.50 · 2 boxes
+2:08.00* · 1 box
+2:08.50 · 3 boxes
+2:19.50 · no box
+2:34.00 · 1 box
+LOMOST
+Predicted interval 1:57.40 – 2:18.40
+tIoU
+75.88%
+vIoU
+49.96%
+1:47.00 · outside
+2:01.50 · 1 box
+2:07.50 · 1 box
+2:08.00* · 1 box
+2:08.50 · 1 box
+2:19.50 · outside
+2:34.00 · outside
+Full clip 0:00.00
+6:25.27
+GT 2:01.83 – 2:19.23 · 4.52%
+Detail 1:51.39
+2:29.67
+At 2:08.50 the blade has moved from the 2:08.00 anchor. Box-copy IoU is 0.23 and FULL IoU is 0.67.
+D1 A temporal failure
+2 targets · 9:06.88 clip
+The man in the green t-shirt and the woman in blue scrubs running down a hospital corridor and interacting.
+Before GT · no overlays
+GT interval · box overlays
+After GT · no overlays
+TubeDETR
+Predicted interval 3:36.02 – 3:41.55
+tIoU
+74.31%
+vIoU
+50.11%
+3:29.01 · outside
+3:36.02 · 3 boxes
+3:36.52 · 1 box
+3:38.02 · 2 boxes
+3:40.52 · 2 boxes
+3:43.52 · outside
+3:50.53 · outside
+STCAT
+Predicted interval 3:36.02 – 3:40.05
+tIoU
+53.67%
+vIoU
+20.55%
+3:29.01 · outside
+3:36.02 · 2 boxes
+3:36.52 · 3 boxes
+3:38.02 · 4 boxes
+3:40.52 · outside
+3:43.52 · outside
+3:50.53 · outside
+TA-STVG
+Predicted interval 3:36.02 – 3:42.56
+tIoU
+88.07%
+vIoU
+67.17%
+3:29.01 · outside
+3:36.02 · 2 boxes
+3:36.52 · 2 boxes
+3:38.02 · 2 boxes
+3:40.52 · 2 boxes
+3:43.52 · outside
+3:50.53 · outside
+LOMOST
+Predicted interval 2:19.47 – 2:22.48
+tIoU
+0.00%
+vIoU
+0.00%
+3:29.01 · outside
+3:36.02 · outside
+3:36.52 · outside
+3:38.02 · outside
+3:40.52 · outside
+3:43.52 · outside
+3:50.53 · outside
+Full clip 0:00.00
+9:06.88
+GT 3:36.15 – 3:43.29 · 1.31%
+Detail 3:31.86
+3:47.57
+At 3:38.02 TA-STVG boxes the two people. LOMOST selected an earlier, disjoint interval.
+Figure 10. Spatial calibration for a moving target (top) and a temporal localization failure (bottom). In the latter case, LOMOST predicts
+an earlier interval disjoint from the ground truth.
+26
+
+
+Table 15. Integration of nine visual token compression methods into LOMOST. LM layer indices start at zero. Pre-LM compression takes
+place after the visual merger and before the first language-model block.
+Method
+Integration point
+Adaptation to LOMOST
+Spatial Uniform
+Pre-LM
+We keep LOMOST’s global frame sampling and distribute the target token
+budget across the sampled frames.
+DivPrune [1]
+Pre-LM
+We run the selector on Qwen3-VL’s projected visual features and retain to-
+kens according to the target budget.
+SemVID [22]
+Pre-LM
+We pass the referring expression embeddings and global visual features to
+SemVID to allocate segment-level and frame-level budgets.
+SparseVLM+ [58]
+LM layers 2, 6, and 15
+We rescale the three stage budgets to the target token count, retain Qwen3-
+VL’s mRoPE, and disable token recycling and merging.
+HoliTom [36]
+Pre-LM, then LM layer 18
+For each target budget, we preset a retention rate before the LM and a drop
+rate at the internal compression stage.
+FastV [5]
+After the second LM block
+We reuse the same retained token indices during generation and hidden-state
+recomputation.
+VisionZip [50]
+Pre-LM
+We use attention scores from the final layer of Qwen3-VL’s visual encoder
+and merge DeepStack features using the same token assignments.
+FrameFusion [9]
+Inside the LM at multiple points as
+needed
+We cap the number of tokens removed at each step based on the current and
+target token counts.
+SToP [20]
+Pre-LM, then LM layer 18
+We set the pre-LM budget based on available tokens and compute the internal
+drop rate from the number of tokens retained by the first stage and the target
+count.
+The knife that is slicing the two peeled onion halves on the wooden cutting board.
+Global prediction
+Three anchor frames and their coarse boxes
+Anchor 1   2:00.00
+Anchor 2   2:08.00
+SELECTED Anchor 3   2:14.00
+Current frame
+2:08.50 · 0.50 s after the  anchor 2
+SQCM (Scontext)
+FPCM (Ssource)
+Fused score (L)
+Box refinement
+IoU  0.23 → 0.67
+Copied anchor
+Refined box
+GT
+low
+high
+○  Peak candidate
+Scores are min–max normalized per map over valid candidates. All three overlays use the same frame and opacity.
+Figure 11. Spatial calibration for the moving knife in case C1. The
+top row shows the three predicted anchor boxes, with the selected
+anchor at 2:08.00 highlighted. The bottom row shows the SQCM,
+FPCM, and fused candidate scores on the frame at 2:08.50, followed
+by the copied anchor box, refined prediction, and ground truth. The
+arrow shows the shift in box center, and the refined box improves
+frame-level IoU from 0.23 to 0.67.
+Easy (198)
+Hard (144)
+False rej. (%)
+0
+25
+50
+75
+100
+Correct rejection (%)
+TubeDETR
+4.40
+STCAT
+5.01
+TA-STVG
+6.13
+GLM-4.6V-Flash
+3.89
+InternVideo3-8B
+9.07
+Qwen3.5-4B
+26.17
+Qwen3.5-27B
+18.57
+Qwen3.5-122B-A10B
+3.89
+LLaVA-OneVision-2-8B
+22.37
+Gemini 3.5 Flash-Lite
+2.50
+GPT-5.6 Luna
+1.12
+LOMOST
+2.07
+27.08
+82.32
+25.69
+77.78
+40.97
+86.87
+28.47
+94.44
+17.36
+46.97
+68.75
+98.48
+26.39
+70.20
+22.22
+43.43
+27.78
+47.47
+34.72
+96.46
+2.78
+50.00
+82.64
+98.99
+Figure 12. Zero-target recognition on TEST1500. Circles show
+correct rejections for cross-video mismatches (easy), and diamonds
+show correct rejections for same-video counterfactuals (hard). The
+right column gives false rejection rates on 1,158 target-present
+queries.
+highest tIoU (92.67%) and consistently maintains two sep-
+arate, accurate bounding boxes in every frame within the
+interval, achieving 82.82% vIoU.
+C1.
+Spatial correction in motion.
+This example il-
+lustrates the roles of the Spatial Localization Calibrator
+(SQCM + FPCM) and Box Refinement. STCAT predicts an
+interval that entirely misses the ground-truth interval. Tube-
+DETR correctly localizes the knife at 2:08.00, but at 2:07.50
+and 2:08.50 its boxes remain in similar locations and cover
+the hand while missing the moving knife. TA-STVG pro-
+duces several mislocalized boxes and fails to tightly enclose
+the knife at 2:08.00. For LOMOST, 2:08.00 is an anchor
+frame predicted by the global stage (marked * anchor).
+By 2:08.50, the knife slicing the onion has moved visibly
+downward. Directly copying the anchor box (Box-copy)
+yields an IoU of only 0.23 on this frame. After local calibra-
+tion updates the target center and scale, the boxes at 2:07.50
+and 2:08.50 move to the correct knife locations in their re-
+spective frames. The refined box at 2:08.50 reaches an IoU
+27
+
+
+Table 16. Visual token compression results grouped by nominal
+retention. Actual retention is the ratio of retained to original global
+visual tokens, pooled over TEST1500. Accuracy is reported on
+TEST1500, with the FULL accuracy taken from Table 2 of the
+main paper. Efficiency is measured on 32 queries on one NVIDIA
+A800 at batch size 1. Peak denotes the maximum allocated GPU
+memory across queries.
+Within each nominal retention group,
+bold and underlined entries denote the best and second-best re-
+sults, respectively, ranked before rounding (higher accuracy and
+lower latency and memory are better).
+Accuracy (%)
+Efficiency
+Method
+Actual
+(%)
+m-tIoU m-vIoU
+vIoU-Int.
+All
+Zero-
+target F1
+Mean
+(s)
+P95
+(s)
+Peak
+(GiB)
+FULL (100%)
+100.00
+49.34
+30.27
+48.16
+92.51 25.52 50.66 19.41
+10% nominal retention
+Spatial Uniform
+10.00
+29.59
+11.18
+19.84
+83.66 18.52 44.49 15.37
+DivPrune
+10.00
+24.97
+8.45
+17.26
+89.99 19.98 39.93 23.85
+SemVID
+10.00
+37.61
+14.89
+23.61
+89.77 21.82 39.23 15.37
+SparseVLM+
+10.00
+21.54
+8.15
+15.21
+71.30 20.27 48.26 42.30
+HoliTom
+10.20
+37.52
+15.53
+25.64
+90.41 23.92 55.94 15.36
+FastV
+10.00
+8.22
+2.89
+6.79
+55.09 11.40 29.26 15.37
+VisionZip
+10.00
+19.28
+6.47
+11.81
+74.47 16.36 40.25 15.37
+FrameFusion
+10.00
+20.22
+7.71
+15.84
+76.50 16.32 31.49 21.49
+SToP
+10.00
+36.57
+14.72
+23.79
+91.54 20.88 38.15 15.56
+20% nominal retention
+Spatial Uniform
+20.00
+36.76
+15.01
+24.67
+89.17 21.23 43.58 15.42
+DivPrune
+20.00
+34.01
+13.71
+24.63
+91.92 22.83 48.38 23.89
+SemVID
+20.00
+42.48
+19.86
+31.47
+91.68 22.55 42.21 15.42
+SparseVLM+
+20.00
+35.65
+16.93
+28.98
+84.04 22.97 40.01 42.30
+HoliTom
+20.15
+44.98
+22.98
+36.34
+92.12 23.99 43.11 15.36
+FastV
+20.00
+21.19
+9.64
+18.96
+70.58 19.49 40.01 15.41
+VisionZip
+20.00
+32.43
+12.82
+21.84
+86.76 18.21 35.98 15.59
+FrameFusion
+20.00
+30.67
+13.23
+24.27
+85.79 19.51 37.64 19.79
+SToP
+20.00
+43.89
+21.51
+34.14
+91.74 23.48 45.94 15.62
+50% nominal retention
+Spatial Uniform
+50.00
+46.79
+25.40
+39.69
+91.23 21.98 42.32 15.86
+DivPrune
+50.00
+45.25
+23.53
+37.99
+92.95 25.73 52.21 23.89
+SemVID
+50.00
+47.29
+26.50
+41.49
+92.40 26.30 51.35 15.86
+SparseVLM+
+50.00
+46.61
+26.92
+43.91
+91.63 25.73 49.62 42.94
+HoliTom
+49.83
+46.67
+26.50
+41.85
+92.19 25.36 45.00 15.98
+FastV
+50.00
+40.38
+22.95
+39.41
+91.09 22.33 47.00 15.98
+VisionZip
+50.00
+44.59
+25.71
+41.02
+91.88 22.11 44.98 16.02
+FrameFusion
+50.00
+42.48
+20.90
+33.79
+92.70 21.36 40.12 22.41
+SToP
+50.00
+46.02
+26.53
+41.80
+93.22 25.24 46.83 16.93
+Table 17. Grounding accuracy on paired TEST1500 queries (%).
+Single, Multi, and Paired report exact-set accuracy. Context is the
+rate of localizing a context-only instance under the single-target
+query.
+Method
+Single ↑
+Multi ↑
+Paired ↑
+Context ↓
+TA-STVG
+28.20
+20.95
+9.49
+12.64
+SFT + Box Copy
+45.01
+28.93
+23.75
+2.25
+LOMOST
+48.98
+32.24
+25.81
+2.89
+of 0.67, with a vIoU of 49.96% over the full interval.
+D1.
+Temporal localization failure.
+The interaction in
+which two people run quickly down a hospital hallway oc-
+cupies only 1.31% of the nine-minute video. We hypothe-
+size that LOMOST’s sparse global sampling at 0.5 FPS may
+have caused the VLM to miss this brief sequence and select
+an earlier, visually similar segment that does not match the
+query semantics.
+As shown in Figure 11, we use the example of a knife
+slicing an onion to show how the Spatial Localization Cali-
+brator and the Box Refinement Head refine the coarse boxes
+predicted by the VLM. The top row shows the VLM’s
+coarse boxes on three anchor frames. For the current frame
+at 2:08.50, we copy the coarse box from anchor frame 2,
+0.50 seconds earlier, onto the current frame as the starting
+point for refinement. The bottom row shows the SQCM
+score Scontext, the FPCM score Ssource, and the fused score
+L on the same candidate grid in the current frame. SQCM
+and FPCM produce different spatial responses on the candi-
+date grid in the current frame. The peak of the fused score
+lies below and to the right of the copied box center, within
+the knife’s ground-truth box. The red arrow in the rightmost
+panel marks the displacement from the center of the copied
+box to the center of the refined box. After refinement, the
+frame-level IoU with the same ground-truth box increases
+from 0.23 to 0.67.
+E.4. Spatial Refinement by Distance to the Anchor
+Frame
+We group the 2 FPS scoring frames in the intersection of the
+predicted and ground-truth intervals by their absolute time
+difference from the anchor used for prediction. Table 18 in-
+cludes all 19,495 frames with an identifiable anchor across
+956 queries.
+Spatial refinement primarily benefits non-anchor frames.
+With equal weight given to each query within a bin, FULL
+outperforms Box Copy in every non-anchor distance bin.
+The mean spatial IoU gain is 2.30 percentage points for non-
+anchor frames within 1 s of the anchor. The gain increases
+with distance up to a peak of 6.45 points in the 4–8 s bin
+and remains positive at 4.88 points beyond 8 s.
+Table 18. Spatial IoU by distance to the anchor frame on LV-
+MOSTG-9K. We group scoring frames by their temporal distance
+from the anchor frame used for prediction. In each group, we com-
+pute the mean spatial IoU for each query and then average these
+means equally across queries. A query may contribute to multiple
+bins. Gain is FULL minus Box Copy in percentage points, com-
+puted before rounding.
+Spatial IoU (%)
+Distance (s)
+Queries
+Frames
+Box Copy
+FULL
+Gain
+0
+936
+2,159
+74.79
+73.33
+−1.45
+(0, 1]
+945
+5,742
+57.67
+59.98
++2.30
+(1, 2]
+798
+4,656
+47.96
+52.27
++4.31
+(2, 4]
+442
+4,063
+42.99
+47.81
++4.81
+(4, 8]
+149
+2,024
+39.15
+45.59
++6.45
+> 8
+29
+851
+39.94
+44.82
++4.88
+28
+
+
+E.5. Stability of the Spatial Localization Ablations
+Fine-tuned 4B VLM baseline.
+In the ablation study (Ta-
+ble 5 of the main paper), SFT + Box Copy uses the same
+fine-tuned Qwen3-VL-4B checkpoint as full LOMOST and
+copies boxes from the nearest anchor frame.
+For LV-
+MOSTG-9K, we also report results for SFT + Linear in
+Table 19, using the same predicted intervals and anchor
+boxes with the linear interpolation protocol used for the
+VLM baselines in Table 2 of the main paper.
+Table 19. Spatial grounding on LV-MOSTG-9K TEST1500 (%).
+All three configurations share the same temporal predictions and
+zero-target decisions, with 49.34% m-tIoU and 92.51% zero-target
+F1.
+Configuration
+m-vIoU
+vIoU-Int.
+All
+vIoU@0.3
+vIoU@0.5
+SFT + Box Copy
+28.67
+45.89
+46.20
+20.29
+SFT + Linear
+28.98
+46.16
+46.80
+20.81
+Full LOMOST
+30.27
+48.16
+49.91
+22.11
+Given the same predicted time intervals and anchor
+boxes, the second stage refines only spatial positions. Com-
+pared with directly copying the anchor boxes, the cali-
+brator improves overall m-vIoU from 28.67% to 30.27%
+(paired 95% CI [1.27, 1.94]).
+Since spatial refinement
+cannot correct temporal localization errors, we further ex-
+amine localization quality where the predicted and ground-
+truth intervals overlap. The vIoU-Int. All score increases
+from 45.89% to 48.16% (+2.27 percentage points). When
+frames are grouped by their temporal distance from the
+anchor frame used for prediction, the calibrator outper-
+forms Box Copy in every non-anchor group. The largest
+gain occurs in the group 4–8 seconds from the anchor
+frame, where mean spatial IoU increases by 6.45 percent-
+age points across 149 queries and 2,024 frames.
+FPCM-only and FULL share the frozen VLM, predicted
+intervals, anchor boxes, and training data. We train their
+localization modules separately for 1,242 steps and evaluate
+each configuration using its final checkpoint.
+Paired bootstrap.
+With the weights from Table 5 of the
+main paper fixed, we perform a paired bootstrap over the
+433 source videos represented by the 1,158 queries with
+matching targets.
+In each replicate, we sample source
+videos with replacement, use the same sample for all con-
+figurations, and compute differences in query-averaged m-
+vIoU. The 95% percentile confidence intervals from 20,000
+replicates lie above zero for all three comparisons (Ta-
+ble 20).
+Training variability.
+To assess whether the gain from
+combining FPCM and SQCM is consistent across training
+seeds, we report results for FPCM-only and FULL across
+Table 20. Paired differences in m-vIoU and their 95% confidence
+intervals (CI), in percentage points.
+Comparison
+Difference
+95% CI
+FULL −Box Copy
++1.60
+[1.27, 1.94]
+FPCM-only −Box Copy
++1.10
+[0.75, 1.46]
+FULL −FPCM-only
++0.50
+[0.23, 0.77]
+three seeds with the VLM and its outputs fixed. FULL out-
+performs FPCM-only on all three seeds, with a mean paired
+m-vIoU gain of 0.63±0.12 percentage points (mean ± sam-
+ple standard deviation; Table 21).
+Table 21. Localization results across training seeds. FPCM-only
+and FULL scores are m-vIoU (%). Gain is FULL minus FPCM-
+only in percentage points, computed before rounding. SD denotes
+the sample standard deviation across seeds.
+Training seed
+FPCM-only
+FULL
+Gain
+20260917 (Tab. 5)
+29.771
+30.271
++0.499
+20260918
+29.782
+30.427
++0.645
+20260919
+29.862
+30.608
++0.746
+Mean ± SD
+29.805 ± 0.050 30.435 ± 0.169 +0.630 ± 0.124
+E.6. Limitations and Future Work
+The current version of LV-MOSTG-9K supports only one
+continuous target time interval per expression with match-
+ing targets. When the same expression has matching targets
+in multiple disjoint intervals of a video, the benchmark can-
+not yet assess whether a model can identify all such inter-
+vals. LOMOST sparsely samples the full video at 0.5 FPS
+and may miss brief visual cues needed to identify the target
+interval. During local grounding, the Spatial Localization
+Calibrator searches for target centers only near the anchor
+boxes, and the current frame inherits the number of boxes
+predicted by the VLM at the nearest anchor frame. When a
+target moves outside the search region or the number of vis-
+ible targets changes between anchor frames, adjusting only
+the positions and sizes of existing boxes makes it difficult
+to localize all visible targets accurately. Future work could
+explore datasets for multi-interval spatio-temporal ground-
+ing and methods that update the set of visible targets frame
+by frame.
+29

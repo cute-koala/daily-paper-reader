@@ -1,0 +1,2450 @@
+MulCLIP: A Multi-level Alignment Framework for
+Enhancing Fine-grained Long-context CLIP
+Chau Truong1,*
+Hieu Ta Quang2,*
+Zhenzhen Liu3,†
+Dung D. Le2,†
+1Vinmotion, Hanoi, Vietnam
+2VinUniversity, Hanoi, Vietnam
+3Cornell University
+Abstract
+Vision-language models such as CLIP excel at image-text alignment but strug-
+gle with long, detailed descriptions due to training on short captions. Recent
+methods address this limitation using region proposals to align visual regions
+with sentences, but at substantial deployment cost. We present MulCLIP, an end-
+to-end multi-level alignment framework that directly exploits natural long-text
+structure without region proposals. Instead of simply stacking objectives, Mul-
+CLIP aligns different textual granularities through compatible training signals:
+global contrastive alignment for long captions and short summaries, Word–Patch
+Reconstruction over locally calibrated features for within-sample word–patch se-
+mantics, and Subcaption–Aggregated Patch alignment for context-rich subcaption
+grounding. Experiments on benchmarks spanning varying caption lengths show
+consistent gains, and ablations confirm that the proposed objectives are comple-
+mentary and jointly improve the overall framework. Code will be released at
+https://github.com/truongchau2602/MulCLIP.
+1
+Introduction
+Bridging the alignment gap between vision and language is a central goal of vision-language repre-
+sentation learning. CLIP [Radford et al., 2021] tackles this with a contrastive dual-encoder trained
+on large-scale image-text pairs, enabling strong zero-shot transfer. However, CLIP struggles with
+fine-grained understanding of attributes, relations, and compositional descriptions [Wu et al., 2024,
+Tong et al., 2024], largely because it is trained mostly on short, generic captions and relies on a
+global image-text objective that does not explicitly supervise localized grounding. These limitations
+become more severe in complex scenes and long-form descriptions that require correspondences
+across multiple textual granularities.
+To address this issue, LongCLIP [Zhang et al., 2024] extends CLIP’s capacity for long-text modeling
+by modifying its positional encodings, enabling the model to process longer sequences without
+disrupting the alignment learned from pre-trained CLIP weights. While effective, it still operates at
+the global representation level and fails to capture the fine-grained correspondences that naturally arise
+in detailed descriptions. FineLIP [Asokan et al., 2025] narrows this gap by refining visual and textual
+tokens and aligning them through a Cross-Modal Late Interaction Module (CLIM), which aggregates
+bidirectional token-wise maximum similarities into an image–text matching score. However, it
+focuses solely on long captions, overlooking the semantically rich short phrases describing specific
+image regions [Onoe et al., 2024, Urbanek et al., 2024]. In addition, training only on long captions
+can degrade short-caption understanding, as demonstrated in prior findings of Wu et al. [2024]. GOAL
+*Equal technical contribution.
+†Equal supervision. Correspondence: dung.ld@vinuni.edu.
+Preprint.
+arXiv:2611.34083v1  [cs.IR]  25 Nov 2026
+
+
+Sub caption global feature
+Global image feature
+Image
+Encoder
+Text
+Encoder
+Local
+Refinement
+Local
+Refinement
+Sub captions
+Split
+Cross modal late
+interaction
+Batch-wise
+alignment
+concat
+concat
+Dot-product 
+Attention
+Query
+Batch-wise
+alignment
+b) FineLIP with SAP
+Image
+Encoder
+Text
+Encoder
+Local
+Refinement
+Local
+Refinement
+Cross modal late
+interaction
+Batch-wise
+alignment
+concat
+concat
+a) FineLIP
+Local long text feature
+Global long text feature
+Local image feature
+c) Short and long caption understanding perfomance
+Figure 1: The major challenge in unified long-context learning. Subcaption-patched self super-
+vision cannot be easily incorporated into existing FineLIP training - This provides only marginal
+improvements in short-text understanding performance, while drastically degrading long-text under-
+standing.
+[Choi et al., 2025] tackles both long and sub captions via a weakly supervised global–local alignment,
+mining pseudo region–sentence pairs from SAM-based crops and similarity CLIP-scored matching.
+While it achieves significant fine-grained performance, its reliance on external segmentation and
+post-hoc filtering increases compute and limits deployment flexibility.
+In this work, we aim to design a unified adaptation framework that bridges long-form descriptions and
+complex visual content across multiple textual granularities without relying on any external modules.
+However, simply stacking objectives across granularities is not sufficient. In FineLIP-style designs,
+global and refined local tokens are combined and jointly aligned through CLIM [Asokan et al., 2025,
+Yao et al., 2021]. This coupling makes it difficult to incorporate subcaption-level self-supervision
+as a clean additional signal, since the new sentence-level regional objective is optimized through
+the same token space used for long-caption late interaction. As shown in Fig. 1, directly adding
+a subcaption–patch objective on top of such a global-local late-interaction baseline can noticeably
+reduce long-caption understanding. Further ablation analysis indicates that this gap is associated with
+the choice of token-level objective. This suggests that multi-level objectives do not always compose
+well when optimized on the same coupled token space, and that subcaption-level grounding requires
+a more compatible word-level training signal.
+This motivates a simple design principle. As illustrated in Fig. 2, long captions mix different semantic
+units. Words or phrases usually point to a single entity or attribute, while subcaptions often describe
+broader facts—sometimes involving multiple objects and shared visual evidence. Because of this
+overlap, subcaption-level training is better served by batch-wise contrastive, whereas word-level
+grounding is more localized and fits naturally with within-sample contrastive. Our main contributions
+are summarized as follows:
+• We identify a compatibility issue in existing late-interaction designs, where the effectiveness of
+adding subcaption-level supervision depends on the token-level alignment objective.
+• We propose MulCLIP, a proposal-free multi-granularity framework that decouples caption-,
+subcaption-, and word-level alignment through compatible objectives.
+• We validate MulCLIP on long- and short-caption retrieval benchmarks, showing improved long-
+context understanding while preserving short-text transfer, with ablations confirming the complemen-
+tarity of its components.
+2
+Related Work
+Vision-Language Models (VLMs). Contrastive learning has established itself as a leading paradigm
+for multimodal pre-training, significantly advancing the field of image-text alignment. The pioneering
+work of CLIP [Radford et al., 2021], employing a dual-encoder architecture trained contrastively on
+approximately 400 million image–caption pairs, demonstrates robust zero-shot transfer capabilities
+across various downstream tasks such as open-vocabulary recognition, object detection, and semantic
+segmentation. Moreover, CLIP has become an essential component in numerous generative vision–
+language systems, including multimodal language models like LLaVA [Liu et al., 2023] and diffusion
+2
+
+
+An 3/4 indoor shot of a white and black cat
+and a gray cat sitting on a crumpled blue
+jacket placed on wooden flooring. The jacket
+has text that reads...
+Global long text-image level
+Subcaption - patch level
+Word - patches level
+A side view of a brown tabby kitten and a gray
+tabby cat sitting on a workout bench facing
+each other....
+An indoor, close up angle of the front of 4
+small toy animal figures placed inside a
+white shelf...
+The jacket has text that reads "
+GOOGLE AI / RESIDENCY
+PROGRAM". 
+The gray cat is to the right of
+the black and white cat.
+The gray cat is positioned as if
+it is about to knead the jacket.
+The black and white cat
+The gray cat.
+The jacket
+Indoor
+floor
+text
+Other concepts
+...
+...
+Figure 2: Multi-granularity alignment logic for long-context understanding. We apply batch-wise
+contrastive alignment at the global caption–image and subcaption–patch levels, and within-sample
+contrastive alignment at the word/phrase–patch level to learn localized correspondences.
+models [Nichol et al., 2022, Rombach et al., 2022]. Following CLIP’s success, the next VLM
+foundation models train on hundreds of millions to billions of image-text pairs [Jia et al., 2021, Li
+et al., 2022] and this trend also propagates into domain-specific VLMs, such as medical imaging
+application [Zhang et al., 2025]. However, these models typically rely on short, broad image
+descriptions as captions, causing them to miss crucial local-level detailed information.
+Fine-grained understanding in VLMs. To address these limitations, recent work targets fine-grained
+attributes in long text. Some approaches integrate the inherent short descriptions from synthetic long
+text to vision-language models and retrained it from scratch [Zheng et al., 2024, Wu et al., 2024, Xiao
+et al., 2025], but this forfeits the rich knowledge of pre-trained models like CLIP, demands large-scale
+data and computation. Moreover, Lai et al. [2025] show that pre-training CLIP solely on synthetic
+captions can substantially degrade performance, despite their stronger image-text alignment.
+An alternative, more efficient approach involves fine-tuning existing pre-trained CLIP model. Early
+works [Huang et al., 2021, Bica et al., 2024], highlight token-level alignment between image patches
+and text word embeddings, pushing the boundaries of fine-grained image–text understanding. In an
+emerging direction, LongCLIP [Zhang et al., 2024] or TULIP [Najdenkoska et al., 2025] extends the
+token capacity of CLIP’s text encoder, enabling it to process and represent longer, more descriptive
+captions. FG-CLIP [Xie et al., 2025] augments CLIP-400M with 1.6B LLM-generated image-
+text samples. However, heavy reliance on synthetic captions may propagate captioner biases and
+hallucination noise.
+In addition, several dense, detailed image-caption datasets such as DCI [Urbanek et al., 2024] and
+DOCCI [Onoe et al., 2024] have been introduced, leveraging large vision–language models (LVLMs)
+and human annotation to generate high quality sub-captions that describe local visual details. Recent
+approach such as GOAL [Choi et al., 2025] exploits such annotations by using SAM to mine pseudo
+region–subcaption pairs, followed by CLIP-based filtering and joint global–local alignment. FineLIP
+[Asokan et al., 2025] instead refines visual and textual tokens and applies cross-modal late interaction
+for long-caption alignment. However, all of these approaches are either non-unified or address at
+most two granularities, leaving the gap of unified and effective alignment strategy for fine-grained
+long-context learning.
+3
+
+
+Vision
+Encoder
+Visual Token Calibration Module
+Indoor downward angled shot of a toy DeLorean Hot Wheels car 
+facing the right between two wooden child blocks with the red 
+letters, "D" and "L" on their front faces with a red double lined 
+border.
+ 
+The left block slightly angled towards the right with a blue number 
+"3" on its left side and a yellow letter, "F" on the top. 
+The rightmost block slightly angled towards the left with a faded 
+yellow letter, "G" on its top. 
+The three objects sit on a plain white surface. 
+....
+Text Encoder
+...                            ...                ...                   
+ ...
+............ 
+  ...  
+  
+Local long tokens
+Dot-product
+Attention
+Textual Token Calibration Module
+ 
+ 
+ 
+ 
+ 
+Token
+Reconstruction
+Alignment
+Token Calibration Module
+Norm
+Linear
+GELU
+Linear
+Softmax
+Token Reconstruction Alignment
+ 
+Query
+ 
+ 
+Query
+Dot-product
+Attention
+Query
+Dot-product
+Attention
+ 
+ 
+ 
+ 
+ 
+ 
+Figure 3: Overview of MulCLIP. Following the multi-granularity principle in Fig. 2, MulCLIP
+aligns images and long-form text through compatible objectives. It preserves global alignment
+with long captions and short summaries, refines local visual and textual tokens, learns word–patch
+correspondences via WPR with within-sample contrastive learning, and grounds subcaptions via SAP
+with batch-wise contrastive learning.
+3
+Method
+3.1
+Global-level Alignment
+To handle text sequences longer than CLIP’s standard 77 token limit, we first adopt LongCLIP’s
+positional embedding interpolation strategy in our text encoder. This adjustment allows longer text
+inputs while minimizing disruptions to the strong crossmodal alignment achieved in the pretrained
+CLIP.
+Consider a CLIP-style vision–language model f = (fv, f h
+v , ft, f h
+t ), where fv and ft denote image
+and text backbone modules respectively, and f h
+v and f h
+t represent corresponding projection heads
+mapping embeddings to a shared d-dimensional space. Given an image I and its associated long-form
+caption Tlong, we first segment Tlong into M sentence-level subcaptions {T i
+sub}M
+i=1. We then extract
+the image’s global and local features using fv and project them using f h
+v :
+[vcls, vloc] = f h
+v (fv(I)) ∈R(P +1)×d,
+(1)
+where vcls ∈Rd denotes the global [CLS] embedding of an image and vloc ∈RP ×d are P patch
+local embeddings.
+Similarly, text embeddings are obtained from the text encoder:
+[tlong
+eot , tlong
+loc ] = f h
+t (ft(Tlong)) ∈R(K+1)×d,
+[{tsub
+eot,i}M
+i=1, ·]= f h
+t (ft({T i
+sub}M
+i=1)) ∈RM×d. (2)
+where tlong
+eot
+∈Rd and tlong
+loc
+∈RK×d denotes the global [EOT] and K local embeddings of long text,
+while tsub
+eot = {tsub
+eot,i}M
+i=1 ∈RM×d denotes the global embeddings of M subcaptions.
+During training, each image is globally aligned with both its long caption and short summary caption,
+enabling long-context adaptation while preserving short-text understanding. We define the global
+objective as:
+Lglobal = Lbatch
+contrast(vcls, tlong
+eot ) + 1
+2 Lbatch
+contrast(vcls, tshort
+eot
+)
+(3)
+where Lbatch
+contrast is a batch-level contrastive loss.
+4
+
+
+3.2
+Fine-grained Cross-modal Alignment
+Local Token Calibration.
+In dense and highly-aligned image-text pairs, redundancy and ambiguity
+frequently occur in both local image patches [Fu et al., 2024, Bolya et al., 2023] and local long-text
+tokens [Asokan et al., 2025]. To mitigate these issues, we adopt aggregation network [Zong et al.,
+2022], as adaptive calibration mechanism for both visual and textual local embeddings. Specifically,
+given an input sequence of N tokens, each with dimension d, we denote the input as X ∈RN×d.
+The aggregated output X′ ∈RN′×d is computed as:
+X′ = SoftMax
+Wq σ(XWk)⊤
+τ
+
+X,
+(4)
+where Wk ∈Rd×dk and Wq ∈RN′×dk are learnable projection matrices (dk < d), which N ′/N =
+0.5 by default, σ(·) is a non-linear activation GELU [Hendrycks and Gimpel, 2016], and τ is a
+learnable temperature parameter. We apply calibration modules independently to visual patches
+vloc ∈RP ×d and local long caption tokens tlong
+loc
+∈RK×d, yielding refined patches v′ = {˜vi}rP
+i=1 ∈
+RrP ×d and refined words t′ = {˜ti}rK
+i=1 ∈RrK×d. To further leverage these semantic tokens for
+fine-grained matching, we propose two complementary alignment strategies: token reconstruction
+alignment and subcaption–aggregated patch alignment that operate on top of them.
+Token Reconstruction Alignment.
+To align semantic words with their corresponding visual
+patches, we use the reduced sequences v′ and t′ as queries in a bidirectional dot-product attention:
+Av→t = SoftMax
+v′(t′)⊤
+√
+d
+
+,
+At→v= SoftMax
+t′(v′)⊤
+√
+d
+
+.
+(5)
+These matrices select, for every image patch, the most relevant text token and vice-versa, yielding
+cross-modal reconstructions V ′ ∈R(rP )×d and T ′ ∈R(rK)×d :
+V ′ = { ˜Vi}rP
+i=1 = Av→tt′,
+T ′ = { ˜Ti}rK
+i=1 = At→vv′.
+(6)
+We introduce a self-sample alignment objective that applies two contrastive terms, one for images and
+one for text, to make every refined token consistent with its cross-modal reconstruction. Specifically,
+we impose contrastive losses for each token within the same sample; therefore, no cross-sample
+negatives are needed. The reconstruction losses are computed as:
+Limage
+recon (v′, V ′) = 1
+rP
+rP
+X
+i=1
+Lsample
+contrast(˜vi, ˜Vi),
+Ltext
+recon(t′, T ′)=
+1
+rK
+rK
+X
+i=1
+Lsample
+contrast(˜ti, ˜Ti).
+(7)
+The final objective of Word-Patch Reconstruction (WPR) process is simply the sum:
+LWord(v′, t′) = Limage
+recon (v′, V ′) + Ltext
+recon(t′, T ′)
+(8)
+Subcaption–Aggregated Patch Alignment.
+Descriptive captions from curated long-text image
+datasets typically consist of multiple sentence-level subcaptions, each of which may describe a local
+image region. To explicitly align these subcaptions with corresponding visual content, we obtain
+each subcaption embedding tsub
+eot,i ∈R1×d from Eq.2 and associate them with the aggregated visual
+representation from the refined local embeddings v′ ∈RrP ×d. Specifically, we use attention weights
+derived from dot-product similarity between each subcaption embedding and the visual patches:
+¯vi = SoftMax
+ 
+tsub
+eot, i(v′)⊤
+√
+d
+!
+v′ ∈Rd
+(9)
+We then impose a Subcaption-Aggregated Patch (SAP) objective that applies a contrastive loss
+between each subcaption embedding and its aggregated visual representation:
+LSub(v′, tsub
+eot ) = 1
+M
+M
+X
+i=1
+Lbatch
+contrast(¯vi, tsub
+eot,i),
+(10)
+5
+
+
+3.3
+Overall Alignment Objective.
+To enable robust and comprehensive vision–language alignment, we jointly optimize three comple-
+mentary objectives:
+Ltotal = Lglobal + λW LWord(v′, t′) + λSLSub(v′, tsub
+eot ),
+(11)
+where λW and λS are hyperparameters set to 1, so that each loss term operates on a similar scale.
+We employ a sigmoid-based contrastive loss [Zhai et al., 2023] as the main objective for all Lcontrast
+terms.
+4
+Experiments
+4.1
+Experimental Setup
+Datasets.
+We fine-tune MulCLIP on the training splits of both DOCCI and DCI [Onoe et al., 2024,
+Urbanek et al., 2024] and evaluate on the 3 test sets of DOCCI, DCI and Urban1K [Zhang et al.,
+2024] to measure both in-domain and out-of-domain fine-grained long-text retrieval performance
+comprehensively on Table 1. The DOCCI dataset comprises 9,647 training examples and a test split
+totaling 5,100 samples (5,000 from the official test set plus 100 from the qualification set). Since
+DCI’s original test split contains only 100 examples, we follow [Choi et al., 2025] and randomly
+hold out 2,000 examples from its 7,805-example training pool for evaluation, using the remaining
+5,805 examples for fine-tuning. The held-out examples are excluded from training, and all compared
+methods use the same split. To compare the short-text performance, we evaluate our model on the
+validation set of COCO2017 [Lin et al., 2015] and Flickr30k [Plummer et al., 2016].
+Training setting.
+To validate our approach, we fine-tune two CLIP variants, ViT-B/16 and ViT-L/14,
+for 8 epochs, using a batch size of 16 for both ViT-B/16 and ViT-L/14. We set the base backbone
+learning rate to 1 × 10−5 and the refinement-module learning rate to 2 × 10−4, so as to retain the
+pre-trained CLIP representations while encouraging the refinement layers to adapt to our long-caption
+datasets. More details of training setting are provided in the supplementary material Sec. A.
+Test settings and state-of-the-art comparisons
+We measure Text-to-Image (T2I) and Image-to-
+Text (I2T) retrieval performance using Recall@k. We compare MulCLIP against leading adaptation
+methods tailored for downstream long-caption datasets, such as FineLIP and GOAL. For reference,
+we additionally report FG-CLIP, a large-scale continued CLIP pretraining baseline trained on 1.64B
+image-text pairs, which represents a different regime.
+4.2
+Results
+In-domain Long Caption Retrieval.
+On Tab. 1, MulCLIP establishes clear in-domain advantages
+on both DOCCI and DCI. On DOCCI, MulCLIP achieves the highest R@1 among the compared
+adaptation methods across both evaluated backbones and both retrieval directions, improving the
+average of T2I and I2T R@1 over GOAL by 1.78 and 2.30 percentage points for ViT-B/16 and
+ViT-L/14, respectively, and outperforming FineLIP in both directions. On DCI, where description
+quality control is weaker than in DOCCI [Onoe et al., 2024], although GOAL benefits from its
+segment-filtering procedure, MulCLIP is able to achieve competitive performance with GOAL and
+continues to surpass FineLIP by a large margin.
+Zero-shot Long-Caption Cross-Modal Retrieval.
+MulCLIP generalizes robustly across fine-
+grained long-text retrieval domains, as shown in Table 1. When fine-tuned on DOCCI and tested on
+DCI, it surpasses GOAL on T2I R@1 by 4.95 percentage points with ViT-B/16 (69.08% vs. 64.13%)
+and 4.00 points with ViT-L/14 (72.93% vs. 68.93%). The I2T gains are 1.25 points with ViT-B/16
+(67.13% vs. 65.88%) and 3.60 points with ViT-L/14 (72.03% vs. 68.43%). In the reverse setting
+(fine-tuned on DCI, evaluated on DOCCI), MulCLIP remains competitive with GOAL. On Urban1K,
+MulCLIP improves over GOAL on most recall metrics across both backbones and fine-tuning datasets.
+Zero-shot Short Caption Retrieval.
+After fine-tuning on long-caption data, MulCLIP still performs
+strongly on short-caption benchmarks. In many cases it improves over the pretrained CLIP baseline
+6
+
+
+Table 1: Long-text retrieval performance on DOCCI, DCI and Urban1k. Rows (DOCCI FT,
+DCI FT) indicate the dataset on which the methods were trained. We highlight the best performance
+(blue shading) and second-best among the adaptation methods within each backbone; FG-CLIP is a
+reference and excluded from ranking. Gray shading indicates in-domain retrieval (diagonal blocks).
+Avg@1 is the mean of all R@1 values in the same row.
+Method
+DOCCI
+DCI
+Urban1k
+Text-to-Image
+Image-to-Text
+Text-to-Image
+Image-to-Text
+Text-to-Image
+Image-to-Text
+Avg@1
+R@1
+R@5
+R@1
+R@5
+R@1
+R@5
+R@1
+R@5
+R@1
+R@5
+R@1
+R@5
+B/16
+FG-CLIP
+84.80
+97.75
+84.06
+97.29
+75.64
+89.64
+75.74
+89.34
+93.90
+99.10
+94.00
+99.60
+84.69
+L/14
+FG-CLIP
+89.67
+98.73
+87.75
+98.37
+80.79
+91.15
+80.49
+91.80
+96.60
+99.80
+96.60
+99.90
+88.65
+DOCCI FT
+ViT-B/16
+FineLip
+70.94
+92.98
+71.50
+93.24
+58.58
+78.64
+59.88
+80.39
+67.50
+88.00
+77.40
+93.90
+67.63
+GOAL
+79.47
+96.65
+79.43
+96.14
+64.13
+82.69
+65.88
+83.44
+73.20
+92.70
+81.90
+95.80
+74.00
+MulCLIP
+82.2
+97.12
+80.26
+96.88
+69.08
+85.99
+67.13
+84.24
+77.30
+92.60
+84.00
+96.10
+76.66
+ViT-L/14
+FineLip
+74.70
+94.24
+75.44
+94.60
+62.88
+81.69
+63.68
+83.44
+67.40
+87.60
+78.70
+94.20
+70.47
+GOAL
+84.37
+99.55
+82.57
+97.37
+68.93
+85.74
+68.43
+85.99
+83.00
+95.40
+86.30
+96.50
+78.93
+MulCLIP
+86.73
+98.10
+84.80
+97.88
+72.93
+88.00
+72.03
+86.64
+85.80
+97.10
+88.30
+97.30
+81.77
+DCI FT
+ViT-B/16
+Finelip
+65.50
+89.30
+66.32
+90.72
+60.38
+80.39
+63.58
+82.94
+64.00
+84.60
+78.60
+94.90
+66.40
+GOAL
+71.22
+92.39
+71.18
+92.88
+72.64
+89.89
+72.84
+90.50
+77.20
+93.70
+82.90
+96.80
+74.66
+MulCLIP
+73.78
+93.86
+71.75
+92.96
+75.13
+89.44
+72.00
+89.24
+80.90
+93.90
+85.20
+97.00
+76.46
+ViT-L/14
+FineLip
+68.84
+90.92
+71.54
+92.56
+66.03
+84.49
+65.58
+85.19
+68.50
+86.10
+79.50
+94.80
+70.00
+GOAL
+79.04
+95.78
+79.16
+95.96
+76.89
+91.05
+76.59
+91.20
+84.50
+96.40
+89.80
+97.80
+81.00
+MulCLIP
+81.04
+96.33
+78.35
+95.31
+78.83
+91.39
+76.83
+92.09
+88.10
+97.00
+89.70
+97.90
+82.14
+Table 2: Zero-shot short caption retrieval on COCO and Flickr30k. MulCLIP shows competitive
+performance, often matching or exceeding GOAL across different metrics and model backbones.
+Method
+COCO
+Flickr30k
+Text-to-Image
+Image-to-Text
+Text-to-Image
+Image-to-Text
+Avg@1
+R@1
+R@5
+R@1
+R@5
+R@1
+R@5
+R@1
+R@5
+ViT-B/16
+FG-CLIP
+43.75
+69.46
+62.48
+84.20
+74.38
+92.10
+89.50
+99.00
+67.53
+Zeroshot CLIP
+33.95
+59.46
+54.14
+77.74
+63.20
+86.30
+82.90
+97.20
+58.55
+FineLIP DOCCI FT
+36.30
+61.77
+56.68
+80.14
+29.93
+53.63
+49.11
+72.71
+43.00
+GOAL DOCCI FT
+37.28
+62.96
+56.84
+80.20
+66.92
+88.56
+83.20
+96.70
+61.06
+MulCLIP DOCCI FT
+37.68
+63.26
+54.76
+78.64
+67.44
+88.98
+81.90
+96.30
+60.45
+FineLIP DCI FT
+35.44
+61.18
+55.48
+79.38
+29.07
+53.24
+48.43
+72.64
+42.11
+GOAL DCI FT
+37.20
+63.17
+55.82
+79.10
+66.12
+88.42
+82.70
+96.60
+60.46
+MulCLIP DCI FT
+37.69
+63.34
+53.84
+78.00
+67.34
+88.98
+83.00
+96.50
+60.47
+ViT-L/14
+FG-CLIP
+50.26
+74.48
+68.78
+87.78
+80.50
+95.00
+93.80
+99.60
+73.34
+Zeroshot CLIP
+37.29
+61.82
+57.68
+80.20
+65.38
+87.36
+86.70
+94.50
+61.76
+FineLIP DOCCI FT
+41.18
+65.96
+59.14
+82.00
+36.66
+60.33
+53.49
+77.59
+47.62
+GOAL DOCCI FT
+44.22
+69.19
+62.82
+84.04
+73.88
+92.22
+89.80
+98.60
+67.68
+MulCLIP DOCCI FT
+43.69
+69.73
+60.76
+83.00
+74.68
+92.86
+88.40
+98.30
+66.88
+FineLIP DCI FT
+40.95
+65.70
+58.80
+81.94
+36.30
+60.22
+52.36
+76.56
+47.10
+GOAL DCI FT
+43.90
+68.60
+61.12
+83.30
+72.88
+91.68
+88.10
+98.10
+66.50
+MulCLIP DCI FT
+44.25
+69.20
+62.86
+83.44
+74.04
+92.44
+89.60
+98.50
+67.69
+and tends to be stronger on T2I while staying competitive on I2T. For example, on Flickr30k, with
+ViT-L/14 trained on DCI, MulCLIP reaches I2T R@1 of 89.6% (vs. GOAL 88.1%, CLIP 86.7%);
+with ViT-B/16 trained on DOCCI, it attains T2I R@1 of 67.44% (vs. 66.92%, 63.20%). On COCO,
+it continues to lead T2I R@1 when trained on DCI for both backbones, and otherwise stays within
+roughly 1–2% of GOAL. For I2T, results are comparable, occasionally trailing GOAL by about 1–2%.
+Additional evaluations across vision-language architectures and pretraining regimes are reported in
+the supplementary material Sec C.
+5
+Ablation Study & Analysis
+We conduct extensive ablation studies to evaluate the contribution of each component in MulCLIP,
+using ViT B/16 checkpoints fine-tuned on DOCCI and tested on long/short image–text retrieval. We
+further report the degradation in zero-shot classification and quantitative localization fidelity in the
+supplementary material Sec. B and Sec. E.
+To highlight the role of each component in MulCLIP, we consider the variants summarized in
+Fig. 4. To further examine whether batch-wise local token alignment conflicts with subcaption-level
+supervision in alternative design, we evaluate “MulCLIP w CLIM”, which keeps the full MulCLIP
+7
+
+
+Table 3: Ablation study on different designs of MulCLIP on long (Urban, DCI, DOCCI) and
+short text (COCO, Flickr) dataset. Overall, MulCLIP shows consistent improvements in long text
+understanding while remaining competitive at short text across baselines.
+Method
+Long caption understanding
+Short caption understanding
+Urban-1k
+DCI
+DOCCI
+Avg (long)
+COCO
+Flickr
+Avg (short)
+T2I
+I2T
+T2I
+I2T
+T2I
+I2T
+T2I
+I2T
+T2I
+I2T
+Zeroshot CLIP
+–
+–
+–
+–
+–
+–
+–
+33.95
+54.14
+63.20
+82.90
+58.55
+Global only
+71.2
+80.9
+65.0
+63.9
+81.1
+79.9
+73.67
+38.03
+54.98
+66.80
+84.00
+60.95
+W/o SAP
+74.4
+80.1
+65.4
+64.1
+80.6
+78.9
+73.92
+38.02
+55.74
+67.68
+83.90
+61.34
+W/o WPR
+73.1
+80.0
+66.4
+65.6
+82.9
+81.6
+74.93
+37.12
+54.88
+65.74
+83.00
+60.19
+MulCLIP (ours)
+77.3
+84.0
+69.1
+67.1
+82.2
+80.3
+76.67
+37.68
+54.76
+67.44
+81.90
+60.45
+MulCLIP w CLIM
+68.3
+78.8
+64.0
+62.8
+78.5
+77.2
+71.60
+34.77
+48.22
+64.44
+78.50
+56.48
+Image
+Encoder
+Text
+Encoder
+Local
+Calibration
+Sub captions
+Split
+Dot-product 
+Attention
+Query
+a) MulCLIP w/o WPR:
+Image
+Encoder
+Text
+Encoder
+Local
+Calibration
+Local
+Calibration
+Sub captions
+Split
+Token
+Reconstruction
+Alignment
+Image
+Encoder
+Text
+Encoder
+Local
+Calibration
+Local
+Calibration
+Sub captions
+Split
+Dot-product 
+Attention
+Query
+Cross modal late
+interaction
+Sub caption global feature
+Global image feature
+Local long text feature
+Global text feature
+Local image feature
+CLIM visual output
+CLIM visual output
+b) MulCLIP w/o SAP:
+c) MulCLIP with CLIM:
+Image
+Encoder
+Text
+Encoder
+Local
+Calibration
+Local
+Calibration
+Sub captions
+Split
+Token
+Reconstruction
+Alignment
+d) MulCLIP (ours)
+Dot-product 
+Attention
+Query
+e) Short and long caption understanding perfomance
+Figure 4: Visualization of ablation study designs and their formulations. Starting from the global-
+only setting Lglobal, adding WPR and SAP improves average long-caption retrieval performance.
+Replacing the token reconstruction objective with CLIM yields inferior performance, suggesting
+incompatibility with our subcaption grounding design.
+objective but replaces the word-patch reconstruction mechanism (within-sample contrastive) with the
+Cross-modal Late Interaction Module (CLIM) mechanism (batch-wise contrastive) [Asokan et al.,
+2025]. Other ablations are reported in the supplementary material Sec. F.
+Core Components Contribution.
+Tab. 3 isolates the role of each MulCLIP component on ViT-B/16
+across long- and short-caption retrieval. Adding calibrated token-level word-patch reconstruction
+"W/o SAP" consistently strengthens both long-caption benchmarks (Urban1k/DCI/DOCCI) and
+short-caption retrieval (COCO/Flickr) over the "Global only" baseline, indicating that calibration +
+WPR provides a robust fine-grained alignment signal. Introducing SAP on top of this yields the best
+overall long-caption performance (highest long-caption average), showing that subcaption-to-region
+grounding is critical for structured long-text understanding.
+5.1
+Objective Compatibility in the Local Token Space.
+We examine the compatibility of token-level alignment with subcaption-level supervision by com-
+paring two settings in the decoupled local token space: "MulCLIP w/o WPR" (global+SAP) and
+8
+
+
+a bunch of kites, a dragon kite, people in a distance
+a gray tabby; a white Harlequin cat with black patches; pet toys
+W/o WPR
+W/o SAP
+MulCLIP
+MulCLIP
+Original
+Attention map
+Overlay
+Original
+Attention map
+Overlay
+GOAL
+a lizard with a long tail behind it on top of stone surface
+a small lizard on top of a gray stone surface; a sun glass
+Figure 5: Qualitative comparison of attention maps. From left to right, we show: (1) the original
+image, (2) the attention heatmap, and (3) the overlay of the heatmap on the image. Across diverse
+scenes, MulCLIP produces more concentrated attention patterns that visually correspond better to the
+queried fine-grained details. Red circles highlight regions where MulCLIP demonstrates effective
+attention localization.
+"MulCLIP w CLIM" (global+SAP+CLIM), as illustrated in Fig. 4. From Tab. 3, we observe a clear
+gap between these two settings: introducing CLIM on top of SAP leads to a substantial average drop
+of about 4-5%, rather than an improvement. This suggests that CLIM may not directly integrate with
+subcaption-level supervision, as the resulting local token learning signal can interfere with SAP’s
+sentence-to-region grounding. In contrast, MulCLIP achieves stronger overall results, indicating that
+our framework combines global alignment and subcaption grounding in a more compatible manner,
+and is effective for unified long-context training.
+5.2
+Fine-grained qualitative results
+Fig. 5 compares ViT-B/16 attention maps of GOAL, the ablations (W/o SAP, W/o WPR), and
+our full MulCLIP model. MulCLIP consistently captures local details more precisely than any
+of the baselines. Both MulCLIP and its ablations can detect subtle cues such as the camouflaged
+long-tailed lizard on the rocks. However, while the ablations attend to these details, MulCLIP
+produces sharper and more semantically aligned activations; in contrast, "W/o SAP" and GOAL yield
+more diffuse responses, whereas "W/o WPR" produces less diffuse but more fragmented patterns
+that often miss broader contextual regions (e.g., eyeglasses and distant pedestrians). Notably, in
+this example, GOAL assigns little attention to the camouflaged lizard, despite its use of SAM-based
+region proposals to support localization, revealing a blind spot compared to MulCLIP’s self-learned
+alignment mechanism. These qualitative comparisons reinforce the quantitative results, indicating that
+MulCLIP effectively balances global comprehension with fine-grained localization while avoiding
+the drawbacks of external region-proposal modules.
+6
+Conclusion and Future Work
+We presented MulCLIP, a proposal-free adaptation framework that brings multi-level alignment to
+CLIP-style models. Experiments demonstrate improved long-caption retrieval while maintaining
+competitive short-caption performance. Ablation studies support the complementary roles of global,
+subcaption-level, and word-level alignment.
+9
+
+
+Robustness to noisy or less structured captions remains to be established. Extending MulCLIP to learn
+reliable correspondences from such data could broaden its applicability beyond densely annotated
+datasets and support its use in large-scale vision-language pretraining, providing a promising direction
+for future work.
+Acknowledgments and Disclosure of Funding
+This work received computational support from Vinmotion. The authors declare no additional
+competing interests.
+References
+Mothilal Asokan, Kebin Wu, and Fatima Albreiki. Finelip: Extending clip’s reach via fine-grained
+alignment with longer text inputs. In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pages 14495–14504, June 2025.
+Lorenzo Bianchi, Fabio Carrara, Nicola Messina, Claudio Gennaro, and Fabrizio Falchi. The
+devil is in the fine-grained details: Evaluating open-vocabulary object detectors for fine-grained
+understanding, 2024. URL https://arxiv.org/abs/2311.17518.
+Ioana Bica, Anastasija Ili´c, Matthias Bauer, Goker Erdogan, Matko Bošnjak, Christos Kaplanis,
+Alexey A. Gritsenko, Matthias Minderer, Charles Blundell, Razvan Pascanu, and Jovana Mitrovi´c.
+Improving fine-grained understanding in image-text pre-training, 2024. URL https://arxiv.
+org/abs/2401.09865.
+Daniel Bolya, Cheng-Yang Fu, Xiaoliang Dai, Peizhao Zhang, Christoph Feichtenhofer, and Judy
+Hoffman. Token merging: Your vit but faster. In The Eleventh International Conference on
+Learning Representations, 2023. URL https://openreview.net/forum?id=JroZRaRw7Eu.
+Hyungyu Choi, Young Kyun Jang, and Chanho Eom. Goal: Global-local object alignment learn-
+ing. ArXiv, abs/2503.17782, 2025. URL https://api.semanticscholar.org/CorpusID:
+277271667.
+Zheren Fu, Lei Zhang, Hou Xia, and Zhendong Mao. Linguistic-aware patch slimming framework
+for fine-grained cross-modal alignment. In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pages 26307–26316, June 2024.
+Zeyu Han, Fangrui Zhu, Qianru Lao, and Huaizu Jiang.
+Zero-shot referring expression com-
+prehension via structural similarity between images and captions.
+2024 IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition (CVPR), pages 14364–14375, 2023. URL
+https://api.semanticscholar.org/CorpusID:265466308.
+Dan Hendrycks and Kevin Gimpel.
+Gaussian error linear units (gelus).
+arXiv preprint
+arXiv:1606.08415, 2016.
+Shih-Cheng Huang, Liyue Shen, Matthew P. Lungren, and Serena Yeung. Gloria: A multimodal
+global-local representation learning framework for label-efficient medical image recognition. In
+2021 IEEE/CVF International Conference on Computer Vision (ICCV), pages 3922–3931, 2021.
+doi: 10.1109/ICCV48922.2021.00391.
+Chao Jia, Yinfei Yang, Ye Xia, Yi-Ting Chen, Zarana Parekh, Hieu Pham, Quoc Le, Yun-Hsuan
+Sung, Zhen Li, and Tom Duerig. Scaling up visual and vision-language representation learning
+with noisy text supervision. In International conference on machine learning, pages 4904–4916.
+PMLR, 2021.
+Zhengfeng Lai, Vasileios Saveris, Chen Chen, Hong-You Chen, Haotian Zhang, Bowen Zhang, Wenze
+Hu, Juan Lao Tebar, Zhe Gan, Peter Grasch, Meng Cao, and Yinfei Yang. Revisit large-scale
+image-caption data in pre-training multimodal foundation models. In The Thirteenth International
+Conference on Learning Representations, 2025. URL https://openreview.net/forum?id=
+TWnUgSAWNw.
+10
+
+
+Junnan Li, Dongxu Li, Caiming Xiong, and Steven Hoi. Blip: Bootstrapping language-image pre-
+training for unified vision-language understanding and generation. In International conference on
+machine learning, pages 12888–12900. PMLR, 2022.
+Junnan Li, Dongxu Li, Silvio Savarese, and Steven Hoi. BLIP-2: Bootstrapping language-image
+pre-training with frozen image encoders and large language models. In Proceedings of the 40th
+International Conference on Machine Learning, volume 202 of Proceedings of Machine Learning
+Research, pages 19730–19742. PMLR, 2023. URL https://proceedings.mlr.press/v202/
+li23q.html.
+Tsung-Yi Lin, Michael Maire, Serge Belongie, Lubomir Bourdev, Ross Girshick, James Hays, Pietro
+Perona, Deva Ramanan, C. Lawrence Zitnick, and Piotr Dollár. Microsoft coco: Common objects
+in context, 2015. URL https://arxiv.org/abs/1405.0312.
+Haotian Liu, Chunyuan Li, Qingyang Wu, and Yong Jae Lee.
+Visual instruction tuning.
+In
+Thirty-seventh Conference on Neural Information Processing Systems, 2023.
+URL https:
+//openreview.net/forum?id=w0H2xGHlkw.
+Ivona Najdenkoska, Mohammad Mahdi Derakhshani, Yuki M Asano, Nanne Van Noord, Marcel
+Worring, and Cees G. M. Snoek. TULIP: Token-length upgraded CLIP. In The Thirteenth
+International Conference on Learning Representations, 2025. URL https://openreview.net/
+forum?id=r9oqHOdoHf.
+Alex Nichol, Prafulla Dhariwal, Aditya Ramesh, Pranav Shyam, Pamela Mishkin, Bob McGrew,
+Ilya Sutskever, and Mark Chen. Glide: Towards photorealistic image generation and editing with
+text-guided diffusion models, 2022. URL https://arxiv.org/abs/2112.10741.
+Yasumasa Onoe, Sunayana Rane, Zachary Berger, Yonatan Bitton, Jaemin Cho, Roopal Garg,
+Alexander Ku, Zarana Parekh, Jordi Pont-Tuset, Garrett Tanzer, Su Wang, and Jason Baldridge.
+Docci: Descriptions of connected and contrasting images. ArXiv, abs/2404.19753, 2024. URL
+https://api.semanticscholar.org/CorpusID:269457405.
+Bryan A. Plummer, Liwei Wang, Chris M. Cervantes, Juan C. Caicedo, Julia Hockenmaier, and
+Svetlana Lazebnik. Flickr30k entities: Collecting region-to-phrase correspondences for richer
+image-to-sentence models, 2016. URL https://arxiv.org/abs/1505.04870.
+Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agarwal,
+Girish Sastry, Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen Krueger, and Ilya Sutskever.
+Learning transferable visual models from natural language supervision. In International Con-
+ference on Machine Learning, 2021. URL https://api.semanticscholar.org/CorpusID:
+231591445.
+Robin Rombach, Andreas Blattmann, Dominik Lorenz, Patrick Esser, and Björn Ommer. High-
+resolution image synthesis with latent diffusion models, 2022. URL https://arxiv.org/abs/
+2112.10752.
+Shengbang Tong, Zhuang Liu, Yuexiang Zhai, Yi Ma, Yann LeCun, and Saining Xie. Eyes wide
+shut? exploring the visual shortcomings of multimodal llms, 2024. URL https://arxiv.org/
+abs/2401.06209.
+Jack Urbanek, Florian Bordes, Pietro Astolfi, Mary Williamson, Vasu Sharma, and Adriana Romero-
+Soriano. A picture is worth more than 77 text tokens: Evaluating clip-style models on dense
+captions, 2024. URL https://arxiv.org/abs/2312.08578.
+Wei Wu, Kecheng Zheng, Shuailei Ma, Fan Lu, Yuxin Guo, Yifei Zhang, Wei Chen, Qingpei Guo,
+Yujun Shen, and Zheng-Jun Zha. Lotlip: Improving language-image pre-training for long text
+understanding, 2024. URL https://arxiv.org/abs/2410.05249.
+Rui Xiao, Sanghwan Kim, Mariana-Iuliana Georgescu, Zeynep Akata, and Stephan Alaniz. Flair:
+Vlm with fine-grained language-informed image representations. In Proceedings of the Computer
+Vision and Pattern Recognition Conference (CVPR), pages 24884–24894, June 2025.
+11
+
+
+Chunyu Xie, Bin Wang, Fanjing Kong, Jincheng Li, Dawei Liang, Gengshen Zhang, Dawei Leng, and
+Yuhui Yin. FG-CLIP: Fine-grained visual and textual alignment. In Forty-second International Con-
+ference on Machine Learning, 2025. URL https://openreview.net/forum?id=eih5Gy3Pjt.
+Lewei Yao, Runhui Huang, Lu Hou, Guansong Lu, Minzhe Niu, Hang Xu, Xiaodan Liang, Zhenguo
+Li, Xin Jiang, and Chunjing Xu. Filip: Fine-grained interactive language-image pre-training, 2021.
+URL https://arxiv.org/abs/2111.07783.
+Xiaohua Zhai, Basil Mustafa, Alexander Kolesnikov, and Lucas Beyer. Sigmoid loss for language
+image pre-training. In Proceedings of the IEEE/CVF international conference on computer vision,
+pages 11975–11986, 2023.
+Beichen Zhang, Pan Zhang, Xiao wen Dong, Yuhang Zang, and Jiaqi Wang. Long-clip: Unlocking
+the long-text capability of clip. In European Conference on Computer Vision, 2024. URL
+https://api.semanticscholar.org/CorpusID:268667201.
+Sheng Zhang, Yanbo Xu, Naoto Usuyama, Hanwen Xu, Jaspreet Bagga, Robert Tinn, Sam Preston,
+Rajesh Rao, Mu Wei, Naveen Valluri, Cliff Wong, Andrea Tupini, Yu Wang, Matt Mazzola,
+Swadheen Shukla, Lars Liden, Jianfeng Gao, Angela Crabtree, Brian Piening, Carlo Bifulco,
+Matthew P. Lungren, Tristan Naumann, Sheng Wang, and Hoifung Poon. Biomedclip: a multimodal
+biomedical foundation model pretrained from fifteen million scientific image-text pairs, 2025.
+URL https://arxiv.org/abs/2303.00915.
+Kecheng Zheng, Yifei Zhang, Wei Wu, Fan Lu, Shuailei Ma, Xin Jin, Wei Chen, and Yujun Shen.
+Dreamlip: Language-image pre-training with long captions. ArXiv, abs/2403.17007, 2024. URL
+https://api.semanticscholar.org/CorpusID:268681239.
+Zhuofan Zong, Kunchang Li, Guanglu Song, Yali Wang, Yu Qiao, Biao Leng, and Yu Liu. Self-
+slimmed vision transformer, 2022. URL https://arxiv.org/abs/2111.12624.
+12
+
+
+A
+Additional Implementation Details
+MulCLIP is implemented on top of a CLIP-style dual encoder loaded through the LongCLIP interface.
+We use ViT-B/16 and ViT-L/14 as visual backbones. For each training sample, we use an image, a
+long caption, and a short summary caption. Long captions are split into sentence-level detail captions
+using period-based segmentation. Since the first sentence often functions as a summary, detail-caption
+construction starts from the remaining sentences. Adjacent detail sentences are randomly merged with
+probability 0.5. Very short or invalid fragments are removed. If no valid detail caption is available,
+the short summary caption is used as a fallback. We sample at most Mmax = 15 detail captions per
+image. The main optimization and training hyperparameters are summarized in Table 4.
+Setting
+Value
+Backbones
+Pretrained ViT-B/16, ViT-L/14
+Text context length
+248
+Optimizer
+AdamW
+Epochs
+8
+Backbone learning rate
+1 × 10−5
+Calibration-module learning rate
+2 × 10−4
+Weight decay
+0.05
+Scheduler
+Cosine decay
+Warmup
+200 iterations
+Batch size
+16 for both ViT-B/16 and ViT-L/14
+Maximum detail captions
+15
+Loss weights
+1.0, 0.5, 1.0, 1.0
+Mixed precision
+Enabled
+Random seed
+42
+Hardware
+NVIDIA A5000 for ViT-B/16 and NVIDIA A100 for ViT-L/14
+Table 4: Implementation and training hyperparameters used for MulCLIP fine-tuning.
+Table 5: Classification performance on CIFAR and ImageNet variants.
+Method
+Top-1 Accuracy (%)
+CIFAR-10 CIFAR-100 ImageNet-O ImageNet-V2
+Avg
+ViT-B/16
+GOAL
+84.95
+55.41
+42.15
+49.85
+58.09
+W/o SAP
+81.36
+52.89
+43.00
+50.94
+57.05
+W/o WPR
+84.98
+55.07
+41.65
+51.82
+58.38
+MulCLIP
+86.33
+60.34
+43.80
+52.13
+60.65
+B
+Zero-shot classification performance.
+Tab. 5 reports zero-shot top-1 accuracy for DOCCI fine-tuned checkpoints. With ViT-B/16, MulCLIP
+is best on all four datasets and achieves the highest average accuracy (60.65%), outperforming
+GOAL (58.09%) by 2.6%, with clear gains on CIFAR-100 (60.34% vs. 55.41%) and ImageNet-V2
+(52.13% vs. 49.85%); the ablations consistently underperform, indicating that both SAP and WPR
+help preserve classification after long-caption fine-tuning.
+C
+Adaptation Across Pretraining Regimes
+We further evaluate MulCLIP on BLIP-2-Giant [Li et al., 2023] and FG-CLIP ViT-B/16 to test
+whether the improvements observed with CLIP carry over to other pretrained models. BLIP-2 extends
+the evaluation to a different vision-language architecture, while FG-CLIP addresses a complementary
+question: whether MulCLIP remains beneficial when the backbone has already been pretrained on
+long descriptions.
+13
+
+
+C.1
+Adaptation from a Short-Text-Pretrained Checkpoint
+Following GOAL’s evaluation setup, we fine-tune BLIP-2-Giant separately on DOCCI and DCI
+using the respective splits from GOAL’s released code. We compare CLIP-style global contrastive
+fine-tuning, GOAL, and MulCLIP on in-domain text-to-image and image-to-text retrieval. As shown
+in Table 6, MulCLIP outperforms both baselines across all reported metrics on DOCCI and DCI.
+Table 6: Retrieval results on BLIP-2-Giant. MulCLIP outperforms both baselines on DOCCI and
+DCI across all reported metrics (Recall@k, %). Blue shading and underlining indicate the best and
+second-best results.
+Dataset
+Method
+Text-to-Image
+Image-to-Text
+R@1
+R@5
+R@1
+R@5
+DOCCI
+BLIP-2 + CLIP
+23.45
+54.96
+26.16
+57.53
+BLIP-2 + GOAL
+64.63
+90.02
+61.86
+88.47
+BLIP-2 + MulCLIP (ours)
+77.55
+95.65
+75.75
+95.37
+DCI
+BLIP-2 + CLIP
+22.81
+52.33
+20.11
+50.28
+BLIP-2 + GOAL
+50.88
+77.49
+50.38
+77.49
+BLIP-2 + MulCLIP (ours)
+76.64
+91.65
+73.64
+91.40
+C.2
+Adaptation from a Long-Text-Pretrained Checkpoint
+We use FG-CLIP ViT-B/16 to examine whether MulCLIP provides additional benefits when the
+initial checkpoint already incorporates large-scale long-text pretraining. Starting from the same
+checkpoint, we compare global contrastive fine-tuning, GOAL, and MulCLIP on DCI. We evaluate
+both target-domain retrieval and transfer to four non-target benchmarks, including the original zero-
+shot checkpoint as a reference. As shown in Table 7, MulCLIP performs best among the fine-tuned
+methods, although it remains below the zero-shot checkpoint on the non-target benchmarks.
+Table 7: DCI adaptation of FG-CLIP ViT-B/16. MulCLIP achieves the highest R@1 (%) among
+fine-tuned methods across all benchmarks. Blue shading and underlining indicate the best and
+second-best fine-tuning results; zero-shot is a reference.
+Method
+DCI
+DOCCI
+Urban1K
+Flickr30K
+COCO
+T→I
+I→T
+T→I
+I→T
+T→I
+I→T
+T→I
+I→T
+T→I
+I→T
+Zero-shot
+75.64
+75.64
+84.65
+84.14
+93.40
+94.00
+75.48
+90.90
+45.44
+64.14
+Global FT
+76.34
+75.49
+78.76
+77.33
+80.90
+85.40
+68.02
+83.90
+39.34
+56.98
+GOAL FT
+79.69
+78.44
+80.39
+79.92
+85.50
+89.11
+67.64
+87.29
+38.77
+60.32
+MulCLIP FT
+80.89
+79.29
+82.00
+82.59
+89.30
+90.60
+73.54
+88.40
+43.11
+61.62
+D
+Computational Cost
+Training cost.
+We compare GOAL, FineLIP, and MulCLIP on DOCCI using ViT-B/16, batch size
+16, and the same GPU. GOAL is trained for 10 epochs, while FineLIP and MulCLIP are trained for
+8 epochs. We report both total training time and time per epoch, together with parameter counts,
+GPU-hours, memory usage, and energy consumption.
+Table 8 shows that MulCLIP has the lowest measured training time per epoch, total training time,
+and energy consumption among the compared methods. It introduces 0.768M additional training
+parameters, while its memory usage lies between FineLIP and GOAL.
+14
+
+
+Table 8: Training cost on DOCCI with ViT-B/16. Blue shading marks the lowest measured time,
+memory usage, or energy consumption.
+Method
+Params
+(M)
+Added
+params (M)
+Epochs
+Train
+(min)
+Time
+(min/epoch)
+GPU
+hours
+Memory
+(GiB)
+Energy
+(Wh)
+GOAL
+149.708
++0.000
+10
+41.93
+4.19
+0.699
+15.79
+100.79
+FineLIP
+149.950
++0.242
+8
+28.42
+3.55
+0.474
+6.73
+67.57
+MulCLIP
+150.476
++0.768
+8
+23.87
+2.98
+0.398
+12.77
+56.15
+Table 9: Fine-grained understanding on FG-OVD. All methods using a ViT-B/16 backbone fine-
+tuned on DOCCI.
+Method
+hard
+medium
+easy
+trivial
+Avg
+FineLIP
+18.17
+38.68
+41.96
+73.79
+43.15
+GOAL
+18.65
+39.66
+44.50
+72.78
+43.90
+MulCLIP
+19.24
+40.73
+47.57
+68.89
+44.11
+W/o SAP
+16.56
+37.84
+43.03
+65.84
+40.82
+W/o WPR
+17.38
+38.51
+45.42
+68.41
+42.43
+E
+Fine-grained quantitative result
+E.1
+Fine-grained Understanding across Difficulty Levels
+While previous experiments primarily assess image-level retrieval, they mainly capture how well
+a model aligns global scene semantics with long or short descriptions. To explicitly probe local
+grounding, we further evaluate MulCLIP and baselines on the fine-grained FG-OVD [Bianchi et al.,
+2024], which evaluates whether a model can distinguish a correct region-level caption from perturbed
+captions that modify fine-grained attributes such as color, material, count, and spatial relations.
+In FG-OVD, each region is annotated with one positive caption and a set of perturbed negatives
+created by replacing specific attribute words such as color, material, or spatial relations. These
+candidates are grouped into four difficulty levels—hard, medium, easy, and trivial—depending on
+how similar the negatives remain to the positive description, with the hardest cases differing by only
+one or two attributes. Following the standard protocol, we rank each region’s true caption among its
+candidates. As shown in Tab. 9, MulCLIP consistently outperforms the other adaptation methods on
+the hard, medium, and easy splits, confirming that its multi-level alignment enhances sensitivity to
+subtle attribute changes.
+E.2
+Additional Grounding Evaluation on RefCOCO
+To complement the qualitative attention-map analysis in the main paper, we further evaluate ground-
+ing performance on standard referring-expression comprehension benchmarks. Specifically, we
+report zero-shot REC results on RefCOCOg, RefCOCO+, and RefCOCO using the Zeroshot_REC
+evaluation protocol. Referring expression comprehension requires a model to localize the target
+object described by a natural-language expression, and the RefCOCO family is a standard benchmark
+suite for this task [Han et al., 2023].
+As shown in Table 10, MulCLIP consistently outperforms GOAL on all eight evaluated splits. The
+gains are especially clear on RefCOCO+ Test A and RefCOCO Val, where MulCLIP improves over
+GOAL by 6.36 and 3.32 percentage points, respectively. Since both methods are evaluated under the
+same Zeroshot_REC setting, these results suggest that MulCLIP improves spatial grounding beyond
+visualization effects alone. This provides additional quantitative evidence that multi-level alignment
+benefits not only long-text retrieval, but also downstream localization fidelity.
+15
+
+
+Table 10: Zero-shot referring expression comprehension on RefCOCO benchmarks. We evaluate
+MulCLIP and GOAL under the same Zeroshot_REC baseline protocol. MulCLIP outperforms GOAL
+on all evaluated splits, suggesting improved spatial grounding and localization fidelity.
+Method
+RefCOCOg Val
+RefCOCOg Test
+RefCOCO+ Val
+RefCOCO+ Test A
+RefCOCO+ Test B
+RefCOCO Val
+RefCOCO Test A
+RefCOCO Test B
+GOAL
+63.26
+63.35
+52.88
+55.22
+50.38
+47.44
+49.37
+45.95
+MulCLIP
+65.10
+64.16
+56.14
+61.58
+52.65
+50.76
+54.73
+46.40
+Gain
++1.84
++0.81
++3.26
++6.36
++2.27
++3.32
++5.36
++0.45
+F
+Additional Ablations.
+F.1
+Ablations on Word-Patch Reconstruction (WPR) Alignment
+Protocol.
+Table 11 compares MulCLIP against three ablated variants that modify the word– patch
+objective:
+(i) "MulCLIP w/ Text-recon" is the full framework but sets LWord = Ltext
+recon;
+(ii) "MulCLIP w/ Image-recon" is the full framework but sets LWord = Limage
+recon ;
+(iii) "MulCLIP w/o Recon" (We treat the batch-wise token contrastive variant as a naive alternative)
+is the full framework but replaces token reconstruction with a batch-contrastive alignment between
+refined tokens and patches, which sets LWord = Lbatch
+contrast(v′, t′). Here v′ and t′ denote refined patch
+and token embeddings, respectively.
+The full bidirectional WPR objective achieves the best average performance for ViT-B/16 and remains
+competitive for ViT-L/14. Although one-sided variants occasionally perform better on individual
+metrics, the bidirectional objective provides a more stable trade-off across long- and short-caption
+retrieval. When reconstruction is restricted to a single direction, the model remains effective on short
+captions, where one-to-one cues dominate. However, such one-sided objectives and naive approach
+reveal consistent shortcomings in cross-domain long-text transfer. By contrast, the full bidirectional
+scheme balances both perspectives and avoids collapsing into a single retrieval path, leading to more
+stable results under distribution shifts.
+Method
+Urban-1K
+DCI
+DOCCI
+COCO
+Avg
+T⇒I
+I⇒T
+T⇒I
+I⇒T
+T⇒I
+I⇒T
+T⇒I
+I⇒T
+R@1
+R@5
+R@1
+R@5
+R@1
+R@5
+R@1
+R@5
+R@1
+R@5
+R@1
+R@5
+R@1
+R@5
+R@1
+R@5
+Avg
+ViT-B/16
+MulCLIP w/ Text-recon
+73.80
+92.00
+81.10
+95.40
+65.38
+83.54
+65.88
+84.59
+82.27
+97.25
+80.94
+96.92
+37.52
+63.23
+55.06
+78.28
+77.07
+MulCLIP w/ Image-recon
+73.20
+91.60
+80.80
+94.90
+67.08
+84.89
+65.73
+84.79
+82.71
+97.45
+80.78
+96.92
+37.31
+63.28
+54.52
+78.16
+77.13
+MulCLIP w/o Reconstruction
+73.90
+92.30
+80.60
+95.60
+66.88
+83.84
+66.68
+85.04
+82.73
+97.00
+80.96
+96.90
+37.19
+62.78
+54.26
+78.14
+77.18
+MulCLIP (ours)
+77.30
+92.60
+84.00
+96.10
+69.10
+86.00
+67.10
+84.20
+82.20
+97.10
+80.30
+96.90
+37.58
+63.26
+54.76
+78.64
+77.95
+ViT-L/14
+MulCLIP w/ Text-recon
+86.20
+96.50
+87.60
+97.00
+73.74
+87.74
+71.24
+87.84
+86.47
+98.22
+84.33
+97.78
+43.90
+69.61
+61.30
+83.66
+82.07
+MulCLIP w/ Image-recon
+84.80
+96.90
+86.60
+97.20
+73.54
+88.84
+72.14
+88.54
+86.02
+98.41
+84.67
+97.96
+44.02
+69.54
+61.50
+84.02
+82.17
+MulCLIP w/o Reconstruction
+83.00
+95.20
+87.20
+96.50
+72.54
+87.79
+71.29
+87.84
+86.27
+98.35
+84.12
+97.94
+43.48
+68.86
+60.60
+83.24
+81.51
+MulCLIP (ours)
+85.80
+97.10
+88.30
+97.30
+73.70
+88.20
+70.80
+86.90
+86.70
+98.10
+84.80
+97.90
+43.69
+69.73
+60.76
+83.00
+82.05
+Table 11: Ablation of word–patch alignment variants. All models are fine-tuned on DOCCI under the
+same protocol. The only modified component is the word–patch objective.
+F.2
+Ablation on local-loss weights
+Setup.
+To examine sensitivity to the local losses, we tie the two local weights and sweep λword =
+λsub ∈{0.2, 0.6, 0.8, 1.0} on the ViT-B/16 checkpoint fine-tuned on DOCCI. For each setting,
+we evaluate R@1 on long-text benchmarks (DOCCI, DCI, Urban1K) and short-text benchmarks
+(Flickr30K, COCO), as summarized in Table 12.
+When we vary λword = λsub from 0.2 to 1.0, long-text R@1 varies by up to 4.3 percentage points and
+short-text R@1 by up to 3.0 points. In-domain performance on DOCCI is almost flat, while DCI
+and Urban1K show mild gains as λ increases. Our default choice λ = 1.0 slightly favors long-text
+retrieval (especially on DCI and Urban1K) without noticeably degrading short-text performance.
+Overall, these results indicate that MulCLIP is robust with respect to the local-loss weights within a
+broad mid-range.
+16
+
+
+Table 12: Ablation of tied local-loss weight λword = λsub (ViT-B/16, DOCCI FT). We report R@1
+(%) for text-to-image (T⇒I) and image-to-text (I⇒T) retrieval on long-text (DOCCI, DCI, Urban1K)
+and short-text (Flickr30K, COCO) benchmarks.
+λword = λsub
+Text-to-Image R@1 (%)
+Image-to-Text R@1 (%)
+Avg
+DOCCI
+DCI
+Urban1K
+Flickr30K
+COCO
+DOCCI
+DCI
+Urban1K
+Flickr30K
+COCO
+0.2
+82.2
+66.9
+72.6
+67.1
+37.4
+80.3
+64.1
+82.0
+84.4
+55.1
+69.21
+0.6
+82.6
+67.3
+74.0
+66.8
+37.6
+80.7
+66.1
+81.9
+82.2
+54.8
+69.40
+0.8
+82.2
+66.3
+72.2
+66.7
+37.5
+80.7
+65.2
+82.0
+81.4
+54.8
+68.90
+1.0
+82.2
+69.1
+77.3
+67.4
+37.7
+80.3
+67.1
+84.0
+81.9
+54.8
+70.18
+F.3
+Robustness to number of subcaptions
+Setup.
+We study how sensitive MulCLIP is to the number of sentence-level subcaptions. We
+fine-tune ViT-B/16 on DOCCI while varying the maximum number of sentences per caption from 5
+to 20, and evaluate R@1 on long-text (DOCCI, DCI, Urban1K) and short-text (Flickr30K, COCO)
+retrieval. Subcaptions are defined at the sentence level using punctuation-based splitting.
+Table 13: Effect of caption granularity (max sentences per caption). R@1 (%) for text-to-
+image (T⇒I) and image-to-text (I⇒T) retrieval on long-text (DOCCI, DCI, Urban1K) and short-text
+(Flickr30K, COCO) benchmarks.
+Max sentences
+Text-to-Image R@1 (%)
+Image-to-Text R@1 (%)
+Avg
+DOCCI
+DCI
+Urban1K
+Flickr30K
+COCO
+DOCCI
+DCI
+Urban1K
+Flickr30K
+COCO
+5
+82.9
+66.4
+76.2
+65.6
+37.1
+81.1
+65.5
+81.2
+81.5
+54.2
+69.17
+10
+82.3
+65.8
+74.8
+66.3
+37.3
+81.4
+66.7
+82.1
+81.9
+54.5
+69.31
+15 (default)
+82.6
+67.5
+75.3
+66.1
+36.9
+80.9
+66.5
+81.1
+82.3
+54.3
+69.35
+20
+82.2
+69.0
+77.5
+67.4
+37.9
+80.3
+67.1
+83.9
+81.9
+53.8
+70.10
+Figure 6: Effect of maximum number of sentences on long-text retrieval (DOCCI / DCI / Urban1K).
+Across the range from 5 to 20 sentences, short-text R@1 on Flickr30K and COCO remains almost
+flat. DOCCI and DCI show small gains when increasing from very few sentences to around 10–20,
+after which performance saturates. Urban1K shows a mild upward trend as more subcaptions are
+retained, and no setting exhibits a severe degradation.
+Sentence-count histograms for DOCCI and DCI (Figures 8–9) show that most captions contain 3–10
+sentences, with only a small fraction exceeding 20. Thus, our default cap of 15 sentences typically
+includes all available sentences without over-fragmenting the caption. Overall, MulCLIP benefits
+from multiple sentence-level subcaptions but remains stable across a wide range of reasonable caps,
+indicating robustness to caption granularity.
+F.4
+Sensitivity to sentence-level subcaption splitting.
+We further examine whether SAP is sensitive to the way sentence-level subcaptions are constructed.
+In addition to our default punctuation-based splitting (split-by-dot), we evaluate a GOAL-style
+filtered-caption variant (split-by-GOAL) while keeping the backbone, training data, and optimization
+protocol unchanged. As shown in Fig. 10, the two variants produce close retrieval performance
+17
+
+
+Figure 7: Effect of maximum number of sentences on short-text retrieval (Flickr30K / COCO).
+Figure 8: Sentence count distribution on DOCCI.
+across both DOCCI and DCI fine-tuning settings. For DOCCI fine-tuning, split-by-dot obtains an
+overall mean R@1 of 70.18, compared with 69.82 for split-by-GOAL. For DCI fine-tuning, the
+corresponding scores are 70.06 and 69.34. These results suggest that, on structured descriptive
+benchmarks, SAP is not overly sensitive to the exact sentence-level subcaption construction.
+F.5
+Fair comparison with FineLIP and role of the global loss
+Total loss and local modules.
+For clarity, the full MulCLIP objective can be written as
+Ltotal = Lglobal
+ vcls, tlong
+eot , tshort
+eot
+
++ λW LWord
+ v′, t′
++ λS LSub
+ v′, tsub
+eot
+
+,
+(12)
+where vcls is the global image embedding, tlong
+eot , tshort
+eot
+are global text embeddings for long and short
+captions, and v′, t′ are locally calibrated tokens used by the word- and subcaption-level objectives.
+Removing the global objective.
+To isolate the contribution of our local modules, we train a variant
+that removes the global loss and keeps only local alignment:
+Ltotal = LWord(v′, t′) + LSub(v′, tsub).
+(13)
+18
+
+
+Figure 9: Sentence count distribution on DCI.
+Figure 10: Ablation on sentence-level subcaption splitting. We compare the default punctuation-
+based splitting strategy (split-by-dot) with a GOAL-style filtered-caption construction (split-by-
+GOAL). Results are averaged over the evaluated retrieval benchmarks for each fine-tuning setting.
+The close performance suggests that SAP remains stable under different subcaption construction
+strategies.
+As shown in Table 14, this “No Global” model suffers a large drop on all three long-text benchmarks
+compared to full MulCLIP, with R@1 roughly halved in many cases. This confirms that local
+objectives alone are not sufficient for robust long-text understanding, and that they must work
+together with a strong global alignment term.
+Adding our global loss to FineLIP.
+We next equip FineLIP with the same long/short global
+objective and 50% token compression as MulCLIP. Let
+V = v′ ⊕vcls,
+T = t′ ⊕teot
+(14)
+be the concatenation of global and local tokens. The original FineLIP paper provides two runnable
+variants of its triplet-based CLIM/FILIP objective R(·): R(V, T) and R(v′, t′). We therefore define:
+FineLIP ver. 1 (+Global):
+Ltotal = Lglobal(vcls, tlong
+eot , tshort
+eot ) + R(V, T),
+(15)
+19
+
+
+Table 14: Effect of removing the global loss (ViT-B/16, DOCCI FT). R@1 (%) for text-to-image
+(T⇒I) and image-to-text (I⇒T) retrieval.
+Method
+DCI
+DOCCI
+Urban1K
+Avg
+T⇒I
+I⇒T
+T⇒I
+I⇒T
+T⇒I
+I⇒T
+MulCLIP (full)
+69.1
+67.1
+82.2
+80.3
+77.3
+84.0
+76.67
+No Global
+33.47
+28.86
+40.25
+29.41
+25.00
+36.30
+32.22
+FineLIP ver. 2 (+Global):
+Ltotal = Lglobal(vcls, tlong
+eot , tshort
+eot ) + R(v′, t′).
+(16)
+For a fair comparison, we match these two FineLIP variants against our W/o SAP model
+Ltotal = Lglobal(vcls, tlong
+eot , tshort
+eot ) + LWord(v′, t′),
+(17)
+so all methods share the same backbone, global loss, and token-compression ratio, differing only in
+how local interactions are modeled (FineLIP’s CLIM/FILIP vs. our Word–Patch Reconstruction).
+All three models are fine-tuned on DOCCI under the same protocol and evaluated on Urban1K, DCI,
+and DOCCI. Tables 15 summarize R@1 for both directions.
+Table 15: Fair comparison between FineLIP+Global and our Global+LC+WPR (W/o SAP).
+All models share the same backbone, global loss, token-compression ratio, and DOCCI fine-tuning
+protocol. Best score per backbone is highlighted.
+Method
+Urban1K
+DCI
+DOCCI
+Avg
+T⇒I
+I⇒T
+T⇒I
+I⇒T
+T⇒I
+I⇒T
+ViT-B/16
+FineLIP (ver. 1, +Global)
+64.9
+71.4
+56.4
+44.8
+65.6
+60.0
+60.5
+FineLIP (ver. 2, +Global)
+64.9
+74.4
+56.2
+44.7
+65.5
+59.7
+60.9
+Ours — W/o SAP
+74.4
+80.1
+65.4
+64.1
+80.6
+78.9
+73.9
+ViT-L/14
+FineLIP (ver. 1, +Global)
+68.6
+73.2
+59.6
+43.3
+72.9
+67.0
+64.1
+FineLIP (ver. 2, +Global)
+65.5
+73.9
+57.7
+48.0
+72.4
+67.0
+64.1
+Ours — W/o SAP
+85.0
+87.3
+71.9
+68.5
+85.8
+83.6
+80.4
+Under a fully matched setup (same backbone, global loss, token compression, data, and optimization),
+both FineLIP+Global variants remain consistently below our Global+LC+WPR (W/o SAP) model
+on all three long-text benchmarks, in both directions and for both ViT-B/16 and ViT-L/14. Since
+the only difference is how local tokens are used, this indicates that our Local Calibration and Word–
+Patch Reconstruction modules exploit compressed local tokens more effectively than FineLIP’s
+CLIM/FILIP interaction.
+The comparison with the “No Global” variant further highlights the complementarity of components:
+the global objective is essential for long-text robustness, while LC+WPR provide the additional
+fine-grained gains on top. In the main ablations, adding SAP on top of Global+LC+WPR then yields
+further, stable improvements, suggesting that subcaption–patch alignment is complementary rather
+than the sole driver of MulCLIP’s benefits.
+G
+Extended Retrieval Qualitative Results
+Fig.
+11 and Table 16 provide qualitative examples of text-to-image and image-to-text retrieval.
+These examples illustrate cases in which GOAL retrieves visually plausible but detail-mismatched
+results, especially when the query depends on small or low-contrast cues such as route numbers, faint
+text, background signs, small logos, or subtle object attributes. In the displayed cases, MulCLIP
+retrieves images or captions that better preserve these fine-grained details, which is consistent with
+the quantitative gains observed on Urban1K and other urban retrieval benchmarks.
+20
+
+
+Retrieved by GOAL
+Retrieved by MulCLIP
+Query: A dark-colored sedan is parked askew on the side of a
+street, half on the asphalt road and half on the concrete sidewalk.
+Patches of melting snow are present, indicating recent snowfall or
+wintry conditions. In the background, a white sedan is parked cor-
+rectly on the opposite side of the street. Residential buildings with
+white fences, bare deciduous trees, and other parked cars line the
+street. There’s a general sense of a suburban or residential neigh-
+borhood on a clear day with sunlight casting shadows on the ground.
+Visible tire tracks through the snow
+suggest recent vehicle move-
+ment.
+Retrieved by GOAL
+Retrieved by MulCLIP
+Query: The image displays a vibrant urban scene with
+two
+modern double-decker buses on a road, presumably in a city in
+the United Kingdom.
+The bus in the foreground is painted in
+a bright yellow color with bold advertising on its side, while
+the bus in the background is also yellow
+with visible route infor-
+mation.
+Traffic lights appear on the left, indicating a cross-
+walk or intersection.
+European-style architecture is prominent,
+with elaborate stone buildings adorned with numerous windows
+and ornamental details.
+The sky is overcast with hints of
+blue peeking through the clouds , suggesting a typical cloudy day.
+The greenery of trees is also visible, adding a touch of nature to the
+urban environment.
+Retrieved by GOAL
+Retrieved by MulCLIP
+Query:
+The image depicts a bustling city street scene with
+clear skies above.
+In the foreground, a white bus with a
+digital sign that reads
+’60 LOOP/LAKEFRONT’
+stops near a
+sidewalk, marked ’K412’ . A red traffic light hangs above, while
+a ’DO NOT ENTER’ sign is prominently displayed on a post below.
+The architecture includes tall, ornamented stone buildings indicative
+of early 20th-century design, with one building featuring a scaffolding
+structure along its facade. A pedestrian crosses the street, another
+walks on the sidewalk, and a few flags, including a green, white, and
+red one, are visible hanging from a building. The urban environment
+suggests a downtown district, possibly in a large metropolitan city.
+Retrieved by GOAL
+Retrieved by MulCLIP
+Query:
+The image captures a busy urban street scene with
+two white articulated trolleybuses, featuring blue and red stripes ,
+connected to overhead wires.
+Above the buses, a
+streetlight
+with
+a
+dual-globe
+design
+is
+visible.
+In
+the
+foreground,
+a pole topped with a flying eagle statue anchors the composition.
+Behind the buses, several red and white cars are parked. The back-
+drop is lined with multistory buildings hosting various stores with
+visible signage.
+Pedestrians can be seen walking along the side-
+walks, and traffic lights are located at the street’s intersection. The
+photo, taken from an elevated angle during daylight, shows the street
+intersecting leftward, with designated lanes for different directions.
+Legend:
+Correct retrieval
+Incorrect retrieval
+Highlighted text indicates visual details missing from GOAL’s retrieved image
+but correctly matched by MulCLIP
+Figure 11: Qualitative comparison of text-to-image retrieval between GOAL and MulCLIP. Each pair
+shows retrieved images from both models for the same query. Colored borders indicate correctness
+(green: correct; red: incorrect). Yellow highlights denote visual details missing from GOAL’s
+retrieved image but correctly matched by MulCLIP.
+Selection protocol.
+We select examples from cases where MulCLIP retrieves the ground-truth
+item at rank 1 while GOAL does not, and where the query contains visually verifiable fine-grained
+attributes. These examples are intended to illustrate representative failure modes and should be
+interpreted as qualitative evidence rather than standalone quantitative proof.
+21
+
+
+Image query
+MulCLIP
+GOAL
+This image depicts a vibrant urban street corner
+on a clear day with blue skies. A person in a
+blue checkered shirt and casual pants crosses the
+road at a pedestrian crosswalk, heading towards
+a series of red brick buildings with rounded and
+straight corners. The architecture suggests a charm-
+ing, historic neighborhood with storefronts on the
+ground level, including one with a blue awning.
+There’s a green streetlight visible and a black lamp
+post, adding to the quaint ambiance. Vehicles are
+stopped at the intersection, and the scene includes
+an overhanging metal structure that could be part
+of a bus stop. The overall atmosphere is that of
+a peaceful, sunny day in a bustling city neighbor-
+hood.
+The image depicts an urban street scene during
+daytime. In the foreground, two individuals with
+their backs to the camera are walking, one with a
+long ponytail and a white shirt, the other with a pat-
+terned blouse, and a red backpack. A silver car is
+visible on the left side of the road, which is marked
+with multiple round blue traffic signs, indicating
+no waiting or no stopping restrictions. Across the
+street, there’s a red-bricked five-story building with
+white stone trimmings and arched windows on the
+ground floor. The windows on the upper floors are
+regularly spaced, and the uppermost story appears
+to be an attic with smaller windows. The sky is
+clear, suggesting favorable weather conditions.
+The image shows an urban street scene under a
+clear blue sky. In the foreground, a black car is
+driving down the road, which is lined with elec-
+trical wires above. The architecture is a mix of
+multi-story brick buildings with visible signs of
+wear and faded paint, suggesting a historical ur-
+ban area. The buildings vary in height, with some
+having flat facades and others featuring recessed
+windows and ornate detailing. The street appears
+to be relatively empty, with no pedestrians visible
+and minimal vehicular traffic. The structures’ color
+palette is predominantly red brick, with accents of
+tan and white on the secondary building elements.
+The image captures a daytime scene on a city street
+named "Main Street," indicated by a street sign
+hanging above. Vehicles, including a red sedan
+in the foreground, are parked along one side of
+the street, while others, including white vans, are
+visible in motion. Pedestrians are present on the
+sidewalks, some standing and others seated beside
+buildings; a group congregates near an American
+flag. Utility poles, traffic signals, and signs, in-
+cluding one indicating a “Drug-Free School Zone,”
+dot the streetscape. Overhead, a concrete over-
+pass spans the thoroughfare. The sky is slightly
+overcast, casting even lighting across the urban
+environment.
+This image captures an urban street scene with tall
+residential buildings lining one side and leafy trees
+displaying autumn colors. The scene includes a
+city bus in the center of the frame, showing the
+number 36 on its indicator, and various other vehi-
+cles such as cars and SUVs. The road features
+a dedicated bike lane on the right, demarcated
+by white lines and identified by painted bicycle
+symbols. The overcast sky and the presence of
+a streetlight that is turned on suggest that this is
+either early morning or late afternoon. The photo
+appears to be taken from the perspective of a pedes-
+trian or cyclist at street level, focused on capturing
+the flow of urban traffic.
+This image depicts an overcast day on an urban
+street lined with tall, modern office buildings. A
+blue public bus marked with the number 421 is at
+the forefront on the road, while a red bus can be
+seen farther down the street. There is a white car on
+the left and traffic lights are visible overhead, with
+a red light illuminated. The road has multiple lanes
+and a pedestrian zebra crossing in the foreground.
+There’s also a traffic sign indicating no left turn
+for motorcycles. Leafless trees suggest it may be
+winter or early spring. The overall scene appears
+to be calm with moderate traffic.
+This image captures a British urban scene, high-
+lighted by a classic red double-decker bus on the
+right, displaying route number 30. The bus has
+yellow text and advertisements printed on its sides.
+On the left, a pedestrian wearing a green jacket and
+carrying a bag seems to be briskly walking on the
+sidewalk. There’s a yellow street sign indicating
+a diversion ahead. In the background, an ornate
+building towers with a clock at its apex under a
+clear blue sky. The street is flanked by various
+other buildings, likely a mix of residential and
+commercial structures, typical of a UK cityscape.
+This image captures a bustling urban scene, likely
+in London, with a red double-decker bus dominat-
+ing the foreground, bearing the signage ’Arriva’
+and a route number 176 to Penge via Elephant
+& Castle and Forest Hill. A person at a pedes-
+trian crossing is using a push-button signal post,
+while others wait by a bus stop shelter where some-
+one points upwards. To the right, a classic red
+telephone box is in use by an individual. In the
+background, neoclassical architecture suggests a
+historical district, with a dome-topped building vis-
+ible in the distance. The street is lined with cars
+and traditional black iron fencing, contributing to
+a distinctly British urban landscape.
+Table 16: Qualitative comparison of image-text retrieval results between MulCLIP (middle column)
+and GOAL (right column). Borders are embedded to indicate correctness (green: correct; red:
+incorrect). Yellow highlights denote visual details missing from GOAL’s retrieved image but
+correctly matched by MulCLIP.
+22

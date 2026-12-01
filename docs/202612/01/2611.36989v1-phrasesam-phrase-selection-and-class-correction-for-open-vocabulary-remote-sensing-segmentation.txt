@@ -1,0 +1,537 @@
+Title: PhraseSAM: Phrase Selection and Class Correction for Open-Vocabulary Remote Sensing Segmentation
+
+URL Source: https://arxiv.org/pdf/2611.36989v1
+
+Published Time: Mon, 30 Nov 2026 04:25:44 GMT
+
+Number of Pages: 16
+
+Markdown Content:
+> 1
+
+# PhraseSAM: Phrase Selection and Class Correction for Open-Vocabulary Remote Sensing Segmentation 
+
+Zining Zhu, Shukai Yang, Haoxuan Li, Yi Sun, Junbo Ba, and Xiuwei Zhang 
+
+Abstract —Open-vocabulary semantic segmentation uses text phrases to flexibly specify categories of interest across diverse remote-sensing tasks. However, the same class can have very dif-ferent appearances across remote-sensing scenes. A single phrase may therefore cover only part of the class. Although expanding the phrase set can improve coverage, some phrases repeat existing responses, while others may activate competing classes and alter pixel labels. Semantically similar classes can still compete for the same pixels after phrase selection. We propose PhraseSAM, a training-free framework built on frozen SAM 3 that selects complementary phrases and corrects class conflicts. A large language model directly generates foreground candidate phrases and a background phrase set from the full class list. Foreground phrases are selected for class support, separation from competing classes, and complementary coverage; the background phrase set remains fixed. PhraseSAM identifies competing classes from their mutual responses and uses calibration pixels to set thresholds for changing pixel labels between those classes. The selected phrase set and correction rules are fixed before inference, with at most one correction per pixel. Across eight remote-sensing datasets, PhraseSAM achieves 60.5% mean mIoU, compared with 54.2% for GLoP-SAM3. 
+
+The code is available at https://github.com/crosage/phrasesam. 
+
+Index Terms —Open-vocabulary segmentation, remote sensing, SAM 3, phrase selection, conflict resolution 
+
+I. I NTRODUCTION 
+
+Open-vocabulary semantic segmentation uses semantic as-sociations between vision and language to identify categories specified by text phrases and assign them to image pixels. By changing the text queries, it can recognize semantic concepts beyond a predefined category set. The same remote-sensing model can therefore support different mapping tasks through text queries. For example, these queries can specify broad land-cover classes for regional surveys or distinguish roofs from facades in urban mapping. Different mapping tasks require different land-cover and object categories, making it difficult to obtain pixel-level annotations for every region and target category. Specifying categories of interest through text phrases broadens the applicability of segmentation models across mapping tasks. Existing approaches include trained and training-free meth-ods. SAN [1] and CAT-Seg [2] learn to convert image-text rep-resentations into dense predictions, while TPOV-Seg [3] adapts text prompts to remote-sensing segmentation. Training-free 
+
+(Corresponding author: Xiuwei Zhang.) 
+
+The authors are with the School of Computer Science and Engineering, Northwestern Polytechnical University, Xi’an 710072, China (e-mail: zhuzining@mail.nwpu.edu.cn, yangshukai123@mail.nwpu.edu.cn, li_haoxuan@mail.nwpu.edu.cn, 2020264819@mail.nwpu.edu.cn, bajunbo@mail.nwpu.edu.cn, and xwzhang@nwpu.edu.cn). 
+
+Fig. 1. SAM 3 responses to three images and their queries. In (a), farmland strengthens responses on regions weakly activated by agricultural. In (b), vegetation activates both low vegetation and trees. In (c), facade responds more strongly than roof on annotated roofs. Heatmaps range from 0 (dark) to 1 (light). Green regions mark agriculture, tree, and roof annotations, respectively. 
+
+methods use fixed pretrained models. MaskCLIP [4] extracts dense predictions from CLIP, and SCLIP [5] and NACLIP [6] improve local correspondence by modifying attention. For remote sensing, SegEarth-OV [7] upsamples patch features and suppresses global feature bias. ReAttnCLIP [8] revises patch interactions and class-to-patch attention. SAM 3 [9] directly produces semantic responses, instance masks, and concept-presence scores for text queries. SegEarth-OV3 [10] combines these three outputs to obtain class predictions. These approaches make text-conditioned responses a direct part of pixel-level classification. For the same class, different text phrases can substantially affect SAM 3’s responses. A narrow phrase may respond to only part of its intended class, while a broad phrase may also activate regions belonging to other classes. Figure 1 illustrates three cases of SAM 3’s text-conditioned responses. In Fig. 1(a), agricultural responds weakly on parts of the annotated farmland, whereas farmland 
+
+gives stronger responses in those regions. In Fig. 1(b), vege-tation activates both low vegetation and trees. Assigning this phrase to low vegetation brings the tree responses into that class. In Fig. 1(c), facade produces higher responses than roof 
+
+on annotated roof regions. When both phrases are queried together, many roof pixels in this example are assigned to 
+
+facade . The examples show incomplete coverage and cross-class responses, together with the effect of relative response strength on pixel labels. Phrase expansion addresses incomplete coverage by allow-arXiv:2611.36989v1 [cs.CV] 27 Nov 2026 2
+
+ing several queries to describe the same class. SegEarth-OV uses multiple queries for some classes, such as building , house ,and roof , and takes their maximum pixel probability. SegEarth-OV3 also supplements some class names with synonyms and uses the highest probability among the prompts for each class. However, direct phrase expansion still has limitations. A new phrase may activate regions missed by the initial query or repeat responses already supplied by other phrases. Broad phrases may also produce strong responses on regions belong-ing to other classes, affecting the final segmentation labels of those pixels. For example, the broad candidate phrase 
+
+vegetation in Fig. 1(b) activates tree crowns as well as low vegetation. Including it in the low-vegetation phrase set can assign tree pixels to that class. The foreground phrase set therefore needs to be screened to select phrases that provide complementary class coverage and distinguish their assigned class from competing classes. Semantically related classes can also produce overlapping responses on the same regions. Their response strengths may differ, allowing one class to dominate the pixel-level compar-ison and absorb regions belonging to the other. This creates ambiguity when the target labels require these related concepts to be distinguished. In Fig. 1(c), for example, the stronger 
+
+facade response causes roof pixels to be assigned to facade 
+
+when facade and roof are queried together. To address phrase selection and inter-class conflicts, we propose PhraseSAM, a training-free framework built on frozen SAM 3, with phrase expansion and selection followed by directed correction. In the first stage, an LLM generates foreground candidate phrases and a background phrase set from the full class list and class definitions. For each fore-ground candidate phrase, we average responses on reference cores in the unlabeled image pool to measure support for its assigned class and separation from competing classes. We also measure its unique coverage over other candidate phrases in the same class across the full configuration grids. The retained foreground phrases and all generated background phrases form the selected phrase set. In the second stage, the responses on reference cores iden-tify one competing class for each eligible foreground class. The log-score differences on calibration pixels determine a correction threshold for each proposed correction direction. At inference, the initial label identifies the proposed target, and the correction threshold helps determine whether to update the label.  
+
+> •
+
+We introduce phrase selection using phrase responses on reference cores and unique coverage. The procedure se-lects complementary foreground phrases, measures their separation from competing classes, and incorporates a complete background phrase set according to the output-label definitions.  
+
+> •
+
+We use mutual responses on reference cores to select competing classes and calibration pixels from the same image pool to determine correction thresholds.  
+
+> •
+
+PhraseSAM achieves 60.5% mean mIoU on eight remote-sensing datasets, 6.3 percentage points above GLoP-SAM3 (54.2%). It obtains the highest training-free mIoU among the compared methods on seven datasets. II. R ELATED WORK 
+
+A. Vision-Language and Visual Foundation Models 
+
+Vision-language models connect visual representations with natural language. CLIP [11] learns a shared image-text em-bedding space through contrastive training, allowing category descriptions to serve as recognition queries. Generative models further connect image features with a large language model (LLM) so that visual content can be described and discussed. BLIP-2 [12] uses a trainable Querying Transformer between frozen image and language models. It first learns text-relevant visual features and then aligns those features with language generation. LLaVA [13] projects vision-encoder features into the language model’s input space and uses visual instruction tuning to develop multimodal dialogue. Conversations and image-based questions teach the model to produce responses conditioned on both an image and a user instruction. Visual foundation models also provide reusable spatial representations for these systems. DINOv2 [14] combines image-level self-distillation and patch-level learning on a large curated image collection. Its image and patch features support recognition and dense prediction, including spatial matching and segmentation. Promptable segmentation models represent regions explicitly as masks. SAM [15] combines an image encoder, a prompt encoder, and a mask decoder, accepting spatial prompts such as points, boxes, and masks. This design allows the same pretrained model to delineate different objects specified by the user. SAM 2 [16] extends promptable seg-mentation to images and videos through a streaming memory architecture. Stored information from earlier frames guides the segmentation of the prompted object in subsequent frames. Language-conditioned detection provides one route from text to object masks. Grounding DINO [17] localizes objects described by class names or referring expressions. Grounded SAM [18] passes the resulting boxes to SAM to obtain masks. SAM 3 performs detection, segmentation, and tracking from concept prompts specified by a short noun phrase, an image exemplar, or their combination. A single query can return masks for multiple matching instances. The image detector and memory-based video tracker share a backbone, and a presence head estimates whether the concept appears in the image. For semantic segmentation, the semantic response covers regions, the instance masks delineate individual objects, and the presence score indicates support for the query. The resulting pixel labels therefore depend on how the query describes the intended category. Remote-sensing imagery places additional demands on vi-sual pretraining because the same area can be observed by dif-ferent sensors and at different dates. CROMA [19] uses paired optical and radar observations to align sensor-specific fea-tures through contrastive learning. It also reconstructs masked patches from fused features. SkySense [20] learns from optical and synthetic aperture radar (SAR) time series. Its encoder first extracts spatial features for individual observations and then combines them across sensors and dates. The resulting features support tasks ranging from scene classification to pixel-level mapping. 3
+
+Text-based interpretation also requires aligning remote-sensing features with descriptions of objects and land cover. RemoteCLIP [21] converts detection and segmentation an-notations into image-text pairs. RS5M [22] assembles alarge corpus of remote-sensing images and captions to train GeoRSCLIP. Zavras et al. [23] focus on reducing the gap be-tween visual and textual representations through cross-modal alignment. TimeSenCLIP [24] extends image-text alignment to sequences of repeated observations. Building on image-text alignment, instruction tuning trains remote-sensing models to answer questions about scenes, describe specified regions, and return object locations. RS-GPT [25] fine-tunes InstructBLIP on RSICap, whose captions describe aerial scenes and record object attributes such as shape, position, and count. GeoChat [26] fine-tunes LLaVA-1.5 on scene questions, region descriptions, and grounded dialogue. Its bounding-box format lets users specify a region to describe and lets the model return the location of a referred object. LHRS-Bot [27] builds its alignment and instruction datasets using volunteered geographic information. It connects visual features from several encoder levels to the language model and uses curriculum learning to introduce more com-plex tasks. SkyEyeGPT [28] uses a shared instruction for-mat for image description, phrase grounding, visual question answering, and UAV video captioning. Its two-stage tuning covers individual tasks and multi-turn dialogue. Remote-sensing instruction datasets also bring observations from different sensors and dates into these tasks. In MMRS-1M, EarthGPT [29] pairs optical, SAR, and infrared images with instructions for scene description, visual question an-swering, and object grounding. Its visual encoder combines transformer and convolutional features to capture scene context and local detail. EarthDial [30] includes multispectral and radar observations at multiple resolutions. It also uses temporal sequences to train the model to compare observations of the same location, as required in change detection. 
+
+B. Open-Vocabulary Semantic Segmentation 
+
+Open-vocabulary semantic segmentation labels image pixels using text-defined categories, including categories without pixel-level training annotations. Trained open-vocabulary se-mantic segmentation methods learn to convert image-text rep-resentations into spatial class predictions. SAN predicts masks and classifies them with CLIP. SCAN [31] calibrates region representations using CLIP’s semantic knowledge. CAT-Seg learns to aggregate dense image-text matching costs, while SED [32] combines features from a hierarchical encoder in its decoder. For remote sensing, OVRS [33] addresses varying object orientations and scales through rotation-aware match-ing and multiscale feature integration. ROSS [34] combines rotation-aware features with features from a remote-sensing encoder. TPOV-Seg adapts text prompts to land-cover seman-tics, and Zermatten et al. [35] align pixel features with land-cover descriptions through supervised contrastive learning. Knowledge graph-enhanced class representations [36] incor-porate relations such as synonyms and class hierarchies. Soft-Guided OVSS [37] uses soft guidance to adapt a vision-language model, and text-to-image activation [38] produces spatial evidence conditioned on the target class. Joint mod-eling of semantic and structural cues [39] and refinement with remote-sensing priors [40] address errors in category predictions. Training-free CLIP methods obtain dense predictions from frozen image-text representations. MaskCLIP establishes matching between pixels and text using spatial visual features. SCLIP uses self-self attention to improve local correspon-dence. GEM [41] uses self-self attention and groups tokens iteratively, while NACLIP weights interactions by spatial neighborhood. ClearCLIP [42] decomposes CLIP representa-tions to isolate the local features used for dense prediction. CLIP Surgery [43] suppresses redundant activations. Proxy-CLIP [44] builds attention from auxiliary visual features, while CorrCLIP [45] constrains patch correlations using segmen-tation regions and visual similarity. For remote-sensing im-ages, SegEarth-OV combines higher-resolution features from SimFeatUp with global-bias suppression. ReAttnCLIP adjusts patch similarity and class-to-patch attention. Ye et al. [46] also use pretrained foundation models for training-free remote-sensing segmentation. Open-vocabulary methods based on promptable segmenta-tion models organize concept-conditioned outputs across de-scriptions and classes. CoCo-SAM3 [47] aligns and aggregates evidence from synonymous prompts before comparing classes on a common scale. In remote sensing, SegEarth-OV3 com-bines semantic responses for continuous regions with instance masks for discrete objects, weighting the fused predictions by concept presence. GLoP-SAM3 [48] incorporates global and local priors through reliability gating. The query list determines which responses contribute to each output class. SegEarth-OV adjusts the queries to the dataset categories. For example, it uses building , house ,and roof for the building class and takes the highest pixel probability across these queries. SegEarth-OV3 starts from class names, adds synonyms to some classes, and pools their predictions by a pixel-wise maximum. PhraseSAM evaluates candidate phrase responses on the image pool to select comple-mentary foreground phrases and configure corrections between competing classes. III. M ETHOD 
+
+Open-vocabulary segmentation starts with a list of target classes. PhraseSAM uses the full class list and an unlabeled RGB image pool (Fig. 2). Each class has an initial query. First, an LLM generates foreground candidate phrases and background phrases. We use frozen SAM 3 responses on the image pool to screen the foreground candidate phrases. The generated background phrases are used in full. Together with the retained foreground phrases, they form the selected phrase set. Second, we compute class scores from these phrases on the same image pool to select competing classes and calibrate correction rules. At inference, frozen SAM 3 produces a response map for each selected phrase for the new RGB image. We take the maximum phrase response within each class to compute the class scores and assign the initial labels. Each pixel uses its 4(a) Phrase evidence (b) Phrase selection (c) Correction rules (d) Inference                            
+
+> Class A · Class B
+> Category definitions
+> LLM
+> Candidate phrases
+> Class A: A1 · A2 · A3 · … Class B: B1 · B2 · B3 · … Background: BG1 · BG2 · …
+> Image pool
+> SAM 3 Semantic head
+> A1 · B1 · C1
+> Phrase responses
+> Sigmoid × presence
+> Reference cores
+> Screen foreground candidate phrases
+> A2 A3 A4 …
+> Own-class support …
+> Competing class separation …
+> Unique coverage …
+> Keep A2 Discard A3 Discard A4
+> Selected phrase set
+> Class A: A1 · A2 · … Class B: B1 · B3 · … Background: BG1 · BG2 · …
+> Selected phrases
+> Compare class scores on each other’s reference cores
+> Class B reference cores Class A scores
+> hab
+> Class A reference cores Class B scores
+> hba
+> !ab = min( hab ; h ba )· highest among competitors
+> Calibrate a proposed correction direction (A → B)
+> Log-score difference (B minus A)
+> Source A calibration pixels
+> msrc
+> ab
+> Target B calibration pixels
+> mtgt
+> ab
+> Correction threshold ¿ab = ( msrc
+> ab +mtgt
+> ab )=2
+> Correction rules
+> Input image
+> SAM 3 Semantic head
+> Phrase responses
+> A1 · B1 · C1
+> Class-wise maximum Background floor
+> Initial labels and class scores Fc
+> Directed correction Initial a→ proposed target b
+> Apply if branks second and ¢ab (x)> ¿ ab
+> Else retain a
+> Final labels
+> Class A Class B
+
+Fig. 2. PhraseSAM uses the image pool to select phrases and configure correction rules. In (a), the initial queries define the reference cores. Class and phrase identifiers are illustrative. In (b), checks and crosses show the screening decisions for each example in its image pool. A2 and A3 use OpenEarthMap, and A4 uses VDD. The selected phrase set combines retained foreground phrases with all generated background phrases. In (c), the upper stacks show how each class responds on the other class’s reference cores. The lower maps show log-score differences on the calibration pixels. Teal and copper indicate negative and positive differences. The midpoint of the source and target group medians defines the correction threshold. Panel (d) shows the resulting Class A-to-B correction on a Potsdam crop. 
+
+Fig. 3. Reference cores and phrase responses on Potsdam (a) and OpenEarthMap (b). All heatmaps use a common scale from 0 to 1. 
+
+initial label to look up a correction rule. The rule compares the source and target class scores to decide whether to update the label. Let K be the number of output classes and C = {0, . . . , K −
+
+1} their index set. The background index b0 ∈ C denotes the residual label, such as Clutter in Potsdam and Vaihingen. For class c, let w0
+
+c denote the initial query, Wc the candidate phrase set, and Ac the selected phrase set. A candidate phrase is written as w ∈ W c. The image pool I = {Ii}Ni=1 contains N
+
+RGB images, with Ii denoting the ith image. 
+
+A. Phrase Expansion and Selection 1) Foreground and Background Phrases: Given a target dataset, we begin with phrase generation. We provide the LLM with the full class list, with a definition and an initial query for each class. For each foreground class, the LLM generates short phrases that name the target object or region or describe how it typically looks in aerial images. The candidate phrase set 
+
+Wc contains these generated phrases and the initial query w0
+
+c .Category qualifiers are preserved when they distinguish output labels, such as large and small for vehicles. The initial query provides the starting phrase and may differ from the official label name: for example, road initializes the impervious-surface class in Potsdam. The background phrase set describes the content assigned to the residual label. The LLM generates it directly from the full class list and its definitions, so its scope depends on which categories the dataset treats as foreground. For example, 
+
+open water belongs to the background phrase set in UDD5, whereas VDD has a foreground water class. Likewise, roof 
+
+is a background phrase in iSAID and a foreground class in VDD. All generated background phrases form Wb0 and are used directly to compute the background score. This set stays fixed during foreground phrase selection. Table VI provides the candidate and selected phrases for every output class across all eight datasets. 
+
+2) SAM 3 Phrase Responses and Reference Cores: We evaluate the candidate phrases on the image pool. Given image 
+
+Ii and phrase w, SAM 3 outputs semantic logits Li,w and concept-presence probability pi,w . For phrase selection, we sample the native logits with stride sg along both axes to obtain the configuration grid Gi. At a zero-based grid location z, the 5
+
+phrase response is given by 
+
+eRi,w (z) = pi,w σ(Li,w (sg z)) , (1) where σ is the sigmoid function. The initial queries w0 
+
+> c
+
+of all output classes, including back-ground, define the reference cores used for phrase selection and for selecting competing classes. At each grid location, the initial-query responses compete across classes. A location belongs to the reference core Hi,c when class c has the largest response, its response reaches the fixed minimum τcore , and it is at least ρcore times the second-highest response, where 
+
+ρcore is a fixed ratio. Counting the reference locations across the image pool gives nc = P 
+
+> i
+
+|H i,c | for class c. We require at least ncore reference locations before using a class in response comparisons. With very few locations, the response in a small region can dominate the mean. Figure 3 shows examples of reference cores and phrase responses measured on them. 
+
+3) Class Support and Unique Coverage: Let Crel = {c ∈C : nc ≥ ncore } denote the classes that meet the minimum. For each foreground candidate phrase w ∈ W c, we compare its mean response on its assigned class’s reference cores with the largest mean on the reference cores of competing classes in Crel . The own-class mean, highest competing-class mean, and relative separation are defined as 
+
+μw,c = 1
+
+ncNX
+
+> i=1
+
+X
+
+> z∈H i,c
+
+eRi,w (z),μrival  
+
+> w,c
+
+= max 
+
+> d∈C rel
+> d̸=c
+
+μw,d ,qw,c = μw,c − μrival 
+
+> w,c
+
+μw,c 
+
+.
+
+(2) The mean μw,c uses all reference core locations of class c in the image pool. The sampled responses eRi,w (z) lie in [0 , 1] by Eq. (1), so μw,c is nonnegative. We compute qw,c only when 
+
+μw,c > 0. When μw,c = 0 , relative separation is undefined, and a generated candidate phrase fails the positive own-class threshold in Eq. (4). The response comparisons on reference cores do not mea-sure whether a phrase adds spatial coverage to its class phrase set. We assess that contribution using the full configuration grids. Let Vi,c (z) = max v∈W c
+
+eRi,v (z) be the largest response among the candidate phrases in class c. A grid location counts toward the unique coverage of phrase w when 
+
+c = arg max  
+
+> d∈C
+
+Vi,d (z),
+
+eRi,w (z) > max 
+
+> v∈W c\{ w}
+
+eRi,v (z) + ϵu. (3) The first condition compares the maximum candidate phrase responses across classes. If several classes share the maximum, the class with the smallest index wins. The second condition requires w to outscore every other candidate phrase in its class by more than the fixed margin ϵu. For a class with a single candidate phrase, the comparison response on the right-hand side is set to zero before adding ϵu. The unique coverage count 
+
+uw is the number of locations satisfying both conditions across the full configuration grids of the image pool I.Each foreground phrase set starts from its initial query w0 
+
+> c
+
+.We screen generated foreground phrases only if Crel contains both the assigned class and at least one competing class. Otherwise, the phrase set retains its initial query. A generated foreground phrase passes screening when 
+
+μw,c ≥ τown , μw,c ≥ ρsep μrival  
+
+> w,c
+
+, uw > 0. (4) The fixed threshold τown sets the minimum mean response on the assigned class’s reference core. The fixed ratio ρsep 
+
+sets how large this mean must be relative to the highest competing-class mean. The last condition requires at least one grid location of unique coverage. If the highest competing-class mean of the initial query w0
+
+> c
+
+exceeds the fixed threshold τcross , we look for a replacement among the other candidate phrases in Wc. For each such phrase w that passes Eq. (4), we compute qw,c from the responses to w on the reference cores of its assigned class and competing classes. The candidate phrase qualifies as a replacement if this score reaches the fixed threshold ηsep .
+
+μrival   
+
+> w0
+> c,c
+
+> τ cross 
+
+| {z }
+
+> initial-query check
+
+, qw,c ≥ ηsep 
+
+| {z }
+
+> replacement separation
+
+. (5) If the check is triggered and at least one alternative qualifies, we retain all qualifying replacement phrases. The initial query is removed only when both of these conditions hold and it differs from the official class name. Foreground selection yields the selected phrase set Ac for each foreground class. The selected background phrase set is 
+
+Ab0 = Wb0 .
+
+4) From Phrase Responses to Class Labels: On the config-uration grid, the class score is eFi,c (z) = max w∈A c
+
+eRi,w (z).These grid class scores are used to select competing classes. Threshold calibration and inference use class scores at the input image resolution. Let U denote bilinear interpolation of the native logits to the input image dimensions. Omitting the image index, we compute the phrase response Rw(x) and the class score Fc(x) at pixel x as 
+
+Rw(x) = pw σ(U(Lw)( x)) ,Fc(x) = max 
+
+> w∈A c
+
+Rw(x). (6) We compute grid and input-resolution class scores for all classes, including background. Before prediction labels are assigned, the background score is raised to max( Fb0 (x), β b0 ), where βb0 is the dataset-specific background floor. The highest score after applying the background floor determines the initial label y0(x), with ties resolved in class-index order. Section IV-B describes the background settings. Directed correction takes y0 and the unadjusted class scores Fc as inputs. 
+
+B. Directed Correction 1) Selecting a Competing Class: Two foreground classes can still respond to the same region after phrase selection. For example, a strong facade response can cause a roof pixel to receive the facade label. We use the class scores on the image pool to propose correction directions and calibrate their thresholds. 6
+
+We consider a foreground source class a and a distinct foreground class b if each has at least ncore reference locations across the image pool. Let hab be the average grid score of class a on the nb reference locations of class b. Exchanging 
+
+a and b gives hba . We choose the proposed target t(a) by maximizing the smaller of these two means: 
+
+hab = 1
+
+nbNX
+
+> i=1
+
+X
+
+> z∈H i,b
+
+eFi,a (z),ωab = min( hab , h ba ), t(a) = arg max  
+
+> b∈C rel \{ b0,a }
+
+ωab .
+
+(7) The minimum ωab measures how strongly the two classes respond on each other’s reference cores. Each source class a
+
+independently proposes one correction direction (a, t (a)) . We set t(c) = c for background and foreground classes that lack sufficient reference locations or an eligible competing class. 
+
+2) Calibrating Correction Thresholds: To calibrate a → b,we sample the input-resolution class scores in each image at stride scal along both axes, before applying the background floor. A sampled pixel is a calibration pixel if its highest score among all classes reaches τcore and is at least ρcore times the second-highest score. Among the calibration pixels, those with 
+
+a as the top-scoring class form the source group , and those with b as the top-scoring class form the target group . These groups use the same confidence conditions as the reference cores (Section IV-B). For each calibration pixel x in either group, we subtract the log score of a from that of b.
+
+∆ab (x) = log max( Fb(x), ϵ ℓ)
+
+− log max( Fa(x), ϵ ℓ), (8) The positive log-score floor ϵℓ keeps the logarithms defined. For each group, we take the median of ∆ab (x) in every image with at least ncal calibration pixels in that group. We then take a second median across the images that contribute to each group, giving the source group median msrc  
+
+> ab
+
+and the target group median mtgt  
+
+> ab
+
+. If both groups contribute image-level medians, we take the midpoint of their pooled medians as the correction threshold for a → b.
+
+τab = msrc  
+
+> ab
+
++ mtgt 
+
+> ab
+
+2 . (9) Let D contain the ordered pairs whose estimated thresholds satisfy τab < 0. An initial foreground label a satisfies Fa(x) ≥
+
+Fb(x) for every competing foreground class b, so ∆ab (x) ≤ 0.A correction can therefore occur only for a negative threshold. 
+
+3) Applying Correction Rules at Inference: For each pixel 
+
+x in a new image, the class with the highest score after applying the background floor gives the initial label y0(x)
+
+(Section III-A4). Let a = y0(x) and b = t(a) be its proposed target. Among the remaining classes, let r(x) = arg max c∈C\{ a} Fc(x) be the class with the highest unadjusted score, using the same tie convention. A correction requires 
+
+b = r(x) and a log-score difference that exceeds the correction threshold. We compute ∆ab (x) from the unadjusted class scores. The final label is 
+
+by(x) = 
+
+(
+
+b, (a, b ) ∈ D , b = r(x), ∆ab (x) > τ ab ,a, otherwise . (10) For example, the facade-to-roof rule tests a pixel when facade ranks first and roof ranks second. The negative correction threshold determines how far the roof score can be below the facade score for the pixel to change label. All decisions use the initial label map y0, so each pixel can change label at most once. IV. E XPERIMENTS 
+
+A. Evaluation Setup 
+
+We evaluate on LoveDA [49], Potsdam and Vaihingen [50], iSAID [51], OpenEarthMap [52], UDD5 [53], VDD [54], and UAVid [55]. We refer to these eight datasets collectively as OVR-S8. We follow SegEarth-OV3 for class definitions, initial queries, and label mappings. The collection covers land-cover regions, urban surfaces, and aerial objects. Within each dataset, we sum native-pixel confusion matrices and average IoU over the output labels, including background. The eight-dataset mean weights datasets equally. Scores use one decimal place; differences are computed before rounding. In practice, training-free open-vocabulary segmentation uses a single unlabeled collection, with no training, validation, or test partition. On OVR-S8, scenes and class distributions may differ across splits, making estimates from training images less representative of the test images. Accordingly, the main experiments sample the image pool directly from the unlabeled test images to select phrases and configure correction rules for that same collection (Table I). Nevertheless, Table II also reports results with a separate image pool. We randomly sample from the official training splits of seven datasets and use the official validation split for VDD. Both settings use the same test images. 
+
+B. Implementation 
+
+We use frozen SAM 3 with processor resolution 1008 and FP16 inference on NVIDIA V100 GPUs. The candidate phrase set includes the initial queries. The shared instruction requests whole-object or region phrases, class coverage, preserved label qualifiers, and background phrases. It restricts traffic-road synonyms to roadway phrases. The candidate and selected phrase sets are listed in Table VI. Each image pool contains up to 256 images. Following SegEarth-OV and SegEarth-OV3, we tune the background floor for each dataset. The native 288 × 288 semantic logits yield a 96 × 96 
+
+configuration grid at stride sg = 3 . We select both reference cores and calibration pixels with τcore = 0 .5 and ρcore = 1 .5.Class response comparisons require at least ncore = 32 
+
+reference locations. Phrase selection uses τown = 0 .2 and 
+
+ρsep = 1 .5, and the initial-query and replacement tests use 
+
+τcross = 0.4 and ηsep = 0.8. Calibration uses scal = 8
+
+and ncal = 1 to estimate τab from the image pool. We set 
+
+ϵu = 10 −4 for unique coverage and ϵℓ = 10 −4 for the log scores. All datasets share these settings. At inference, each evaluated image or prepared tile is processed at resolution 1008, and class scores are computed at its input resolution using Eq. (6). 7 
+
+> TABLE I DATASET SIZES AND PHRASE SETTINGS . C OUNTS OF CANDIDATE AND SELECTED PHRASES INCLUDE BACKGROUND PHRASES ; BG GIVES THE FIXED BACKGROUND PHRASE COUNT .
+
+Dataset Inputs Classes Image pool size Candidate phrases Selected phrases BG LoveDA 1,669 7 256 41 27 6Potsdam 2,016 6 256 38 29 9Vaihingen 398 6 256 37 29 8iSAID 11,644 16 256 71 59 18 OpenEarthMap 384 9 256 51 39 7UDD5 40 5 40 34 30 13 VDD 40 7 40 42 33 10 UAVid 560 7 256 56 50 23  
+
+> TABLE II OVR-S8 RESULTS IN M IOU (%). B OLD AND UNDERLINING MARK THE BEST AND SECOND -BEST TRAINING -FREE SCORES IN THE MAIN COMPARISON .MEAN WEIGHTS ALL EIGHT DATASETS EQUALLY .
+
+Method LoveDA Potsdam Vaihingen iSAID OpenEarthMap UDD5 VDD UAVid Mean 
+
+Trained, closed-set 
+
+SegFormer-b0 [56] 50.0 74.3 61.2 36.2 64.4 56.5 62.9 59.7 58.2 
+
+Trained, open-vocabulary 
+
+SCAN [31] 23.2 27.5 15.2 44.3 — 34.1 29.2 20.3 —SAN [1] 25.3 37.3 39.2 49.6 — 37.2 35.8 23.5 —SED [32] 24.6 29.4 39.0 51.2 — 35.7 32.5 21.3 —CAT-Seg [2] 28.6 35.8 42.3 53.3 — 40.2 39.1 25.7 —OVRS [33] 31.5 36.4 43.5 52.7 — 40.8 37.2 24.1 —GSNet [57] 32.5 37.9 44.1 53.7 — 40.9 37.3 24.2 —RSKT-Seg [58] 33.2 38.4 42.7 54.3 — 42.1 39.7 25.7 —SkySense-O [59] 38.3 54.1 51.6 43.9 40.8 — — — —
+
+Training-free, open-vocabulary 
+
+CLIP [11] 12.4 15.6 10.8 7.5 12.0 9.5 14.2 10.9 11.6 MaskCLIP [4] 27.8 33.9 29.9 14.5 25.1 32.4 32.9 28.6 28.1 SCLIP [5] 30.4 39.6 35.9 16.1 29.3 38.7 37.9 31.4 32.4 GEM [41] 31.6 39.1 36.4 17.7 33.9 41.2 39.5 33.4 34.1 ClearCLIP [42] 32.4 42.0 36.2 18.2 31.0 41.8 39.3 36.2 34.6 SegEarth-OV [7] 36.9 48.5 40.0 21.7 40.3 50.6 45.3 42.5 40.7 ProxyCLIP [44] 34.3 49.0 47.5 21.8 38.9 40.8 47.8 35.8 39.5 CorrCLIP [45] 36.9 51.9 47.0 25.5 32.9 46.1 47.3 38.3 40.7 SegEarth-OV3 [10] 47.4 57.8 60.8 27.6 42.9 71.7 64.5 54.7 53.4 SegEarth-OV3 (no tiling or pre-upsampling) 47.4 57.8 60.8 27.5 42.4 71.7 64.4 60.1 54.0 GLoP-SAM3 [48] 46.2 57.9 62.2 28.0 46.6 72.6 64.7 55.4 54.2 PhraseSAM (Ours) * 48.4 62.4 67.5 38.5 46.5 74.5 74.9 67.3 60.0 PhraseSAM (Ours) 48.4 63.2 67.7 39.7 46.4 74.5 75.4 69.0 60.5 
+
+For the comparison figures, SegEarth-OV3 predictions use its released semantic, instance, and presence aggregation un-der FP16 autocast. For OpenEarthMap, SegEarth-OV3 uses its released 512/512 sliding-window setting; for the other datasets, it processes complete evaluated inputs. SegEarth-OV and CorrCLIP images come from their saved native-resolution predictions. 
+
+C. Comparison With Existing Methods 
+
+Table II compares PhraseSAM with eight trained open-vocabulary methods and ten training-free baselines. SegFormer-b0 supplies the trained closed-set reference. Published scores come from Table 1 of SegEarth-OV3 and Table II of GLoP-SAM3. We also run SegEarth-OV3 on the same evaluation inputs and label mappings as PhraseSAM, using a processor resolution of 1008 with sliding windows disabled. We compute the arithmetic mean over the eight scores for each method with complete results. PhraseSAM uses the prepared inventories and input counts in Table I. PhraseSAM achieves the highest mean mIoU among the training-free methods and leads on seven of the eight datasets. The main setting in Table II reflects how training-free open-vocabulary segmentation is used in practice. Users typically provide a collection of unlabeled images to segment, so they need no separate training, validation, and test partitions. Phras-eSAM samples images from the collection, uses the model responses to assess phrase coverage and identify competing classes, and applies the selected phrases and correction rules to the full collection. On OVR-S8, the official training and test splits can differ in scene composition and class distribution. Sampling from the target images gives response statistics for the scenes to be segmented. In the main experiments, we sample from the unlabeled test images for configuration and obtain 60.5% mean mIoU across the eight datasets. Table II also reports a separate image pool in the row 8
+
+TABLE III FINAL CLASS IOU (%) ON THE EIGHT OVR-S8 DATASETS .
+
+LoveDA Background Building Road Water Barren Forest Agricultural 45.7 62.6 53.1 58.0 34.3 37.1 48.1 
+
+Potsdam Clutter (Background) Impervious surface Building Low vegetation Tree Car 22.4 77.4 86.5 60.7 50.0 82.0 
+
+Vaihingen Clutter (Background) Impervious surface Building Low vegetation Tree Car 36.9 80.0 86.8 57.0 74.2 71.5 
+
+iSAID Background Ship Storage tank Baseball diamond Tennis court Basketball court Running track Bridge 98.2 61.9 71.4 0.0 45.6 3.1 16.0 14.3 Large vehicle Small vehicle Helicopter Swimming pool Roundabout Soccer field Plane Harbor 62.1 36.2 7.3 37.4 35.0 49.4 73.8 24.1 
+
+OpenEarthMap Background Bareland Grass Pavement Road Tree Water Cropland Building 73.4 0.3 22.3 32.3 46.9 59.1 71.7 38.5 73.3 
+
+UDD5 Background Vegetation Building Road Vehicle 52.9 87.7 91.5 67.4 73.0 
+
+VDD Background Facade Road Vegetation Vehicle Roof Water 57.9 64.4 69.4 83.6 74.1 84.5 93.9 
+
+UAVid Background Building Road Car Tree Low vegetation Human 53.7 92.0 68.0 79.3 76.8 65.8 47.4 TABLE IV CUMULATIVE COMPONENT ABLATIONS ON VDD AND POTSDAM IN IOU AND M IOU (%). P ARENTHESES SHOW THE CHANGE FROM THE PRECEDING STAGE IN PERCENTAGE POINTS , COMPUTED BEFORE ROUNDING .
+
+VDD mIoU Background Facade Road Vegetation Vehicle Roof Water Direct 63.9 52.7 35.4 64.6 83.3 74.0 44.4 92.9 + Foreground expansion 64.9 (+1 .0) 42.3 (−10 .4) 42.3 (+6 .9) 57.8 (−6.8) 82.2 (−1.2) 73.6 (−0.4) 62.3 (+17 .9) 94.0 (+1 .1)
+
++ Background expansion 66.9 (+1 .9) 49.9 (+7 .6) 43.2 (+0 .9) 61.9 (+4 .1) 82.6 (+0 .4) 73.7 (+0 .2) 62.5 (+0 .2) 94.1 (+0 .1)
+
++ Foreground selection 69.3 (+2 .4) 57.9 (+8 .0) 43.2 (0.0) 69.4 (+7 .5) 83.6 (+0 .9) 74.1 (+0 .4) 62.9 (+0 .3) 93.9 (−0.2)
+
++ Directed correction 75.4 (+6 .1) 57.9 (0.0) 64.4 (+21 .2) 69.4 (0.0) 83.6 (0.0) 74.1 (0.0) 84.5 (+21 .7) 93.9 (0.0)
+
+Potsdam mIoU Clutter (background) Impervious surface Building Low vegetation Tree Car Direct 54.4 12.8 63.8 83.0 52.9 35.4 78.7 + Foreground expansion 56.7 (+2 .2) 21.7 (+8 .9) 72.4 (+8 .6) 78.9 (−4.1) 55.0 (+2 .1) 30.1 (−5.4) 82.0 (+3 .2)
+
++ Background expansion 56.8 (+0 .1) 22.5 (+0 .8) 72.4 (+0 .1) 78.9 (0.0) 55.0 (0.0) 30.1 (0.0) 82.0 (0.0)
+
++ Foreground selection 58.9 (+2 .1) 22.4 (−0.1) 76.2 (+3 .7) 84.5 (+5 .7) 56.2 (+1 .1) 32.2 (+2 .1) 82.0 (0.0)
+
++ Directed correction 63.2 (+4 .2) 22.4 (0.0) 77.4 (+1 .2) 86.5 (+1 .9) 60.7 (+4 .5) 50.0 (+17 .8) 82.0 (0.0)
+
+marked PhraseSAM (Ours) *. We randomly draw configuration images from the official training splits of seven datasets and use the official validation split for VDD. We select phrases and configure correction rules on these images, then apply them to the same test images as in the main setting. With the separate image pool, PhraseSAM reaches 60.0% mean mIoU, 0.5 percentage points below the main setting and 5.8 points above GLoP-SAM3 (54.2%). 
+
+D. Class-wise Results 
+
+Table III reports the IoU for each output class. Buildings have the highest foreground IoU on Potsdam, Vaihingen, UDD5, and UAVid, with scores ranging from 86.5% to 92.0%. Water IoU is 58.0% on LoveDA and 71.7% on OpenEarthMap, reaching 93.9% on VDD. On iSAID, planes and storage tanks reach 73.8% and 71.4% IoU, respectively. Baseball diamonds and basketball courts reach 0.0% and 3.1% IoU. On OpenEarthMap, bareland IoU is 0.3%. 
+
+E. Component Ablations on VDD and Potsdam 
+
+Table IV starts with the initial queries and semantic re-sponses weighted by concept presence. We add the foreground candidate phrases, then use the LLM-generated background phrase set. Foreground phrase selection uses the selected phrase sets in Table VI. Directed correction then updates the initial labels using those same selected phrases. All stages share the background floor and class score computation. Foreground expansion raises mIoU on Potsdam from 54.4% to 56.7%. At this step, road IoU on VDD falls from 64.6% to 57.8%, and tree IoU on Potsdam falls from 35.4% to 30.1%. Adding the background phrases raises background IoU on 9  
+
+> TABLE V SENSITIVITY TO PHRASE SELECTION AND MINIMUM SAMPLE COUNTS ON SIX DATASETS UNDER EQ. (10), IN M IOU (%). B OLD MARKS THE SHARED SETTINGS USED IN THE MAIN COMPARISON .
+
+Parameter Value Potsdam Vaihingen OpenEarthMap UDD5 VDD UAVid 
+
+τown 0.05 61.3 67.1 46.5 74.5 74.9 69.2 0.1 61.3 67.1 46.5 74.5 74.9 69.2 0.15 61.4 66.7 46.5 74.5 74.9 69.2 
+
+0.2 63.2 67.7 46.4 74.5 75.4 69.0 
+
+0.25 63.2 67.7 45.6 74.5 75.6 69.0 0.3 63.2 67.7 45.6 75.0 75.6 68.9 0.4 62.7 67.7 45.5 75.0 75.6 67.4 
+
+ρsep 1 63.7 67.7 46.7 74.5 75.4 69.0 1.25 63.7 67.7 47.4 74.5 75.4 69.0 
+
+1.5 63.2 67.7 46.4 74.5 75.4 69.0 
+
+1.75 63.2 67.7 47.7 74.5 75.4 69.0 2 63.2 65.6 48.2 74.5 75.4 69.0 2.5 63.2 65.6 48.2 74.5 72.5 69.0 3 63.2 65.6 48.1 74.5 72.5 69.0 
+
+ncore 1 or 8 or 16 63.2 67.7 46.1 74.5 75.4 69.0 
+
+32 or 64 or 128 63.2 67.7 46.4 74.5 75.4 69.0 
+
+ncal 1 63.2 67.7 46.4 74.5 75.4 69.0 
+
+8 63.1 67.7 46.6 74.5 75.4 69.0 32 63.1 67.7 46.4 74.5 75.4 69.0 64 62.9 67.7 46.4 74.5 75.4 69.0 128 62.8 67.8 47.0 74.5 75.4 69.0 256 63.0 67.7 47.7 74.5 75.2 69.0 512 63.0 67.6 47.4 74.5 75.4 69.0  
+
+> Fig. 4. On UAVid, vegetation responds to both trees and low vegetation, while grass concentrates on low vegetation. The low-vegetation class score (Selected maximum) is the maximum response over the selected phrases for that class. Heatmaps range from 0 (dark) to 1 (light).
+
+VDD from 42.3% to 49.9%. Foreground phrase selection then adds 2.4 points on VDD and 2.1 on Potsdam, averaging 2.3 points. After screening, water IoU on VDD drops from 94.1% to 93.9%, and clutter IoU on Potsdam drops from 22.5% to 22.4%. From the initial queries to the selected phrase sets, mIoU rises from 63.9% to 69.3% on VDD and from 54.4% to 58.9% on Potsdam, an average gain of 4.9 percentage points. Directed correction adds 6.1 mIoU points on VDD and 4.2 on Potsdam. Roof IoU rises from 62.9% to 84.5%, and tree IoU from 32.2% to 50.0%. Correction mislabels an additional 3.3 million facade pixels as roof and 3.8 million low vegetation pixels as tree. Despite these errors, facade IoU rises from 43.2% to 64.4%, and low vegetation IoU rises from 56.2% to 60.7%. Figure 5 illustrates both corrections. 
+
+F. Parameter Sensitivity 
+
+Table V varies one setting at a time on six complete evaluation sets. Each dataset uses the same background floor as in the main comparison. These runs apply the correction threshold before introducing the requirement that the proposed target rank second. We recompute the selected phrase sets and correction rules affected by each setting. For each dataset, the three settings ncore ∈ {1, 8, 16 } yield identical mIoU values, as do the three settings ncore ∈ { 32 , 64 , 128 }. On OpenEarthMap, raising ncore from 16 to 32 changes mIoU from 45.9 to 46.2%. On VDD, increasing ρsep from 1.5 to 2.5 reduces mIoU from 75.5 to 72.8%. 10      
+
+> Fig. 5. Directed correction on Potsdam and VDD. The source and target response maps show the class scores Faand Fb. The Initial map and Final map panels show the effect of correction with the same selected phrase set. Heatmaps range from 0 (dark) to 1 (light).
+> Fig. 6. Qualitative comparison on LoveDA. In (a), PhraseSAM recovers forest pixels that SegEarth-OV3 labels as farmland. In (b), PhraseSAM recovers water pixels labeled as background by SegEarth-OV3. In (c), PhraseSAM recovers barren land that SegEarth-OV3 labels as farmland. Pixel agreement inside the boxes rises from 18.5% to 78.1% in (a), 0.0% to 100.0% in (b), 0.7% to 92.2% in (c).
+
+G. Phrase Selection and Background Coverage 
+
+Table VI lists all foreground and background candidate phrases alongside the selected phrases for the eight datasets under their assigned output classes. On UAVid, grass , lawn ,
+
+short grass , low plants , and ground cover represent low vegetation. Figure 4 compares these responses with the initial 
+
+vegetation query. The LLM-generated background phrase set remains fixed throughout foreground screening. 
+
+H. Directed Corrections and Class Assignments 
+
+On VDD, the number of ground-truth roof pixels assigned to facade decreases from 38.0 million in the initial label map to 6.9 million after correction. On Potsdam, the corresponding change for tree pixels assigned to low vegetation is from 41.7 million to 24.4 million. Figure 5 shows low-vegetation-to-tree correction on Pots-dam and facade-to-roof correction on VDD. 
+
+I. Qualitative Comparisons on Eight Datasets 
+
+Figures 6 through 13 compare PhraseSAM with SegEarth-OV, CorrCLIP, and SegEarth-OV3. For each dataset, we show three examples. Each example shows the complete evaluated input and an enlarged view of the same boxed region across all columns. We select examples in which PhraseSAM agrees more closely with the ground truth than SegEarth-OV3 in the box and across the complete image. All masks use the same dataset palette. In the Potsdam and Vaihingen figures, ignored boundary pixels take the color of the nearest labeled pixel for display. 11 
+
+TABLE VI CANDIDATE AND SELECTED PHRASES FOR THE EIGHT OVR-S8 DATASETS . B ACKGROUND PHRASES ARE ASSIGNED TO THE RESIDUAL LABEL .
+
+Output class Candidate phrases Selected phrases 
+
+LoveDA 
+
+Background background, miscellaneous land, snow, sky, fog, construction debris background, miscellaneous land, snow, sky, fog, construction debris Building building, house, roof, rooftop, building rooftop building, house, building rooftop Road road, street, asphalt road, paved road, roadway road, paved road, street, asphalt road Water water, river, lake, pond, water body water, water body Barren barren, bare soil, bare ground, exposed soil, soil, barren land, dirt ground barren, bare soil, dirt ground, soil Forest forest, tree, woodland, dense forest, tree canopy, dense trees forest, tree, dense forest, dense trees Agricultural agricultural, farmland, crop field, cultivated field, agricultural land, planted field, cropland agricultural, cropland, farmland, cultivated field 
+
+Potsdam 
+
+Impervious surface road, path, sidewalk, paved surface, pavement road, pavement Building building, house, roof, rooftop, building rooftop building, house, roof, rooftop, building rooftop Low vegetation grass, low vegetation, lawn, ground grass, short grass, low plants, ground cover grass, lawn, ground grass, short grass, ground cover Tree tree, tree canopy, individual tree, woody vegetation, forest, woodland, tall tree tree, individual tree, tall tree Car car, vehicle, automobile, parked car, moving car car, vehicle, automobile, parked car, moving car Clutter clutter, scattered, sand, snow, sky, sports court, river bank, swimming pool, shipping container clutter, scattered, sand, snow, sky, sports court, river bank, swimming pool, shipping container 
+
+Vaihingen 
+
+Impervious surface road, path, sidewalk, paved surface, pavement road, paved surface, pavement Building building, house, roof, rooftop, building rooftop building, house, roof, rooftop, building rooftop Low vegetation grass, low vegetation, lawn, ground grass, short grass, low plants, ground cover grass, lawn, ground grass, short grass, ground cover Tree tree, tree canopy, individual tree, woody vegetation, forest, woodland, tall tree tree, individual tree, tall tree Car car, vehicle, automobile, parked car, moving car car, vehicle, automobile, parked car, moving car Clutter clutter, sand, snow, sky, sports court, river bank, swimming pool, shipping container clutter, sand, snow, sky, sports court, river bank, swimming pool, shipping container 
+
+UAVid 
+
+Background background, other, cluttered ground, sand, sky, parking lot, plaza, sidewalk, sports court, bare soil, river, lake, driveway, loading bay, bus stop, utility pole, streetlight, lamp post, fence, mailbox, cloud, fog, smoke background, other, cluttered ground, sand, sky, parking lot, plaza, sidewalk, sports court, bare soil, river, lake, driveway, loading bay, bus stop, utility pole, streetlight, lamp post, fence, mailbox, cloud, fog, smoke Building building, house, roof, rooftop, building rooftop building, house, roof, rooftop, building rooftop Road road, street, asphalt road, paved road, roadway road, street, asphalt road, paved road, roadway Car car, vehicle, automobile, parked car, moving car car, vehicle, automobile, parked car, moving car Tree tree, tree canopy, individual tree, woody vegetation, forest, woodland, tall tree tree, individual tree, tall tree Low vegetation vegetation, grass, low vegetation, lawn, short grass, low plants, ground cover grass, lawn, short grass, low plants, ground cover Human human, person, pedestrian, people human, person, pedestrian, people 
+
+OpenEarthMap 
+
+Background background, snow, bridge, cloud, smoke, cloud shadow, mist band background, snow, bridge, cloud, smoke, cloud shadow, mist band Bareland bareland, bare soil, bare ground, exposed soil, soil, barren land bareland Grass grass, grassland, green field, grassy ground, lawn grass, green field, grassy ground, lawn Pavement pavement, paved area, concrete ground, paved ground, concrete surface pavement, paved area, concrete ground, paved ground, concrete surface Road road, street, asphalt road, paved road, roadway road, asphalt road, paved road, roadway Tree tree, tree canopy, individual tree, woody vegetation, forest, woodland, tall tree tree, tree canopy, individual tree, forest Water water, river, lake, pond, water body water, river, lake, water body Cropland cropland, farmland, crop field, cultivated field, agricultural land, planted field cropland, farmland, crop field, cultivated field, agricultural land Building building, house, roof, rooftop, building rooftop building, house, roof, rooftop, building rooftop 
+
+UDD5 
+
+Vegetation vegetation, tree, grass, shrubs, aquatic vegetation, lotus leaves vegetation, tree, grass, shrubs Building building, house, roof, rooftop, building rooftop building, house, roof, rooftop, building rooftop Road road, street, asphalt road, paved road, roadway road, street, asphalt road, paved road, roadway Vehicle vehicle, car, automobile, truck, bus vehicle, car, automobile Background background, sky, sports field, sand, sidewalk, parking lot, plaza, sports court, river bank, open water, parking bay, road shoulder, fence background, sky, sports field, sand, sidewalk, parking lot, plaza, sports court, river bank, open water, parking bay, road shoulder, fence 
+
+iSAID 
+
+Background background, Land Cover, snow, sand, railway track, roof, cloud, parking lot, plaza, sidewalk, natural ground, driveway, unclaimed pavement, manhole cover, street light, utility pole, guardrail, haze background, Land Cover, snow, sand, railway track, roof, cloud, parking lot, plaza, sidewalk, natural ground, driveway, unclaimed pavement, manhole cover, street light, utility pole, guardrail, haze Ship ship, vessel, boat, cargo ship ship, vessel, boat, cargo ship Storage tank storage tank, oil tank, cylindrical storage tank, industrial storage tank storage tank, oil tank, cylindrical storage tank, industrial storage tank Baseball diamond baseball diamond, baseball field, baseball playing field baseball diamond Tennis court tennis court, outdoor tennis court, tennis playing court tennis court, outdoor tennis court, tennis playing court Basketball court basketball court, outdoor basketball court, basketball playing court basketball court, basketball playing court Running track running track, athletic track, athletics track, track and field ground running track, athletic track Bridge bridge, road bridge, river bridge, overpass bridge, road bridge, river bridge, overpass Large vehicle large vehicle, heavy vehicle, large truck, large bus large vehicle, large truck, large bus Small vehicle small vehicle, small car, passenger car, small road vehicle small vehicle, small car, passenger car Helicopter helicopter, rotorcraft helicopter Swimming pool swimming pool, outdoor swimming pool, rectangular swimming pool swimming pool, outdoor swimming pool, rectangular swimming pool Roundabout roundabout, traffic circle, circular road junction roundabout Soccer field soccer field, football field, soccer pitch, football pitch soccer field, football field, soccer pitch, football pitch Plane plane, airplane, aeroplane, fixed wing aircraft plane, airplane, aeroplane, fixed wing aircraft Harbor harbor, harbour, seaport, dockyard harbor, harbour 
+
+VDD 
+
+Background background, other, sand, footpath, sky, parking lot, plaza, sidewalk, sports court, dirt path background, other, sand, footpath, sky, parking lot, plaza, sidewalk, sports court, dirt path Facade facade, wall, exterior wall, building facade, vertical building wall, exterior walls facade, wall, exterior wall, building facade, vertical building wall, exterior walls Road road, street, asphalt road, paved road, roadway road Vegetation vegetation, tree, grass, shrubs, plant cover vegetation, tree, shrubs Vehicle vehicle, car, automobile, truck, bus vehicle, car, automobile Roof roof, rooftop, building rooftop, roof surface, flat roof, sloped roof roof, rooftop, building rooftop, roof surface, flat roof Water water, river, lake, pond, water body water, river, lake, pond, water body 12 
+
+Fig. 7. Qualitative comparison on Potsdam. In (a), PhraseSAM recovers impervious surface pixels labeled as clutter by SegEarth-OV3. In (b), PhraseSAM recovers the lower-right tree canopy, which SegEarth-OV3 partly labels as low vegetation. In (c), PhraseSAM recovers building pixels labeled as low vegetation by SegEarth-OV3. Pixel agreement inside the boxes rises from 0.5% to 98.2% in (a), 13.9% to 82.5% in (b), 32.7% to 69.4% in (c). 
+
+Fig. 8. Qualitative comparison on Vaihingen. In (a), PhraseSAM recovers parked vehicles that SegEarth-OV3 labels as building. In (b), PhraseSAM recovers impervious surface pixels labeled as clutter by SegEarth-OV3. In (c), PhraseSAM recovers building pixels labeled as clutter by SegEarth-OV3. Pixel agreement inside the boxes rises from 48.8% to 88.3% in (a), 22.5% to 98.1% in (b), 54.3% to 80.7% in (c). 13 
+
+Fig. 9. Qualitative comparison on iSAID. In (a), PhraseSAM recovers soccer field pixels labeled as tennis court by SegEarth-OV3. In (b), PhraseSAM recovers storage tank pixels labeled as background by SegEarth-OV3. In (c), PhraseSAM recovers ship pixels labeled as harbor by SegEarth-OV3. Pixel agreement inside the boxes rises from 0.1% to 99.2% in (a), 58.7% to 96.0% in (b), 7.8% to 94.1% in (c). 
+
+Fig. 10. Qualitative comparison on OpenEarthMap. In (a), PhraseSAM recovers pavement pixels labeled as cropland by SegEarth-OV3. In (b), PhraseSAM recovers water pixels labeled as background by SegEarth-OV3. In (c), PhraseSAM recovers road pixels labeled as pavement by SegEarth-OV3. Pixel agreement inside the boxes rises from 0.0% to 100.0% in (a), 0.0% to 100.0% in (b), 24.0% to 87.1% in (c). 14 
+
+Fig. 11. Qualitative comparison on UDD5. In (a), PhraseSAM recovers background pixels labeled as building by SegEarth-OV3. In (b), PhraseSAM recovers road pixels labeled as background by SegEarth-OV3. In (c), PhraseSAM labels cluttered ground as background, where SegEarth-OV3 predicts road. Pixel agreement inside the boxes rises from 63.8% to 95.9% in (a), 44.7% to 86.9% in (b), 41.0% to 92.2% in (c). 
+
+Fig. 12. Qualitative comparison on VDD. In (a), PhraseSAM recovers roof pixels labeled as facade by SegEarth-OV3. In (b), PhraseSAM recovers background pixels labeled as road by SegEarth-OV3. In (c), PhraseSAM recovers roof pixels labeled as background by SegEarth-OV3. Pixel agreement inside the boxes rises from 0.0% to 100.0% in (a), 0.0% to 100.0% in (b), 0.0% to 99.9% in (c). 15 
+
+Fig. 13. Qualitative comparison on UAVid. In (a), PhraseSAM recovers pedestrians that SegEarth-OV3 labels as background. In (b), PhraseSAM recovers road pixels labeled as background by SegEarth-OV3. In (c), PhraseSAM identifies a vehicle that SegEarth-OV3 labels as background. Pixel agreement inside the boxes rises from 54.5% to 70.9% in (a), 63.9% to 95.5% in (b), 70.1% to 91.8% in (c). 
+
+V. C ONCLUSION 
+
+We presented PhraseSAM, a training-free framework for open-vocabulary remote-sensing segmentation with frozen SAM 3. The phrase expansion and selection stage combines foreground phrases selected for class support, separation, and complementary coverage with a background phrase set defined by the full class list. The correction stage identifies competing classes from mutual responses and uses calibration pixels to set correction thresholds. The selected phrase set and correction rules are fixed for inference, with each pixel receiving at most one correction. Across eight remote-sensing datasets, Phras-eSAM achieves 60.5% mean mIoU compared with 54.2% for GLoP-SAM3, while the cumulative ablations measure the change as each stage is added on VDD and Potsdam. REFERENCES [1] M. Xu, Z. Zhang, F. Wei, H. Hu, and X. Bai, “Side adapter network for open-vocabulary semantic segmentation,” in Proc. CVPR , 2023. [2] S. Cho, H. Shin, S. Hong, A. Arnab, P. H. Seo, and S. Kim, “CAT-Seg: Cost aggregation for open-vocabulary semantic segmentation,” in Proc. CVPR , 2024. [3] X. Zhang et al., “TPOV-Seg: Textually Enhanced Prompt Tuning of Vision-Language Models for Open-Vocabulary Remote Sensing Seman-tic Segmentation,” IEEE Trans. Geosci. Remote Sens. , vol. 63, pp. 1–17, 2025, doi: 10.1109/tgrs.2025.3624767. [4] C. Zhou, C. C. Loy, and B. Dai, “Extract free dense labels from CLIP,” in Proc. ECCV , 2022. [5] F. Wang, J. Mei, and A. Yuille, “SCLIP: Rethinking self-attention for dense vision-language inference,” in Proc. ECCV , 2024. [6] S. Hajimiri, I. Ben Ayed, and J. Dolz, “Pay attention to your neighbours: Training-free open-vocabulary semantic segmentation,” in Proc. WACV ,2025. [7] K. Li et al., “SegEarth-OV: Towards training-free open-vocabulary segmentation for remote sensing images,” in Proc. CVPR , 2025. [8] X. Niu et al., “ReAttnCLIP: Training-free open-vocabulary remote sensing image segmentation via re-defined attention in CLIP,” in Proc. CVPR , 2026. [9] N. Carion et al., “SAM 3: Segment anything with concepts,” in Proc. ICLR , 2026. [10] K. Li et al., “SegEarth-OV3: Exploring SAM 3 for open-vocabulary semantic segmentation in remote sensing images,” arXiv:2512.08730 ,version 2, 2026. [11] A. Radford et al., “Learning transferable visual models from natural language supervision,” in Proc. ICML , 2021. [12] J. Li, D. Li, S. Savarese, and S. Hoi, “BLIP-2: Bootstrapping language-image pre-training with frozen image encoders and large language models,” in Proc. ICML , 2023, pp. 19730–19742. [13] H. Liu, C. Li, Q. Wu, and Y. J. Lee, “Visual instruction tuning,” in Adv. Neural Inf. Process. Syst. , vol. 36, 2023. [14] M. Oquab et al., “DINOv2: Learning robust visual features without supervision,” Trans. Mach. Learn. Res. , 2024. [15] A. Kirillov et al., “Segment anything,” in Proc. ICCV , 2023, pp. 4015– 4026. [16] N. Ravi et al., “SAM 2: Segment anything in images and videos,” in 
+
+Proc. ICLR , 2025. [17] S. Liu et al., “Grounding DINO: Marrying DINO with grounded pre-training for open-set object detection,” in Proc. ECCV 2024 , 2025, pp. 38–55, doi: 10.1007/978-3-031-72970-6_3. [18] T. Ren et al., “Grounded SAM: Assembling open-world models for diverse visual tasks,” arXiv:2401.14159 , 2024. [19] A. Fuller, K. Millard, and J. Green, “CROMA: Remote sensing repre-sentations with contrastive radar-optical masked autoencoders,” in Adv. Neural Inf. Process. Syst. , vol. 36, 2023, doi: 10.52202/075280-0241. [20] X. Guo et al., “SkySense: A multi-modal remote sensing foundation model towards universal interpretation for Earth observation imagery,” in Proc. CVPR , 2024, pp. 27672–27683. [21] F. Liu et al., “RemoteCLIP: A Vision Language Foundation Model for Remote Sensing,” IEEE Trans. Geosci. Remote Sens. , vol. 62, pp. 1–16, 2024, doi: 10.1109/tgrs.2024.3390838. 16 
+
+[22] Z. Zhang et al., “RS5M and GeoRSCLIP: A Large-Scale Vision– Language Dataset and a Large Vision-Language Model for Remote Sensing,” IEEE Trans. Geosci. Remote Sens. , vol. 62, pp. 1–23, 2024, doi: 10.1109/tgrs.2024.3449154. [23] A. Zavras et al., “Mind the modality gap: Towards a remote sensing vision-language model via cross-modal alignment,” ISPRS J. Photogramm. Remote Sens. , vol. 228, pp. 270–287, 2025, doi: 10.1016/j.isprsjprs.2025.06.019. [24] P. Jain et al., “TimeSenCLIP: A time series vision–language model for remote sensing,” ISPRS J. Photogramm. Remote Sens. , vol. 236, pp. 99–119, 2026, doi: 10.1016/j.isprsjprs.2026.03.043. [25] Y. Hu, J. Yuan, C. Wen, X. Lu, Y. Liu, and X. Li, “RSGPT: A remote sensing vision language model and benchmark,” ISPRS J. Photogramm. Remote Sens. , vol. 224, pp. 272–286, 2025, doi: 10.1016/j.isprsjprs.2025.03.028. [26] K. Kuckreja, M. S. Danish, M. Naseer, A. Das, S. Khan, and F. S. Khan, “GeoChat: Grounded large vision-language model for remote sensing,” in Proc. CVPR , 2024, pp. 27831–27840. [27] D. Muhtar, Z. Li, F. Gu, X. Zhang, and P. Xiao, “LHRS-Bot: Em-powering remote sensing with VGI-enhanced large multimodal language model,” in Proc. ECCV 2024 , 2025, pp. 440–457, doi: 10.1007/978-3-031-72904-1_26. [28] Y. Zhan, Z. Xiong, and Y. Yuan, “SkyEyeGPT: Unifying remote sensing vision-language tasks via instruction tuning with large language model,” 
+
+ISPRS J. Photogramm. Remote Sens. , vol. 221, pp. 64–77, 2025, doi: 10.1016/j.isprsjprs.2025.01.020. [29] W. Zhang, M. Cai, T. Zhang, Y. Zhuang, and X. Mao, “Earth-GPT: A Universal Multimodal Large Language Model for Multi-sensor Image Comprehension in Remote Sensing Domain,” IEEE Trans. Geosci. Remote Sens. , vol. 62, Art. no. 5917820, 2024, doi: 10.1109/TGRS.2024.3409624. [30] S. Soni et al., “EarthDial: Turning multi-sensory Earth observations to interactive dialogues,” in Proc. CVPR , 2025, pp. 14303–14313. [31] Y. Liu, S. Bai, G. Li, Y. Wang, and Y. Tang, “Open-vocabulary segmentation with semantic-assisted calibration,” in Proc. CVPR , 2024. [32] B. Xie, J. Cao, J. Xie, F. S. Khan, and Y. Pang, “SED: A simple encoder-decoder for open-vocabulary semantic segmentation,” in Proc. CVPR ,2024. [33] Q. Cao et al., “Open-Vocabulary High-Resolution Remote Sensing Image Semantic Segmentation,” IEEE Trans. Geosci. Remote Sens. , vol. 63, pp. 1–14, 2025, doi: 10.1109/tgrs.2025.3559557. [34] D. Zhang et al., “Towards open-vocabulary semantic segmentation for remote sensing images,” Pattern Recognit. , vol. 175, Art. no. 113120, 2026, doi: 10.1016/j.patcog.2026.113120. [35] V. Zermatten et al., “Learning transferable land cover semantics for open vocabulary interactions with remote sensing images,” ISPRS J. Photogramm. Remote Sens. , vol. 220, pp. 621–636, 2025, doi: 10.1016/j.isprsjprs.2025.01.006. [36] W. Huang et al., “Reducing semantic ambiguity in open-vocabulary remote sensing image segmentation via knowledge graph-enhanced class representations,” ISPRS J. Photogramm. Remote Sens. , vol. 231, pp. 837–853, 2026, doi: 10.1016/j.isprsjprs.2025.11.029. [37] K. An et al., “Soft-Guided Open-Vocabulary Semantic Segmentation of Remote Sensing Images,” IEEE Trans. Geosci. Remote Sens. , vol. 63, pp. 1–16, 2025, doi: 10.1109/tgrs.2025.3628336. [38] W. Wang et al., “Text-to-Image Activation for Open-Vocabulary Se-mantic Segmentation in Remote Sensing,” IEEE Trans. Geosci. Remote Sens. , vol. 63, pp. 1–17, 2025, doi: 10.1109/tgrs.2025.3619504. [39] W. Huang et al., “Enhancing Scene Generalization for Open-Vocabulary Remote Sensing Segmentation via Semantic–Structural Collaboration,” 
+
+IEEE Trans. Geosci. Remote Sens. , vol. 64, Art. no. 4416618, 2026, doi: 10.1109/tgrs.2026.3726176. [40] J. Li et al., “A Two-Stage Unified Refinement Framework With RS-Specific Priors for Remote Sensing Open-Vocabulary Segmentation,” 
+
+IEEE Trans. Geosci. Remote Sens. , vol. 64, Art. no. 4414214, 2026, doi: 10.1109/tgrs.2026.3710833. [41] W. Bousselham, F. Petersen, V. Ferrari, and H. Kuehne, “Grounding everything: Emerging localization properties in vision-language trans-formers,” in Proc. CVPR , 2024. [42] M. Lan et al., “ClearCLIP: Decomposing CLIP representations for dense vision-language inference,” in Proc. ECCV , 2024. [43] Y. Li, H. Wang, Y. Duan, J. Zhang, and X. Li, “A closer look at the ex-plainability of contrastive language-image pre-training,” Pattern Recog-nit. , vol. 162, Art. no. 111409, 2025, doi: 10.1016/j.patcog.2025.111409. [44] M. Lan et al., “ProxyCLIP: Proxy attention improves CLIP for open-vocabulary segmentation,” in Proc. ECCV , 2024. [45] D. Zhang, F. Liu, and Q. Tang, “CorrCLIP: Reconstructing patch correlations in CLIP for open-vocabulary semantic segmentation,” in 
+
+Proc. ICCV , 2025. [46] B. Ye et al., “Exploiting Foundation Models for Costless Open-Vocabulary Semantic Segmentation of Optical Remote Sensing Images,” 
+
+IEEE Trans. Geosci. Remote Sens. , vol. 64, pp. 1–14, 2026, doi: 10.1109/tgrs.2026.3677380. [47] Y. Chen, B. Yang, S. Liu, and J. Wang, “CoCo-SAM3: Har-nessing concept conflict in open-vocabulary semantic segmentation,” 
+
+arXiv:2604.19648 , version 1, 2026. [48] C. Liu et al., “GLoP-SAM3: A Dual Postprocessing Framework With Global–Local Prior Fusion and Reliability Gating for Open-Vocabulary Remote Sensing Segmentation,” IEEE Trans. Geosci. Remote Sens. , vol. 64, Art. no. 5632421, 2026, doi: 10.1109/tgrs.2026.3713962. [49] J. Wang, Z. Zheng, A. Ma, X. Lu, and Y. Zhong, “LoveDA: A remote sensing land-cover dataset for domain adaptive semantic segmentation,” in Proc. NeurIPS Datasets and Benchmarks Track , 2021. [50] International Society for Photogrammetry and Remote Sensing, “ISPRS 2D semantic labeling benchmark: Vaihingen and Potsdam.” [Online]. Available: https://isprs.org/resources/datasets/benchmarks/ UrbanSemLab/semantic-labeling.aspx [51] S. W. Zamir et al., “iSAID: A large-scale dataset for instance segmen-tation in aerial images,” in Proc. CVPR Workshops , 2019, pp. 28–37. [52] J. Xia, N. Yokoya, B. Adriano, and C. Broni-Bediako, “OpenEarthMap: A benchmark dataset for global high-resolution land cover mapping,” in 
+
+Proc. WACV , 2023, pp. 6254–6264. [53] Y. Chen, Y. Wang, P. Lu, Y. Chen, and G. Wang, “Large-scale structure from motion with semantic constraints of aerial images,” in Proc. PRCV ,2018, pp. 347–359, doi: 10.1007/978-3-030-03398-9_30. UDD5 release: https://github.com/MarcWong/UDD. [54] W. Cai, K. Jin, J. Hou, C. Guo, L. Wu, and W. Yang, “VDD: Varied drone dataset for semantic segmentation,” J. Vis. Com-mun. Image Represent. , vol. 109, Art. no. 104429, Jun. 2025, doi: 10.1016/j.jvcir.2025.104429. [55] Y. Lyu, G. Vosselman, G.-S. Xia, A. Yilmaz, and M. Y. Yang, “UAVid: A semantic segmentation dataset for UAV imagery,” ISPRS J. Photogramm. Remote Sens. , vol. 165, pp. 108–119, Jul. 2020, doi: 10.1016/j.isprsjprs.2020.05.009. [56] E. Xie et al., “SegFormer: Simple and efficient design for semantic segmentation with transformers,” in Adv. Neural Inf. Process. Syst. , vol. 34, pp. 12077–12090, 2021. [57] C. Ye, Y. Zhuge, and P. Zhang, “Towards open-vocabulary remote sensing image semantic segmentation,” in Proc. AAAI , vol. 39, pp. 9436– 9444, 2025. [58] B. Li et al., “Exploring efficient open-vocabulary segmentation in the remote sensing,” in Proc. AAAI , vol. 40, pp. 5982–5991, 2026. [59] Q. Zhu et al., “SkySense-O: Towards open-world remote sensing inter-pretation with vision-centric visual-language modeling,” in Proc. CVPR ,pp. 14733–14744, 2025.

@@ -1,0 +1,4635 @@
+WISH: Word-Informed Selection of Heads for Vision-Language Explainability
+Karim Wahba1
+Madhav Iyengar1
+Walid Bousselham2
+Hilde Kuehne1
+1University of T¨ubingen
+2Google DeepMind
+Abstract
+Vision-language models (VLMs) are being increasingly em-
+ployed for vision-language tasks. However, understanding
+the visual evidence behind each generated word remains
+a complex task. A key challenge in VLM explainability is
+choosing where in the model to extract this evidence. Exist-
+ing methods address this by using final-layer visual-token
+activations or aggregating attention gradients across layers
+and heads. However, focusing on the final layer can miss in-
+termediate grounding signals, while gradient weighting can
+misrepresent how much each head contributes. In contrast,
+we introduce WISH (Word-Informed Selection of Heads),
+a word-level explainability method that adaptively selects
+heads across layers to construct word-level visual explana-
+tions. WISH ranks the heads based on an estimate of how
+much blocking each head’s visual attention would lower the
+word’s layer logit. It subsequently selects the highest scor-
+ing heads and constructs heatmaps by spatially filtering and
+aggregating their gradient maps. Across six VLMs, atten-
+tion knockout experiments show that WISH-selected heads
+have a greater effect on word prediction than those selected
+using five alternative criteria. Spatial map evaluations on
+ImageNet, VQAv2, PASCAL VOC, and COCO Captions fur-
+ther demonstrate improved object localization and stronger
+perturbation-based performance in most comparisons with
+existing methods. Finally, we find evidence that when VLMs
+generate function words, e.g., articles, their explanation
+heatmaps already highlight the associated objects in the im-
+age. We term this behavior “look-ahead grounding” and
+propose two evaluation metrics to quantify it. Project page:
+https://karim-wahba.github.io/wish.
+1. Introduction
+Vision-language models have demonstrated remarkable ca-
+pabilities in interpreting complex visual scenes, reasoning
+about spatial relationships, and understanding videos [7,
+15, 20, 48]. Despite these advances, VLMs tend to gen-
+erate visually unsupported descriptions, sometimes relying
+on language priors rather than the presented visual infor-
+mation [8, 30]. Explainability methods therefore try to un-
+Image
+“A”
+WISH
+TAM
+DEX-AR
+“woman”
+“a”
+“horse”
+A woman wearing a green vest with the number 6 on it leads a horse.
+Figure 1. Function-word and noun explanations: WISH’s maps
+for “A” and “a” highlight regions of the woman and horse, respec-
+tively, before they are generated, while TAM’s are nearly empty
+and DEX-AR’s are spatially diffuse.
+derstand the visual basis of VLM predictions, helping users
+assess outputs and developers diagnose failures [3, 9].
+A central challenge in understanding this visual ground-
+ing of an output is identifying which parts of the model
+the evidence arises from. This matters because different
+model layers and attention heads contribute unequally to
+each word prediction. Schauml¨offel et al. [40] show that
+a small subset of attention heads contributes to object clas-
+sification and localization. Similarly, related studies have
+identified attention heads specialized for visual grounding
+and retrieval [24, 28]. Recent word-level VLM explain-
+ability methods address the problem of what parts of the
+model to use by constructing 2D heatmaps extracted from
+the last layers or aggregated across multiple layers and at-
+tention heads. TAM [29] constructs heatmaps from final-
+layer visual-token activations, while DEX-AR [10] aggre-
+gates attention gradients across layers and heads, weighting
+them according to their relative visual and textual relevance.
+However, relying only on the final layer can miss grounding
+signals formed in intermediate layers, while heuristic gradi-
+1
+arXiv:2611.35931v1  [cs.CV]  26 Nov 2026
+
+
+ent weighting across all heads does not reflect each head’s
+contribution to predicting the target word.
+In contrast to these works, this paper introduces WISH
+(Word-Informed Selection of Heads), an explainability
+method that constructs word-specific visual explanations by
+first identifying relevant attention heads according to their
+estimated predictive contribution. Namely, WISH considers
+the importance of each head based on the effect that knock-
+ing out its visual attention would have on the target word’s
+prediction, as measured by attention knockout. However,
+since evaluating each score via attention knockout at infer-
+ence time is computationally impractical, we approximate
+the impact of each head’s visual attention score via the first-
+order Taylor expansion of the attention knockout formula-
+tion. We use the resulting score to rank the respective heads
+and use an adaptive selection method to select the finally
+used heads. To construct the heatmap, we combine ele-
+ments from DEX-AR and TAM, using attention-gradients
+as proposed by DEX-AR to avoid attention sinks [10], and
+denoising filters as proposed by TAM to filter spurious out-
+liers [29]. Distinct from the two methods, WISH applies
+this process only to the preselected heads of each word and
+aggregates their maps with a rank-weighted median filter.
+Our evaluation spans six VLMs, LLaVA-1.5-7B [32],
+BakLLaVA
+[43],
+Qwen3-VL-8B
+[7],
+GLM-4.6V-
+Flash [46], LLaVA-OneVision-1.5-8B [4], and LLaVA-
+OneVision-2-8B
+[5],
+and
+four
+benchmarks
+covering
+perturbation and segmentation on ImageNet, VQAv2,
+PASCAL VOC, and COCO Captions. We further evaluate
+head selection across different selection criteria using
+attention knockout interventions. These experiments show
+that WISH identifies influential heads and produces visual
+explanations that are competitive with or improve upon
+existing methods.
+Finally, we address the problem that current VLM ex-
+plainability methods mainly focus on explaining nouns that
+represent objects in the image. Studies in NLP have shown
+that LLMs encode information about upcoming tokens be-
+fore generating them [33, 38]. Using WISH, we find evi-
+dence that a related phenomenon exists in VLMs as well.
+Explanations of function words, such as the article in the
+phrase “a horse”, already highlight the image regions of the
+objects whose nouns are yet to be generated (see Fig. 1). We
+term this behavior look-ahead grounding and quantify it by
+introducing two complementary metrics. First, Function-
+Word Perturbation (FWP) measures whether perturbing a
+function word’s image region affects its associated noun
+prediction more than perturbing the regions of other func-
+tion words. Second, Function-Word Segmentation (FWS)
+compares the alignment of a function word’s explanation
+with associated objects against other objects named in the
+caption. Our findings extend the study of look-ahead behav-
+ior in language models to the visual grounding of upcoming
+words in VLMs.
+Our contributions are summarized as follows: (1) We in-
+troduce WISH, a VLM explainability method that leverages
+a head-selection mechanism based on a first-order approxi-
+mation of the attention-knockout effect of the heads’ visual
+tokens. (2) We propose to construct heatmaps only from the
+selected heads through a combination of attention gradients
+and denoising filters. (3) Using WISH, we show that VLMs
+exhibit look-ahead grounding in function words. We intro-
+duce two metrics, testing whether a function word’s map
+affects its noun more than other function words’ maps and
+overlaps the object it introduces.
+2. Related work
+Word-Level Explainability Methods.
+Visual explana-
+tion methods aim to identify the visual evidence in im-
+age regions behind the model’s outputs [41, 42, 50]. For
+convolutional neural networks [27] and vision transform-
+ers [17], these methods derive spatial attributions from
+activations [50], gradients [41, 45], relevance propaga-
+tion [2, 6], or attention [1, 12]. However, their applica-
+tion to VLMs is complicated by the interaction between vi-
+sual inputs and preceding text during autoregressive gener-
+ation. Recent word-level explainability methods developed
+for VLMs adapt to this setting by constructing heatmaps
+using either internal model signals or image perturbations.
+The former examine activations and gradients within the
+model, whereas the latter measure how predictions change
+when parts of the image are modified. Among methods
+using internal signals, TAM [29] constructs token-specific
+activation maps by projecting final-layer visual-token rep-
+resentations onto vocabulary weights, subtracting estimated
+interference from preceding tokens, and applying spatial fil-
+tering. DEX-AR [10] aggregates attention-gradient maps
+across layers, dynamically weighting heads according to the
+relative strength of their visual and textual gradients. In
+contrast, EAGLE [13] adopts a black-box approach, iden-
+tifying image regions sufficient or necessary for generating
+selected tokens through greedy perturbation search. While
+being highly model agnostic, its search requires repeated
+model evaluations, with quadratic complexity in the num-
+ber of image regions. WISH uses internal model signals,
+but unlike TAM and DEX-AR, it explicitly selects heads by
+their estimated effect on the predicted word and constructs
+the explanation from these heads only.
+Attention-Head Importance. Transformers process infor-
+mation through multiple attention heads, but heads differ
+in their importance and role. Early studies of transformer-
+based language models showed that many heads could be
+removed without substantially degrading performance [34,
+47].
+Studies of VLMs specifically have identified heads
+specialized in locating objects and retrieving visual infor-
+mation [24, 28]. These studies identify heads’ relevance for
+2
+
+
+certain tasks or models by examining their attention pat-
+terns.
+However, whether attention weights faithfully re-
+flect which inputs drive a model’s prediction remains de-
+bated [22, 49]. Studies show that attention can identify vi-
+sual regions necessary for prediction in some settings, but
+can also fail to reflect the model’s reliance on attended infor-
+mation or concentrate on visually irrelevant tokens known
+as attention sinks [25, 44]. A complementary way to assess
+this dependence is through attention knockout, which inter-
+venes by blocking selected attention connections and mea-
+sures their effect on model predictions [19, 23]. However,
+since exhaustive knockout is expensive to run, gradient-
+based approximations are common. Michel et al. [34] rank
+heads by the gradient of the loss with respect to a head
+mask, and Attribution Patching
+[26] recomputes the at-
+tention softmax before linearizing to avoid false negatives
+under saturated attention. Building on this approach, WISH
+provides a word-specific score for ranking heads by estimat-
+ing the effect of removing a head’s positive visual attention
+on the target word’s layer logit.
+Look-Ahead Behavior in Language Generation.
+Al-
+though language models generate tokens autoregressively,
+their internal representations can contain information about
+words that have yet to be generated.
+Pal et al. [38]
+show that future tokens can be predicted from interme-
+diate representations, while subsequent work investigated
+look-ahead mechanisms in language-model planning [33].
+These studies examine linguistic representations, leaving
+open whether VLMs ground information about upcoming
+words in specific image regions. This question is partic-
+ularly relevant to function words, which are assumed to
+lack direct visual evidence in the input image, even when
+they precede words that refer to visible objects. For in-
+stance, TAM [29] introduces a metric that evaluates func-
+tion word heatmaps, penalizing maps that highlight image
+regions. WISH challenges this assumption by examining
+whether function-word explanations exhibit look-ahead vi-
+sual grounding.
+3. Method
+WISH produces a heatmap for each generated word of an
+autoregressive VLM in two stages (Fig. 2). First, it ranks
+attention heads and adaptively selects a subset. Second, it
+spatially filters the selected heads’ attention-gradient maps
+and aggregates them across the heads into a final heatmap.
+3.1. Word-Conditioned Head Selection
+To rank attention heads, WISH estimates how blocking each
+head’s visual attention would affect the target word’s layer
+logit. We first introduce attention and the logit lens, which
+provide the quantities needed for this estimate.
+Preliminaries. Autoregressive VLMs typically combine a
+visual encoder with a large language model (LLM). The
+LLM has L transformer layers, each with H attention heads,
+and generates tokens conditioned on the image, prompt, and
+generated tokens. For head h in layer ℓ, let Qℓ,h and Kℓ,h
+be the query and key projections of the input token repre-
+sentations, respectively, and dk the key dimension per head.
+The pre-softmax attention scores and normalized attention
+weights at each head are
+eℓ,h = Qℓ,hKℓ,h⊤
+√dk
+,
+Aℓ,h = softmax
+ eℓ,h
+.
+(1)
+We denote the attention weight in layer ℓ, head h from query
+position i to key position j by Aℓ,h
+i,j .
+Logit Lens. The logit lens [37] formulation proposes a way
+to compute logits for intermediate layers in LLMs. Each
+layer ℓmaintains tokens zℓ
+i ∈Rd at sequence position i,
+where d is the token dimension. During a generation step t,
+the token of the final-layer (ℓ= L) at the last position (i =
+−1) is projected from the token zL
+−1 to the vocabulary space
+V via an unembedding matrix WU ∈R|V|×d to predict
+the target word yt. The logit lens [37] applies the same
+projection to tokens in intermediate layers (ℓ̸ = L), yielding
+the layer logit formulation for yt:
+ˆoℓ(yt) =
+
+WU Norm(zℓ
+−1)
+
+yt ,
+(2)
+where Norm denotes the final normalization. This provides
+an intermediate representation that can be used to measure
+the relevance of the layer ℓto the prediction of yt.
+Attention Knockout. Since attention heads vary in their
+relevance to word generation, we aim to rank them by the
+effect of their visual attention on the target word’s predic-
+tion. To quantify this effect, we consider attention knock-
+out interventions [19, 23], a technique that sets the normal-
+ized attention scores of specific tokens to zero by setting
+eℓ,h = −∞. This blocks selected heads from attending to
+the token. The relevance of this specific token can then be
+defined by the decrease in the target word’s layer logit as
+measured by the layer logit formulation (Eq. 2). Hence, for
+a head h in layer ℓ, we define the attention knockout score
+∆ℓ,h for the visual token positions R ⊂I, as:
+∆ℓ,h(R) = ˆoℓ(yt) −ˆoℓ,\(h,R)(yt),
+(3)
+where ˆoℓ,\(h,R)(yt) is the layer logit after blocking the
+head’s attention to R.
+Attention Knockout Approximation.
+Computing this
+quantity for every head and every target word requires
+separate recomputations.
+We therefore approximate the
+knockout-induced logit change using a first-order Taylor ex-
+pansion with respect to the attention weights. For notational
+simplicity, since the intervention is restricted to the pre-
+dicting query position (i = −1) we write Aℓ,h
+k
+= Aℓ,h
+−1,k.
+Let K denote the set of key indices accessible from the
+3
+
+
+Overview
+Generated caption
+“Two
+stand in
+…”
+Heatmap for “sheep”
+1 Word-Conditioned Head Selection
+2 Spatial Map Construction
+(a) Head Ranking
+(b) Adaptive Head Selection
+(c) Per-Head Spatial Filtering
+Selected Heads’
+Gradient Maps
+3×3 Median
+Filtered
+#1
+#2
+#3
+71 selected heads
+(d) Cross-Head Aggregation
+Rank-Weighted Median
+Heatmap for “sheep”
+“Write a one-sentence
+caption for this
+image:”
+VLM
+Visual encoder
+Prompt
+LLM
+Selected heads for “sheep”
+sheep
+1
+32
+Head h
+1
+32
+Layer `
+0
+1
+Normalized score s`, h
+t
+1
+10
+100
+1,024
+Heads ranked by score (log)
+0
+1
+Normalized score
+Knee =
+max gap:
+top 71
+of 1,024
+Selected
+Discarded
+Figure 2. WISH explains the word “sheep” in the caption that LLaVA-1.5 [32] generates for the image. (a) Every attention head is scored
+by the head-ranking score sℓ,h
+t
+(Eq. 5). (b) The knee of the sorted scores keeps the 71 highest-ranked of the model’s 1,024 heads as the
+selected set St. (c) The gradient map of each selected head is filtered with a 3 × 3 median; the maps of the three highest-ranked heads are
+shown. (d) A rank-weighted median combines the filtered maps into the heatmap Mt for “sheep”.
+predicting row i = −1, including the visual-token and
+the text-token indices. Let Gℓ,h
+k
+= ∂ˆoℓ(yt)/∂Aℓ,h
+k
+denote
+the attention-gradient for each accessible key k ∈K and
+¯Gℓ,h = P
+k∈K Aℓ,h
+k Gℓ,h
+k
+the attention-weighted mean gra-
+dient. The derived first-order approximation is
+∆ℓ,h(R) ≈
+P
+j∈R Aℓ,h
+j
+
+Gℓ,h
+j
+−¯Gℓ,h
+1 −P
+j∈R Aℓ,h
+j
+.
+(4)
+The centered gradients account for attention redistribution,
+while the denominator captures softmax renormalization.
+The sum P
+j∈R Aℓ,h
+j
+is the total attention weight on the vi-
+sual tokens R being blocked. It is less than 1 because some
+attention weight is assigned to text tokens, which are out-
+side R. The complete derivation is provided in Supp. B.
+Head Ranking via Token Scoring. We use this knockout
+approximation to score and rank the heads on visual tokens
+whose removal is expected to decrease the layer logit and
+consequently increase ∆ℓ,h. To identify these tokens, for
+each visual token j ∈I, we define a token’s score as Cℓ,h
+j
+=
+Aℓ,h
+j (Gℓ,h
+j −¯Gℓ,h) and evaluate the approximation on tokens
+with positive scores ⌊Cℓ,h
+j
+⌋+, where ⌊x⌋+ = max(x, 0). A
+positive score for a token therefore indicates that increasing
+the token’s attention score is estimated to increase the target
+logit to first order. We collect these tokens in Rℓ,h
++ = { j ∈
+I : Cℓ,h
+j
+> 0 } and evaluate Eq. (4) on it, giving WISH’s
+head-ranking score:
+sℓ,h
+t
+=
+P
+j∈I⌊Cℓ,h
+j
+⌋+
+1 −P
+j∈Rℓ,h
++ Aℓ,h
+j
+=
+P
+j∈Rℓ,h
++ Cℓ,h
+j
+1 −P
+j∈Rℓ,h
++ Aℓ,h
+j
+.
+(5)
+Higher scores indicate greater estimated decreases in the
+layer logits when the head’s positive contribution is re-
+moved. We discuss other interpretations for this score in
+Supp. B. WISH computes the scores for all heads and all
+layers resulting in L×H scores. WISH then ranks all heads
+of all layers in descending order of this score and selects
+specific heads based on this ordering.
+Adaptive Head Selection.
+Having ranked the attention
+heads, we aim to select the highest-scoring heads for each
+target word. We adaptively determine how many of these
+heads to retain based on the distribution of their scores.
+The decreasing scores typically drop sharply among the
+top-ranked heads and flatten into a long tail of low-scoring
+heads (Fig. 2(b)). We place the cutoff i⋆at the knee of
+this curve, where the steep drop turns into the flat tail
+(Supp. C.1), and retain the highest-ranked heads up to it:
+St = {(ℓ, h) : sℓ,h
+t
+> 0, ρℓ,h
+t
+≤i⋆}.
+(6)
+This determines the number of selected heads for each word
+independently, avoiding a tuned head budget as the best
+fixed budget varies across models (Supp. C.2). We provide
+the implementation details for picking the knee in Supp. C.
+3.2. Spatial Map Construction
+We construct a heatmap from the selected head set St for a
+target word yt through per-head spatial filtering of attention-
+gradient maps, followed by cross-head aggregation using
+rank-based weights.
+Per-Head Spatial Filtering. Following DEX-AR [10], we
+use positive attention gradients P ℓ,h = ⌊Gℓ,h⌋+ as the vi-
+sual map for each selected head. Inspired by TAM’s spatial
+denoising [29], we apply a 3×3 median filter to each head’s
+map suppressing isolated responses. For each visual token
+j ∈I, we apply the filtering on the map value P ℓ,h
+j
+as:
+eP ℓ,h
+j
+= median
+ {P ℓ,h
+m }m∈N (j)
+
+,
+(7)
+where N(j) is the neighborhood of visual token j on the
+image-token grid. The resulting filtered map is hence eP ℓ,h.
+Cross-Head Aggregation. To aggregate the maps across
+the heads, we use a weighted median aggregation reduc-
+ing sensitivity to unusually large responses from individual
+4
+
+
+heads. We define weights that decrease linearly with the
+head rank ρℓ,h
+t
+as ωt. The final heatmap Mt is computed at
+each spatial position j as:
+Mt,j = medianωt
+
+{ eP ℓ,h
+j
+}(ℓ,h)∈St
+
+.
+(8)
+Finally, we min–max normalize Mt over the visual-token
+positions to obtain the word-specific explanation. Imple-
+mentation details are provided in Supp. C.
+4. Function-Word Grounding
+Function words that introduce nouns, such as “a” or “the”,
+primarily serve grammatical roles. We investigate whether
+VLMs use object regions in an image when generating func-
+tion words that precede nouns referring to objects in a cap-
+tion. We call this “look-ahead grounding” and propose the
+following metrics to evaluate it.
+Function-Word Perturbation (FWP) We test whether the
+regions highlighted by a function word’s map affect the
+noun it introduces more than the regions of other function
+words in the caption do. Following DEX-AR [10], we ob-
+tain a perturbed image Ib by replacing the pixels in a frac-
+tion b of the image cells with the dataset mean pixel value.
+We then measure the mean log-probability change of target
+word y from the original image I to the perturbed image Ib
+on a set of token positions T as
+δT (Ib) =
+1
+|T |
+X
+i∈T
+log pθ(yi | I, y<i)
+pθ(yi | Ib, y<i).
+(9)
+Following this definition, consider a function word yt
+and the noun it introduces yn. Let F be the set of positions
+of the other function words in the caption, each introducing
+a different object. For another function word yt′ at a posi-
+tion t′ ∈F, we obtain It
+b and It′
+b by replacing the fraction
+b of cells ranked highest in the maps of yt and yt′, respec-
+tively. We define FWP as the noun’s change under its own
+function word’s perturbed image minus its average change
+under those of the other function words:
+FWP(b) = Et
+"
+δ{n}(It
+b) −1
+|F|
+X
+t′∈F
+δ{n}(It′
+b )
+#
+.
+(10)
+The two terms differ only in which word’s map selects the
+replaced cells, so a map that is the same for every word
+scores zero. Positive values indicate that a function word’s
+map highlights evidence specific to the noun it introduces.
+We evaluate b ∈{0, 0.1, . . . , 0.9} and report the normalized
+area under the curve, FWP-AUC =
+1
+0.9
+R 0.9
+0
+FWP(b) db,
+computed by trapezoidal integration.
+Function-Word
+Segmentation
+(FWS)
+To
+measure
+whether a function word’s map highlights the object it in-
+troduces more than the other objects in the caption, we use
+Soft-IoU [10]. Given a function word yt and its associated
+object noun yn, let the function word’s explanation map Mt,
+the object’s ground-truth segmentation mask by ¯
+Mn and the
+masks of other objects introduced by function words Ot.
+We define FWS as:
+FWSt = Soft-IoU(Mt, ¯
+Mn)−1
+|Ot|
+X
+¯
+M∈Ot
+Soft-IoU(Mt, ¯
+M).
+(11)
+Higher FWS indicates that the function word’s map over-
+laps the introduced object more than the other objects
+named in the caption.
+5. Experiments
+5.1. Experimental Setup
+Protocol. We evaluate word-level explanations in free gen-
+eration and teacher forced settings across different tasks.
+For image captioning, each model generates a one-sentence
+description using greedy decoding. For classification and
+visual question answering, we teacher force the class la-
+bels or the annotated answers. For evaluations requiring ob-
+ject annotations, we identify the object words by matching
+their lemmas to annotated object classes with segmentation
+masks in the image. All methods explain the same targets
+at their respective generation positions. Further details are
+in Supp. H.1.
+Datasets. We evaluate on four datasets. PASCAL VOC
+2012 [18] provides 1,449 validation images with object
+annotations for 20 classes, which we use for evaluating
+head selection, localization, perturbation, and function-
+word grounding.
+For COCO Captions [14], we adopt
+TAM’s 5,000-image evaluation split [29] with COCO ob-
+ject annotations [31], using all images for localization and
+a randomly selected 1,000 subset for perturbation and head
+selection. Finally, following DEX-AR [10], we use 5,000
+ImageNet [16] validation images and 1,000 VQAv2 [21]
+validation image–question pairs for perturbation evaluation.
+Models. To assess WISH across diverse visual encoders
+and language-model backbones, we evaluate six VLMs:
+LLaVA-1.5-7B [32], BakLLaVA [43], Qwen3-VL-8B [7],
+GLM-4.6V-Flash [46], LLaVA-OneVision-1.5-8B [4], and
+LLaVA-OneVision-2-8B [5].
+5.2. Comparison to State-of-the-Art
+We compare the quality of WISH’s spatial explanations
+for the case of predictive faithfulness measured through
+image perturbation tests, and spatial localization mea-
+sured through segmentation-based tests.
+We compare
+against TAM [29] and DEX-AR [10], using their released
+implementations, and our implementations of Attention,
+Attn×Grad [11], Grad-CAM [41], and Chefer-CAM [12]
+(Supp. F). We also report WISH with fixed head budgets in
+the ablations (Sec. 5.5) and in Supp. C.2.
+5
+
+
+ImageNet
+VQAv2
+COCO Caption PASCAL VOC
+Method
+Del. ↑Ins. ↓Del. ↑Ins. ↓Del. ↑Ins. ↓Del. ↑Ins. ↓
+Qwen3-VL
+Attention
+0.18
+1.88
+0.80
+0.53
+1.02
+1.41
+1.19
+1.05
+Attn×Grad
+0.18
+1.86
+0.78
+0.53
+1.00
+1.42
+1.29
+0.98
+Grad-CAM
+0.30
+1.66
+0.75
+0.54
+1.10
+1.27
+1.24
+0.94
+Chefer-CAM 0.44
+1.44
+0.65
+0.48
+1.06
+1.31
+1.11
+1.08
+DEX-AR
+0.68
+1.31
+0.79
+0.55
+1.10
+1.25
+1.54
+0.95
+TAM
+0.62
+0.71
+0.67
+0.45
+1.01
+1.24
+1.67
+0.64
+WISH
+1.03
+0.56
+0.92
+0.40
+1.27
+0.99
+1.99
+0.59
+LLaVA-1.5
+Attention
+0.67
+0.24
+0.44
+0.07
+0.62
+0.27
+1.91
+0.62
+Attn×Grad
+0.71
+0.19
+0.46
+0.06
+0.64
+0.26
+2.20
+0.53
+Grad-CAM
+0.68
+0.20
+0.45
+0.05
+0.62
+0.26
+1.77
+0.60
+Chefer-CAM 0.63
+0.24
+0.46
+0.05
+0.61
+0.26
+1.76
+0.59
+DEX-AR
+0.71
+0.20
+0.42
+0.09
+0.65
+0.29
+2.48
+0.48
+TAM
+0.73
+0.14
+0.42
+0.14
+0.65
+0.21
+2.66
+0.43
+WISH
+0.75
+0.16
+0.49
+0.05
+0.72
+0.19
+2.71
+0.37
+GLM-4.6V
+Attention
+0.31
+1.29
+1.09
+0.74
+0.76
+0.92
+1.08
+0.87
+Attn×Grad
+0.32
+1.27
+1.14
+0.70
+0.76
+0.92
+1.16
+0.85
+Grad-CAM
+0.40
+1.19
+1.32
+0.67
+0.88
+0.80
+1.21
+0.80
+Chefer-CAM 0.37
+1.10
+1.26
+0.62
+0.83
+0.84
+1.17
+0.83
+DEX-AR
+0.82
+0.74
+1.24
+0.65
+0.96
+0.72
+1.08
+0.89
+TAM
+0.55
+0.60
+0.90
+0.86
+0.68
+0.95
+1.03
+0.92
+WISH
+0.68
+0.52
+1.11
+0.72
+0.93
+0.72
+1.32
+0.62
+ImageNet
+VQAv2
+COCO Caption PASCAL VOC
+Method
+Del. ↑Ins. ↓Del. ↑Ins. ↓Del. ↑Ins. ↓Del. ↑Ins. ↓
+BakLLaVA
+Attention
+2.12
+1.50
+0.42
+0.04
+1.12
+0.45
+2.63
+0.73
+Attn×Grad
+2.22
+1.43
+0.43
+0.03
+1.14
+0.44
+2.85
+0.63
+Grad-CAM
+2.25
+1.43
+0.43
+0.04
+1.13
+0.43
+2.57
+0.71
+Chefer-CAM 2.24
+1.39
+0.45
+0.02
+1.14
+0.44
+2.56
+0.70
+DEX-AR
+2.23
+1.28
+0.37
+0.06
+0.96
+0.57
+3.05
+0.59
+TAM
+1.87
+1.16
+0.47
+0.02
+1.02
+0.42
+3.01
+0.56
+WISH
+2.14
+1.06
+0.49
+0.01
+1.20
+0.34
+3.36
+0.48
+OV-1.5
+Attention
+1.62
+1.99
+0.29 −0.01 0.72
+0.45
+1.51
+0.73
+Attn×Grad
+1.73
+1.91
+0.30 −0.01 0.72
+0.45
+1.64
+0.72
+Grad-CAM
+1.79
+1.90
+0.27 −0.02 0.70
+0.47
+1.38
+0.77
+Chefer-CAM 1.51
+1.97
+0.23
+0.01
+0.72
+0.45
+1.37
+0.79
+DEX-AR
+2.04
+1.68
+0.19
+0.07
+0.65
+0.53
+1.69
+0.86
+TAM
+1.72
+1.19
+0.22
+0.08
+0.68
+0.40
+1.51
+0.55
+WISH
+1.96
+1.05
+0.39 −0.03 0.77
+0.35
+1.98
+0.49
+OV-2
+Attention
+0.70
+1.00
+0.71
+0.27
+0.63
+0.40
+1.32
+0.72
+Attn×Grad
+0.75
+0.94
+0.72
+0.25
+0.61
+0.41
+1.46
+0.68
+Grad-CAM
+0.74
+0.98
+0.70
+0.28
+0.56
+0.47
+1.06
+0.82
+Chefer-CAM 0.73
+0.97
+0.66
+0.26
+0.62
+0.40
+1.16
+0.73
+DEX-AR
+0.97
+0.76
+0.53
+0.36
+0.50
+0.50
+1.50
+0.78
+TAM
+1.13
+0.57
+0.58
+0.33
+0.59
+0.38
+1.61
+0.53
+WISH
+1.25
+0.51
+0.70
+0.24
+0.72
+0.32
+1.91
+0.51
+Table 1. Image perturbation evaluation across six VLMs on ImageNet, VQAv2, COCO Caption and PASCAL VOC. Values are the area
+under the log normalized-perplexity curve for deletion of the most relevant pixels first (Del., ↑) and insertion into a blurred image (Ins., ↓).
+Best value per model in bold, second best underlined.
+5.2.1. Image Perturbation
+We first evaluate whether explanation maps identify image
+regions that influence the target word prediction through
+image perturbation tests in Tab. 1. Metric. We use DEX-
+AR’s positive deletion (Del.) and insertion (Ins.) tests [10].
+Deletion replaces pixels ranked highest by the map with the
+dataset mean pixel value while insertion restores the frac-
+tion of highest ranked pixels from a gaussian blurred im-
+age. For each perturbation fraction b ∈{0, 0.1, . . . , 0.9},
+we compute δT (Ib) (Eq. (9)) over all target positions T , i.e.,
+the log of the perplexity ratio between the perturbed and the
+original image. We report the area under δT (Ib) as a func-
+tion of b. Higher is better for deletion, lower for insertion.
+Results. WISH beats both TAM and DEX-AR in 40 of 48
+comparisons. The exceptions cluster in two places. On Im-
+ageNet, DEX-AR deletes more effectively on three models
+while TAM inserts better on LLaVA-1.5. On GLM-4.6V,
+DEX-AR leads on both VQAv2 metrics and COCO dele-
+tion but ties on COCO insertion. WISH’s advantage is thus
+largest for explaining individual words in freely-generated
+captions and smallest for teacher forced single class names
+on object-centric images.
+5.2.2. Object Segmentation
+Second, we test whether the map of an object word cov-
+ers the object it names in Tab. 2. Metric. For each ob-
+ject word of the model’s own caption, we compare its map
+with the annotated mask of the object through three met-
+rics. Obj-IoU follows TAM’s protocol [29] and uses the
+best sub-token’s binarized map, while Soft-IoU and Energy
+Pointing Game (EPG) follow DEX-AR [10] measuring con-
+Image
+WISH
+TAM
+DEX-AR
+Qwen3-VL: “…dinner together around a table filled with food…”
+LLaVA-OneVision-2: “A person is riding a…”
+Figure 3. Visual explanations of object words in the models’ gen-
+erated captions comparing WISH, TAM, and DEX-AR. Explained
+words are underlined and bold.
+tinuous map overlap and energy concentration within the
+object mask respectively. Results. WISH’s maps overlap
+the named object best in most settings. On PASCAL VOC,
+it outperforms every baseline in Obj-IoU on all six models
+by 1.1–10.3 points. On COCO, it does so on five of six mod-
+els. It also achieves a higher Soft-IoU than every baseline in
+9 of 12 comparisons. However, WISH doesn’t lead on EPG
+suggesting that its maps cover the object more completely
+at the cost of some energy outside it. Qualitative examples
+of object words are shown in Fig. 3.
+5.3. Head Selection Evaluation
+To evaluate the effect of the heads selected by WISH on
+word predictions, we apply attention knockout [23], block-
+ing the attention of the selected heads St to the entire im-
+age tokens (R = I) and measuring the resulting drop in
+6
+
+
+PASCAL VOC
+COCO Caption
+Method
+Obj-IoU
+Soft-IoU
+EPG
+Obj-IoU
+Soft-IoU
+EPG
+Qwen3-VL
+Attention
+14.2
+8.6
+30.2
+10.4
+6.1
+22.0
+Attn×Grad
+8.6
+6.0
+29.7
+7.0
+4.6
+23.6
+Grad-CAM
+12.8
+8.1
+28.1
+9.3
+5.6
+19.9
+Chefer-CAM
+6.6
+5.5
+24.8
+4.7
+3.7
+17.6
+DEX-AR
+14.0
+9.9
+26.0
+12.7
+7.8
+18.8
+TAM
+21.8
+14.6
+33.5
+18.9
+11.9
+26.2
+WISH
+30.0
+19.9
+32.7
+24.6
+15.6
+25.2
+LLaVA-1.5
+Attention
+11.2
+5.4
+38.1
+12.0
+5.6
+27.5
+Attn×Grad
+20.0
+9.7
+52.2
+20.5
+9.6
+38.1
+Grad-CAM
+17.3
+8.0
+37.8
+18.2
+7.7
+26.7
+Chefer-CAM
+18.3
+8.6
+41.1
+20.2
+8.9
+31.3
+DEX-AR
+40.5
+20.0
+31.5
+28.9
+14.4
+20.0
+TAM
+49.8
+31.2
+57.2
+35.7
+22.0
+39.4
+WISH
+50.9
+28.2
+51.0
+35.0
+19.8
+33.0
+GLM-4.6V
+Attention
+13.4
+8.0
+29.7
+12.4
+6.7
+22.3
+Attn×Grad
+7.3
+5.2
+29.5
+8.4
+5.2
+24.8
+Grad-CAM
+14.6
+8.6
+28.6
+13.2
+6.9
+21.1
+Chefer-CAM
+10.5
+6.7
+29.7
+10.6
+5.9
+22.7
+DEX-AR
+8.6
+8.3
+23.3
+11.3
+7.9
+16.6
+TAM
+14.9
+10.7
+26.6
+15.0
+9.5
+21.4
+WISH
+22.9
+14.7
+29.4
+18.8
+11.7
+22.6
+BakLLaVA
+Attention
+21.7
+8.8
+39.7
+20.5
+8.1
+27.9
+Attn×Grad
+27.4
+12.2
+51.4
+25.5
+11.1
+37.6
+Grad-CAM
+25.2
+10.9
+41.8
+22.8
+9.6
+28.3
+Chefer-CAM
+21.7
+9.7
+41.8
+21.7
+9.1
+29.7
+DEX-AR
+40.7
+20.8
+34.5
+30.8
+15.3
+23.7
+TAM
+43.4
+28.2
+54.8
+35.2
+23.4
+41.1
+WISH
+50.1
+28.7
+50.4
+37.0
+21.6
+36.4
+OV-1.5
+Attention
+22.9
+12.2
+33.8
+18.0
+8.3
+24.5
+Attn×Grad
+16.1
+9.3
+35.0
+16.4
+8.4
+29.2
+Grad-CAM
+17.8
+9.8
+30.3
+14.0
+7.2
+21.1
+Chefer-CAM
+15.2
+9.0
+29.3
+14.7
+7.5
+22.4
+DEX-AR
+18.7
+11.7
+27.3
+17.5
+9.3
+20.6
+TAM
+21.4
+14.5
+33.8
+23.3
+14.4
+30.4
+WISH
+33.2
+20.4
+34.0
+27.5
+16.1
+26.9
+OV-2
+Attention
+12.3
+8.0
+31.7
+5.6
+4.3
+22.7
+Attn×Grad
+12.8
+8.0
+35.4
+13.8
+7.5
+29.3
+Grad-CAM
+11.8
+7.5
+27.3
+10.0
+5.7
+19.6
+Chefer-CAM
+11.6
+7.7
+28.3
+11.3
+6.3
+21.5
+DEX-AR
+18.2
+11.3
+27.3
+17.4
+9.6
+20.2
+TAM
+23.2
+15.1
+33.5
+23.3
+14.1
+28.4
+WISH
+32.4
+20.4
+33.8
+26.2
+15.5
+26.4
+Table 2. Localization performance comparison on PASCAL VOC
+and COCO Caption for the object words of each model’s own cap-
+tion. Reported metrics are Obj-IoU [29], Soft-IoU and EPG [10].
+the target word’s final log-probability. Metric. For a tar-
+get word yt, we define the drop in final log-probability
+after the knockout as δt(St, R) = log pθ(yt | I, y<t) −
+log p\(St,R)
+θ
+(yt | I, y<t), where p\(St,R)
+θ
+denotes the prob-
+ability after blocking attention to region R in the selected
+heads at the predicting position.
+Here, p\(St,R)
+θ
+is the
+model’s output probability after jointly blocking attention
+in every head in St. This metric measures the downstream
+effect of the selected head set. Baselines. We compare
+WISH’s head selection criterion against five alternative cri-
+teria and random selection, each selecting as many heads as
+WISH. We adapt DEX-AR weight that ranks heads by the
+relative magnitude of image and text gradients [10], atten-
+tion mass by their total visual attention and spatial coher-
+ence by their gradient-map autocorrelation using Moran’s
+I [35]. We also test two ways to rank heads using ground-
+truth object masks. Mask fit measures gradient energy in-
+side the mask relative to its area, and attention on mask
+0
+0.5
+1
+PASCAL
+0
+0.5
+1
+COCO
+Attention knockout effect relative to WISH
+WISH
+DEX-AR weight
+Attention mass
+Mask fit
+Attention on mask
+Spatial coherence
+Random
+Qwen3-VL
+LLaVA-1.5
+GLM-4.6V
+BakLLaVA
+OV-1.5
+OV-2
+Figure 4. Image-attention knockout across head-selection crite-
+ria on PASCAL and COCO object words. We report the drop in
+target-word log-probability when blocking attention to the whole
+image, relative to WISH. All head sets are of equal size. Mark-
+ers show individual models and black bars the six-model means.
+WISH’s effect exceeds every other criterion on every model.
+measures how much attention falls inside the mask. Ex-
+act criteria definitions are provided in Supp. H.4. Results.
+Blocking the heads selected by WISH from attending to
+the whole image lowers the target word’s log-probability by
+0.21–0.88 nats on PASCAL and 0.53–1.75 nats on COCO,
+whereas random sets of the same size change it by at most
+0.04 nats. On both datasets, WISH exceeds every other cri-
+terion on all six models (Fig. 4). Averaged across models,
+DEX-AR’s weighting comes closest at 69% (PASCAL) and
+66% (COCO) of WISH’s effect, while the remaining crite-
+ria, including the two that use the ground-truth mask, reach
+at most 37%. These results suggest that attending strongly
+to the image or producing a well-localized map does not
+necessarily make a head influential for the target word.
+5.4. Function-Word Grounding Evaluation
+We use Stanza [39] to parse function words and their as-
+sociated nouns in model-generated captions through Uni-
+versal Dependencies (UD) [36]. More specifically, we fo-
+cus on function words that attach to a noun naming an an-
+notated object. These include determiners (det), preposi-
+tions (case), coordinating conjunctions (cc), and numer-
+als (nummod). We further require the word to precede its
+noun and the noun to be the first mention of its object class,
+so that each word introduces an object not yet named in
+the caption and its explanation is computed before that ob-
+ject is named. We keep the first function word that intro-
+duces each object and evaluate captions in which at least
+two objects are introduced this way.
+Further details on
+function-word selection and excluded categories are pro-
+vided in Supp. I. We report FWP-AUC and FWS (Sec. 4)
+and positive deletion (Sec. 5.2.1) with the function word
+as the target, T = {t}, which measures whether the re-
+gions highlighted for a function word affect its own predic-
+7
+
+
+Method
+Del.↑
+FWP-AUC↑
+FWS↑
+Attention
+1.24 [1.16, 1.32] 0.34 [0.28, 0.40] 0.70 [0.48, 0.95]
+Attn×Grad
+1.26 [1.17, 1.35] 0.35 [0.29, 0.41] 1.22 [1.02, 1.41]
+Grad-CAM
+1.36 [1.26, 1.47] 0.35 [0.30, 0.40] 0.88 [0.67, 1.10]
+Chefer-CAM 1.33 [1.24, 1.43] 0.32 [0.26, 0.37] 0.91 [0.67, 1.16]
+DEX-AR
+1.32 [1.23, 1.42] 0.12 [0.04, 0.20] 0.77 [0.25, 1.26]
+TAM
+1.03 [0.93, 1.12] 0.16 [0.06, 0.26] 1.05 [0.43, 1.68]
+WISH
+1.57 [1.46, 1.69] 0.52 [0.41, 0.62] 2.68 [2.10, 3.24]
+Table 3. Function-word grounding on PASCAL VOC on 2,984
+nouns for captions with at least two objects. Positive deletion with
+the function word as target (Del.), FWP-AUC (Eq. (10)) and FWS
+(Eq. (11)) in percentages. Averaged over function-word categories
+and six models; 95% bootstrap intervals in square brackets.
+Image
+WISH
+TAM
+DEX-AR
+“Three”
+“on”
+“Three children are joyfully riding on a black motorcycle…”
+Figure 5.
+Function words of different categories in a LLaVA-
+OneVision-1.5 caption: the numeral “Three” introduces children
+and the preposition “on” introduces motorcycle, each explained
+before the noun it introduces is generated.
+tion. All reported results are averaged over the six models.
+Results. Tab. 3 shows that FWP-AUC is positive for ev-
+ery method. Thus, removing the region highlighted for a
+function word lowers the probability of the noun it intro-
+duces more than removing the regions highlighted for the
+other function words.
+WISH captures this best by scor-
+ing 0.52 against 0.35 for Grad-CAM (difference 0.17 [0.06,
+0.27]). The same regions also matter for the function word
+itself, where WISH again leads (Del. 1.57 against 1.36 for
+Grad-CAM). On FWS, WISH scores 2.68 against 1.22 for
+Attn×Grad (difference 1.47 [0.92, 2.00]). WISH leads on
+five of six models on each metric, while TAM and DEX-AR
+score lowest on FWP-AUC, as their function-word maps
+change little between words. Together, these results indi-
+cate that VLMs already rely on the region of the upcoming
+object when generating the function word that introduces it.
+Fig. 5 shows qualitative examples from different categories
+of function-words (per-model results in Supp. I.).
+5.5. Ablation Studies
+We ablate the contribution of WISH’s head-selection, spa-
+tial filtering and aggregation components by changing one
+component at a time while keeping the others fixed. Tab. 4
+reports results on PASCAL VOC, averaged across six mod-
+els. The best fixed budget K = 64 was tuned based on PAS-
+CAL VOC training set (Supp. C.2). Head selection. The
+adaptively selected set based on the knee matches the best
+Variant
+Del.↑Obj-IoU↑Soft-IoU↑EPG↑
+Selection
+Random (knee-sized)
+1.05
+17.4
+12.5
+25.3
+All heads
+1.76
+26.5
+18.8
+27.6
+sℓ,h
+t
+: Top-64
+2.21
+36.7
+22.1
+38.4
+(Ours) sℓ,h
+t
+: Knee
+2.21
+36.6
+22.0
+38.5
+Filtering
+None
+2.03
+28.7
+16.1
+36.2
+3×3 mean
+2.12
+33.5
+20.6
+31.1
+3×3 Gaussian (σ = 1)
+2.13
+33.5
+20.3
+31.3
+(Ours) 3×3 median
+2.21
+36.6
+22.0
+38.5
+Aggregation
+Mean
+2.20
+35.8
+20.0
+34.2
+Median
+2.18
+36.4
+22.3
+37.2
+Rank-weighted mean
+2.23
+35.8
+20.2
+35.3
+(Ours) Rank-weighted median 2.21
+36.6
+22.0
+38.5
+Table 4. Controlled ablation of WISH on PASCAL VOC (six-
+model means). Heads are ranked by the WISH score sℓ,h
+t
+, where
+Knee is WISH’s adaptive head selection and Top-64 keeps a fixed
+budget of the 64 highest-scoring heads. (Ours) marks WISH’s de-
+fault choice, shown last in each block.
+fixed budget of 64 heads, achieving 2.21 positive-deletion
+AUC and 36.6 Obj-IoU compared with 2.21 and 36.7 for
+Top-64. This shows that the knee comes close to the best
+tuned budget without tuning, since it adapts the number of
+heads to each word. Selecting all positive-scoring heads re-
+duces these values to 1.76 and 26.5, while random selection
+at the knee’s budget yields 1.05 and 17.4. Thus, maps built
+from the adaptively selected heads are better on all met-
+rics than not selecting at all (all heads). We further com-
+pare the score (Eq. (5)) with the exact attention knockout
+score it approximates (Eq. (3)). The Spearman correlation
+between the scores and measured drops is at least 0.999
+in median across target words for each of the six models
+(Supp. Fig. S1). Spatial Filtering. We assess whether fil-
+tering noisy, isolated visual tokens in each head’s gradient
+map improves explanation quality. Removing the 3 × 3
+median filter reduces positive-deletion AUC by 0.18 and
+Obj-IoU by 7.9 points. Replacing it with mean or Gaus-
+sian filtering also lowers all four metrics, suggesting that
+the median filter is more effective at suppressing outliers
+while preserving spatial structure.
+Aggregation.
+Com-
+paring different aggregation methods yields similar results.
+Across the rank-weighted median, rank-weighted mean, un-
+weighted median, and mean, positive-deletion AUC varies
+by at most 0.05 and Obj-IoU by 0.8 points.
+However,
+the rank-weighted median achieves the highest EPG (38.5),
+compared with 35.3, 37.2, and 34.2, respectively. The per-
+model results are provided in the supplement (Supp. J).
+6. Conclusion
+We propose WISH as a method for head-selection based ex-
+plainability for VLMs. Our results show that head selection
+improves explainability and that a head’s importance can be
+estimated from its contribution to the target word. This al-
+lows us to show that, similar to LLMs, VLMs also exhibit
+8
+
+
+look-ahead grounding, indicating that VLMs already rely
+on an object’s image region while generating the function
+word that introduces it, before naming the object.
+LLM Usage Statement
+We used OpenAI’s ChatGPT and Anthropic’s Claude to edit
+and refine author-produced manuscript text, implementa-
+tion code and figures and diagrams. We did not use LLMs or
+other generative AI tools to design or run experiments, ana-
+lyze results, create or annotate datasets, or develop research
+ideas, hypotheses, claims, or conclusions. We did use a lo-
+cally hosted Qwen3.6-27B and shared major portions of the
+manuscript to it.
+References
+[1] Samira Abnar and Willem Zuidema. Quantifying attention
+flow in transformers.
+In Proceedings of the 58th Annual
+Meeting of the Association for Computational Linguistics
+(ACL), 2020. 2
+[2] Reduan Achtibat, Sayed Mohammad Vakilzadeh Hatefi,
+Maximilian Dreyer, Aakriti Jain, Thomas Wiegand, Sebas-
+tian Lapuschkin, and Wojciech Samek. AttnLRP: Attention-
+aware layer-wise relevance propagation for transformers.
+In International Conference on Machine Learning (ICML),
+2024. 2
+[3] Julius Adebayo, Michael Muelly, Ilaria Liccardi, and Been
+Kim. Debugging tests for model explanations. In Advances
+in Neural Information Processing Systems (NeurIPS), 2020.
+1
+[4] Xiang An, Yin Xie, Kaicheng Yang, Wenkang Zhang,
+Xiuwei Zhao, Zheng Cheng, Yirui Wang, Songcen Xu,
+Changrui Chen, Didi Zhu, Chunsheng Wu, Huajie Tan,
+Chunyuan Li, Jing Yang, Jie Yu, Xiyao Wang, Bin Qin,
+Yumeng Wang, Zizhen Yan, Ziyong Feng, Ziwei Liu, Bo
+Li, and Jiankang Deng. LLaVA-OneVision-1.5: Fully open
+framework for democratized multimodal training.
+arXiv
+preprint arXiv:2509.23661, 2025. 2, 5, 21
+[5] Xiang An, Yin Xie, Feilong Tang, Yunyao Yan, Hua-
+jie Tan, Didi Zhu, Changrui Chen, Xiuwei Zhao, Bin
+Qin, Kaicheng Yang, Yifei Shen, Yuanhan Zhang, Kaichen
+Zhang, Wenkang Zhang, Zheng Cheng, Nansen Zhang,
+Chunsheng Wu, Chunjiang Ge, Zimin Ran, Dehua Song,
+Chunyuan Li, Shikun Feng, Ming Hu, Zhangquan Chen,
+Junbo Niu, Bo Li, Ziyong Feng, Ziwei Liu, Zongyuan
+Ge, and Jiankang Deng.
+LLaVA-OneVision-2: Towards
+next-generation perceptual intelligence.
+arXiv preprint
+arXiv:2605.25979, 2026. 2, 5, 21
+[6] Sebastian Bach, Alexander Binder, Gr´egoire Montavon,
+Frederick Klauschen, Klaus-Robert M¨uller, and Wojciech
+Samek. On pixel-wise explanations for non-linear classifier
+decisions by layer-wise relevance propagation. PLOS ONE,
+10(7):e0130140, 2015. 2
+[7] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, Zesen Cheng, Lianghao Deng, Wei Ding, Chang Gao,
+Chunjiang Ge, et al.
+Qwen3-VL technical report.
+arXiv
+preprint arXiv:2511.21631, 2025. 1, 2, 5, 21
+[8] Zechen Bai, Pichao Wang, Tianjun Xiao, Tong He, Zongbo
+Han, Zheng Zhang, and Mike Zheng Shou. Hallucination of
+multimodal large language models: A survey. arXiv preprint
+arXiv:2404.18930, 2024. 1
+[9] Gagan Bansal, Tongshuang Wu, Joyce Zhou, Raymond
+Fok, Besmira Nushi, Ece Kamar, Marco Tulio Ribeiro, and
+Daniel S. Weld. Does the whole exceed its parts? the effect
+of AI explanations on complementary team performance. In
+Proceedings of the CHI Conference on Human Factors in
+Computing Systems (CHI), 2021. 1
+[10] Walid Bousselham, Angie Boggust, Hendrik Strobelt, and
+Hilde Kuehne. DEX-AR: A dynamic explainability method
+for autoregressive vision-language models.
+In European
+Conference on Computer Vision, pages 339–356, 2026. 1,
+2, 4, 5, 6, 7, 19, 20, 22
+9
+
+
+[11] Hila Chefer, Shir Gur, and Lior Wolf. Transformer inter-
+pretability beyond attention visualization. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), 2021. 5, 19
+[12] Hila Chefer, Shir Gur, and Lior Wolf.
+Generic attention-
+model explainability for interpreting bi-modal and encoder-
+decoder transformers. In Proceedings of the IEEE/CVF In-
+ternational Conference on Computer Vision (ICCV), 2021.
+2, 5, 20
+[13] Ruoyu Chen, Xiaoqing Guo, Kangwei Liu, Siyuan Liang,
+Shiming Liu, Qunli Zhang, Laiyuan Wang, Hua Zhang, and
+Xiaochun Cao. Where mllms attend and what they rely on:
+Explaining autoregressive token generation. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition, pages 17057–17066, 2026. 2, 20
+[14] Xinlei Chen, Hao Fang, Tsung-Yi Lin, Ramakrishna Vedan-
+tam, Saurabh Gupta, Piotr Doll´ar, and C. Lawrence Zitnick.
+Microsoft COCO captions: Data collection and evaluation
+server. arXiv preprint arXiv:1504.00325, 2015. 5, 22
+[15] Christopher Clark, Jieyu Zhang, Zixian Ma, Jae Sung Park,
+Rohun Tripathi, Sangho Lee, Mohammadreza Salehi, Ja-
+son Ren, Chris Dongjoo Kim, Yinuo Yang, Vincent Shao,
+Yue Yang, Weikai Huang, Ziqi Gao, Taira Anderson, Jian-
+rui Zhang, Jitesh Jain, George Stoica, Ali Farhadi, and Ran-
+jay Krishna. Molmo2: Open weights and data for vision-
+language models with video understanding and ground-
+ing. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 28652–
+28668, 2026. 1
+[16] Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li,
+and Li Fei-Fei. ImageNet: A large-scale hierarchical im-
+age database.
+In Proceedings of the IEEE Conference on
+Computer Vision and Pattern Recognition (CVPR), 2009. 5,
+22
+[17] Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov,
+Dirk Weissenborn, Xiaohua Zhai, Thomas Unterthiner,
+Mostafa Dehghani, Matthias Minderer, Georg Heigold, Syl-
+vain Gelly, Jakob Uszkoreit, and Neil Houlsby. An image is
+worth 16x16 words: Transformers for image recognition at
+scale. In International Conference on Learning Representa-
+tions, 2021. 2
+[18] Mark Everingham,
+Luc Van Gool,
+Christopher K. I.
+Williams, John Winn, and Andrew Zisserman. The PASCAL
+visual object classes (VOC) challenge. International Journal
+of Computer Vision, 88(2):303–338, 2010. 5, 21
+[19] Mor Geva, Jasmijn Bastings, Katja Filippova, and Amir
+Globerson. Dissecting recall of factual associations in auto-
+regressive language models. In Proceedings of the 2023 Con-
+ference on Empirical Methods in Natural Language Process-
+ing (EMNLP), pages 12216–12235, 2023. 3, 13
+[20] Google DeepMind. Gemini 3.1 Pro: Model card. https:
+/ / deepmind . google / models / model - cards /
+gemini-3-1-pro/, 2026. 1
+[21] Yash Goyal, Tejas Khot, Douglas Summers-Stay, Dhruv Ba-
+tra, and Devi Parikh.
+Making the V in VQA matter: El-
+evating the role of image understanding in visual question
+answering. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), 2017. 5,
+22
+[22] Sarthak Jain and Byron C. Wallace.
+Attention is not ex-
+planation.
+In Proceedings of the 2019 Conference of the
+North American Chapter of the Association for Computa-
+tional Linguistics: Human Language Technologies (NAACL-
+HLT), 2019. 3
+[23] Omri Kaduri, Shai Bagon, and Tali Dekel. What’s in the
+image? a deep-dive into the vision of vision language mod-
+els. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 14549–
+14558, 2025. 3, 6, 13
+[24] Seil Kang, Jinyeong Kim, Junhyeok Kim, and Seong Jae
+Hwang.
+Your large vision-language model only needs a
+few attention heads for visual grounding. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 9339–9350, 2025. 1, 2
+[25] Seil Kang, Jinyeong Kim, Junhyeok Kim, and Seong Jae
+Hwang. See what you are told: Visual attention sink in large
+multimodal models. In International Conference on Learn-
+ing Representations (ICLR), 2025. 3
+[26] J´anos Kram´ar, Tom Lieberum, Rohin Shah, and Neel Nanda.
+AtP*: An efficient and scalable method for localizing LLM
+behaviour to components. arXiv preprint arXiv:2403.00745,
+2024. 3
+[27] Alex Krizhevsky, Ilya Sutskever, and Geoffrey E. Hinton.
+ImageNet classification with deep convolutional neural net-
+works. In Advances in Neural Information Processing Sys-
+tems, 2012. 2
+[28] Aaron Branson Cigres Li, Zhaowei Wang, Yu Zhao, Yiming
+Du, Haobo Li, Xiyu Ren, Ginny Wong, Simon See, Lishu
+Luo, Haodong Duan, Pasquale Minervini, and Yangqiu
+Song. Can retrieval heads see images? multimodal retrieval
+heads in long-context vision-language models. In Proceed-
+ings of the 2026 Conference on Empirical Methods in Natu-
+ral Language Processing, pages 28801–28818. Association
+for Computational Linguistics, 2026. 1, 2
+[29] Yi Li, Hualiang Wang, Xinpeng Ding, Haonan Wang, and
+Xiaomeng Li. Token activation map to visually explain mul-
+timodal llms. In Proceedings of the IEEE/CVF International
+Conference on Computer Vision, pages 48–58, 2025. 1, 2, 3,
+4, 5, 6, 7, 19, 21, 22
+[30] Niclas Lietzow,
+Danielle Bitterman,
+Carsten Eickhoff,
+William Rudman, and Michal Golovanevsky. Vision-default,
+prior-override: Causal mechanisms of perception-knowledge
+conflict in vision-language models. In Findings of the Asso-
+ciation for Computational Linguistics: EMNLP 2026, pages
+43282–43298, 2026. 1
+[31] Tsung-Yi Lin, Michael Maire, Serge Belongie, James Hays,
+Pietro Perona, Deva Ramanan, Piotr Doll´ar, and C. Lawrence
+Zitnick. Microsoft COCO: Common objects in context. In
+Computer Vision – ECCV 2014, pages 740–755. Springer,
+2014. 5, 22
+[32] Haotian Liu, Chunyuan Li, Yuheng Li, and Yong Jae Lee.
+Improved baselines with visual instruction tuning. In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 26296–26306, 2024.
+2, 4, 5, 21
+10
+
+
+[33] Tianyi Men, Pengfei Cao, Zhuoran Jin, Yubo Chen, Kang
+Liu, and Jun Zhao. Unlocking the future: Exploring look-
+ahead planning mechanistic interpretability in large language
+models. arXiv preprint arXiv:2406.16033, 2024. 2, 3
+[34] Paul Michel, Omer Levy, and Graham Neubig. Are sixteen
+heads really better than one? In Advances in Neural Infor-
+mation Processing Systems (NeurIPS), 2019. 2, 3
+[35] P. A. P. Moran. Notes on continuous stochastic phenomena.
+Biometrika, 37(1-2):17–23, 1950. 7, 22
+[36] Joakim Nivre, Marie-Catherine de Marneffe, Filip Ginter,
+Jan Hajiˇc, Christopher D. Manning, Sampo Pyysalo, Se-
+bastian Schuster, Francis Tyers, and Daniel Zeman.
+Uni-
+versal Dependencies v2: An evergrowing multilingual tree-
+bank collection.
+In Proceedings of the Twelfth Language
+Resources and Evaluation Conference (LREC), pages 4034–
+4043. European Language Resources Association, 2020. 7,
+23
+[37] nostalgebraist.
+interpreting GPT: the logit lens.
+Less-
+Wrong, https://www.lesswrong.com/posts/
+AcKRB8wDpdaN6v6ru/interpreting-gpt-the-
+logit-lens, 2020. 3, 13
+[38] Koyena Pal, Jiuding Sun, Andrew Yuan, Byron C. Wallace,
+and David Bau.
+Future lens: Anticipating subsequent to-
+kens from a single hidden state.
+In Proceedings of the
+Conference on Computational Natural Language Learning
+(CoNLL), 2023. 2, 3
+[39] Peng Qi, Yuhao Zhang, Yuhui Zhang, Jason Bolton, and
+Christopher D. Manning. Stanza: A python natural language
+processing toolkit for many human languages. In Proceed-
+ings of the 58th Annual Meeting of the Association for Com-
+putational Linguistics: System Demonstrations, pages 101–
+108. Association for Computational Linguistics, 2020. 7, 23
+[40] Timothy Schauml¨offel, Martina G. Vilas, and Gemma Roig.
+Mechanisms of object localization in vision-language mod-
+els. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 31356–
+31365, 2026. 1
+[41] Ramprasaath R. Selvaraju, Michael Cogswell, Abhishek
+Das, Ramakrishna Vedantam, Devi Parikh, and Dhruv Ba-
+tra. Grad-CAM: Visual explanations from deep networks via
+gradient-based localization. In Proceedings of the IEEE In-
+ternational Conference on Computer Vision (ICCV), 2017.
+2, 5, 20
+[42] Karen Simonyan, Andrea Vedaldi, and Andrew Zisserman.
+Deep inside convolutional networks: Visualising image clas-
+sification models and saliency maps. In Workshop at Inter-
+national Conference on Learning Representations (ICLR),
+2014. 2
+[43] SkunkworksAI.
+BakLLaVA-1:
+A
+Mistral-7B
+base
+augmented
+with
+the
+LLaVA-1.5
+architecture.
+https : / / huggingface . co / SkunkworksAI /
+BakLLaVA- 1, 2023.
+Model card; evaluated via the
+llava-hf/bakLlava-v1-hf checkpoint. 2, 5, 21
+[44] Xurui Song, Weishi Wang, Zhongqi Yue, Kuluhan Binici,
+Tao Bai, Hongxin Shao, Daniel Dahlmeier, and Jun Luo.
+Visual attention faithfulness in vision-language models is
+heterogeneous. In Proceedings of the 2026 Conference on
+Empirical Methods in Natural Language Processing, pages
+26472–26486, 2026. 3
+[45] Mukund Sundararajan, Ankur Taly, and Qiqi Yan. Axiomatic
+attribution for deep networks. In Proceedings of the 34th In-
+ternational Conference on Machine Learning (ICML), 2017.
+2
+[46] V Team, Wenyi Hong, Wenmeng Yu, Xiaotao Gu, et al.
+GLM-4.5V and GLM-4.1V-Thinking:
+Towards versatile
+multimodal reasoning with scalable reinforcement learning.
+arXiv preprint arXiv:2507.01006, 2025. 2, 5, 21
+[47] Elena Voita, David Talbot, Fedor Moiseev, Rico Sennrich,
+and Ivan Titov. Analyzing multi-head self-attention: Spe-
+cialized heads do the heavy lifting, the rest can be pruned. In
+Proceedings of the 57th Annual Meeting of the Association
+for Computational Linguistics (ACL), 2019. 2
+[48] Weiyun Wang, Zhangwei Gao, Lixin Gu, Hengjun Pu, Long
+Cui, Xingguang Wei, Zhaoyang Liu, Linglin Jing, Shenglong
+Ye, Jie Shao, et al. InternVL3.5: Advancing open-source
+multimodal models in versatility, reasoning, and efficiency.
+arXiv preprint arXiv:2508.18265, 2025. 1
+[49] Sarah Wiegreffe and Yuval Pinter. Attention is not not expla-
+nation. In Proceedings of the 2019 Conference on Empirical
+Methods in Natural Language Processing and the 9th Inter-
+national Joint Conference on Natural Language Processing
+(EMNLP-IJCNLP), 2019. 3
+[50] Bolei Zhou, Aditya Khosla, Agata Lapedriza, Aude Oliva,
+and Antonio Torralba. Learning deep features for discrimi-
+native localization. In Proceedings of the IEEE Conference
+on Computer Vision and Pattern Recognition (CVPR), 2016.
+2
+11
+
+
+WISH: Word-Informed Selection of Heads for Vision-Language Explainability
+Supplementary Material
+Contents
+A. Notation . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+13
+B. Derivation of the Head-Ranking Score . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+13
+B.1. Attention Knockout and Renormalization
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+13
+B.2. First-Order Approximation . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+13
+B.3. The Token’s Score as a Softmax Gradient
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+16
+B.4. Tokens with Positive Scores
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+16
+B.5. The Head-Ranking Score . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+16
+C. Head Selection and Map Construction . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+17
+C.1. Adaptive Head Selection . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+17
+C.2. Fixed Top-K Head Selection . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+17
+C.3. Spatial Filtering and Head Aggregation
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+17
+D. Validity of the Attention Knockout Approximation . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+17
+D.1. Accuracy Against Exact Knockouts
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+17
+D.2. Blocked Region and Readout . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+18
+E. Computational Cost . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+19
+F. Baselines and Implementation
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+19
+G. Comparison with EAGLE . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+20
+G.1. Localization and Perturbation . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+20
+G.2. Inference Time and Memory . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+21
+H. Evaluation Protocols . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+21
+H.1. Evaluation Setup
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+21
+H.2. Datasets . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+21
+H.3. Attention Knockout Evaluation Protocol . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+22
+H.4. Head Rankings
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+22
+I.
+Function-Word Grounding . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+23
+I.1.
+Visualizing FWS and FWP-AUC . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+23
+I.2.
+Function Words in Other Languages . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+24
+J. Additional Results . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+24
+J.1.
+Ablation per Model . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+24
+J.2.
+Understanding Model Outputs with WISH . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+24
+12
+
+
+A. Notation
+Tab. S1 lists the symbols used in the main paper and in this
+supplementary material. Citation numbers refer to the ref-
+erence list of the main paper.
+B. Derivation of the Head-Ranking Score
+We first derive how an attention knockout [19, 23] changes
+a head’s attention weights. We then use that exact change
+to obtain a first-order approximation of the knockout’s ef-
+fect on the target word’s layer logit (Eq. (S12)) and use the
+approximation to define the head-ranking score (Eq. (S20)).
+Throughout this section the step t, layer ℓand head h are
+fixed.
+B.1. Attention Knockout and Renormalization
+Blocking a head from a set of visual tokens sets their atten-
+tion weights to zero. The softmax then redistributes the re-
+moved weight in proportion to the original weights of the re-
+maining keys. To derive this renormalization, we start with
+the attention computation before any tokens are blocked.
+Each head computes pre-softmax attention scores from its
+query and key projections. Its attention weights are the soft-
+max of these scores over the keys:
+eℓ,h = Qℓ,hKℓ,h⊤
+√dk
+,
+Aℓ,h = softmax
+ eℓ,h
+,
+(S1)
+where eℓ,h and Aℓ,h are the scores and the weights of head
+(ℓ, h), Qℓ,h and Kℓ,h are its query and key projections, and
+dk is the key dimension per head. For the knockout, we only
+need the row used to predict the target word. At the predict-
+ing row, the attention weight to each key is its exponentiated
+score divided by the sum over all keys:
+Aℓ,h
+k
+=
+exp(eℓ,h
+k )
+P
+k′∈K exp(eℓ,h
+k′ )
+,
+(S2)
+where eℓ,h
+k
+and Aℓ,h
+k
+are the score and the weight to key k ∈
+K. Rearranging this expression lets us write each numerator
+in terms of the original attention weight and the original
+denominator, as exp(eℓ,h
+k ) = Aℓ,h
+k
+P
+k′∈K exp(eℓ,h
+k′ ).
+Knocking out a visual region R ⊂I sets eℓ,h
+j
+= −∞
+for j ∈R and leaves every other score unchanged. The
+blocked numerators become exp(−∞) = 0, so the denom-
+inator loses exactly the terms for the blocked keys. With
+exp(eℓ,h
+j ) = Aℓ,h
+j
+P
+k′∈K exp(eℓ,h
+k′ ), the softmax denomi-
+nator after the knockout is
+X
+k∈K\R
+exp(eℓ,h
+k )
+=
+X
+k′∈K
+exp(eℓ,h
+k′ ) −
+X
+j∈R
+exp(eℓ,h
+j )
+=
+X
+k′∈K
+exp(eℓ,h
+k′ ) −
+X
+j∈R
+Aℓ,h
+j
+X
+k′∈K
+exp(eℓ,h
+k′ )
+=
+
+1 −
+X
+j∈R
+Aℓ,h
+j
+ X
+k′∈K
+exp(eℓ,h
+k′ ).
+(S3)
+A remaining key k
+∈
+K \ R keeps its numera-
+tor exp(eℓ,h
+k ) and gets this new denominator.
+Since
+exp(eℓ,h
+k )/ P
+k′∈K exp(eℓ,h
+k′ ) = Aℓ,h
+k , the attention weights
+after the knockout are
+Aℓ,h,\R
+k
+=
+
+
+
+
+
+0,
+k ∈R,
+Aℓ,h
+k
+1 −P
+j∈R Aℓ,h
+j
+,
+k ∈K \ R,
+(S4)
+where Aℓ,h,\R
+k
+is the attention weight to key k after head
+(ℓ, h) is blocked from R. The new denominator scales up
+the weights of all remaining keys by the same factor, includ-
+ing the weights of text tokens. Since the blocked keys are
+visual and at least one text key remains, P
+j∈R Aℓ,h
+j
+< 1 for
+finite scores.
+To express the knockout’s effect on the layer logit,
+we will use the difference between the original and
+knocked-out weights. A blocked key j ∈R loses its whole
+weight, so its change is Aℓ,h
+j
+−0 = Aℓ,h
+j . For a remaining
+key k ∈K \ R, the change in attention after blocking R is
+Aℓ,h
+k
+−Aℓ,h,\R
+k
+= Aℓ,h
+k
+−
+Aℓ,h
+k
+1 −P
+j∈R Aℓ,h
+j
+= Aℓ,h
+k
+ 1 −P
+j∈R Aℓ,h
+j
+
+−1
+1 −P
+j∈R Aℓ,h
+j
+= −
+P
+j∈R Aℓ,h
+j
+1 −P
+j∈R Aℓ,h
+j
+Aℓ,h
+k .
+(S5)
+The blocked keys lose a total weight of P
+j∈R Aℓ,h
+j . Be-
+fore the knockout, the remaining keys have total weight
+1 −P
+j∈R Aℓ,h
+j , so Eq. (S5) shows that they gain ex-
+actly P
+j∈R Aℓ,h
+j .
+The losses and gains cancel, so the
+knocked-out row still sums to one.
+B.2. First-Order Approximation
+The renormalization gives the exact change to the attention
+row. To estimate the effect of that change on the layer logit,
+we use the gradient at the original row. We read the layer
+logit of the target word with the logit lens [37]. It projects
+13
+
+
+Symbol
+Meaning
+Model and attention (Sec. 3.1 of the main paper)
+L, H
+number of layers and number of attention heads per layer
+ℓ, h
+layer index and head index
+t, yt, y<t
+generation step, the token generated at step t (the target word) and the tokens before it
+zℓ
+i ∈Rd
+token representation at sequence position i after layer ℓ, with dimension d
+Qℓ,h, Kℓ,h, dk
+query and key projections of head (ℓ, h), with key dimension dk per head
+eℓ,h, Aℓ,h
+pre-softmax attention scores and attention weights of head (ℓ, h)
+Aℓ,h
+i,j
+attention weight from query position i to key position j
+eℓ,h
+k , Aℓ,h
+k
+attention scores and attention weights at the predicting row i = −1, to key k
+K
+key positions accessible from the predicting row including visual and text tokens
+I ⊂K
+positions of the visual tokens j. The text tokens are K \ I
+WU, V
+unembedding matrix and vocabulary
+Norm
+the model’s final normalization
+ˆoℓ(yt)
+layer logit (logit lens) of yt at layer ℓ
+pθ(yt | I, y<t)
+the model’s output probability of yt given the image I and the preceding tokens
+Head-ranking score (Sec. 3.1 of the main paper, Sec. B)
+R ⊂I
+a set of visual tokens removed from one head’s attention
+ˆoℓ,\(h,R)(yt)
+layer logit after blocking head (ℓ, h)’s attention to R
+∆ℓ,h(R)
+attention knockout score ˆoℓ(yt) −ˆoℓ,\(h,R)(yt)
+Gℓ,h
+k
+attention-gradient ∂ˆoℓ(yt)/∂Aℓ,h
+k , k ∈K
+¯Gℓ,h
+attention-weighted mean gradient over all keys, P
+k∈K Aℓ,h
+k Gℓ,h
+k
+Cℓ,h
+j
+token’s score Aℓ,h
+j
+(Gℓ,h
+j
+−¯Gℓ,h) = ∂ˆoℓ(yt)/∂eℓ,h
+j
+Rℓ,h
++
+visual tokens with positive scores {j ∈I : Cℓ,h
+j
+> 0}
+sℓ,h
+t
+WISH head-ranking score
+⌊x⌋+
+max(x, 0) / ReLU(x)
+Selection and map (Secs. 3.1 and 3.2 of the main paper, Sec. C)
+nt, s(i)
+t
+number of heads with sℓ,h
+t
+> 0 and the i-th largest positive score
+ρℓ,h
+t
+rank of head (ℓ, h) among the positive scores (1 = highest)
+ui, vi
+normalized rank and normalized score of the rank–score curve
+i⋆, St
+knee index and selected head set
+K
+fixed head budget of the Top-K selection (Sec. C.2)
+P ℓ,h
+j
+, eP ℓ,h
+j
+positive attention gradient ⌊Gℓ,h
+j
+⌋+, before and after the 3 × 3 median
+N(j)
+3 × 3 neighborhood of j on the visual-token grid (replicate padding)
+ωt
+rank weights of the heads in St, decreasing linearly with ρℓ,h
+t
+ωℓ,h
+t
+weight of head (ℓ, h) ∈St, 2(|St| + 1 −ρℓ,h
+t
+)/(|St|(|St| + 1))
+medianωt
+weighted median across the heads in St
+Mt, Mt,j, c
+Mt,j
+heatmap of yt, its value at visual token j and its value after min–max normalization
+Evaluation (Secs. 4 and 5 of the main paper)
+I, Ib
+input image, and the image with a fraction b of its pixels replaced
+b
+perturbed fraction, b ∈{0, 0.1, . . . , 0.9}
+T
+token positions over which a log-probability change is averaged
+δT (Ib)
+mean log-probability change at the positions T from I to Ib
+¯
+Mt
+ground-truth segmentation mask of the object named by word yt
+I ¯
+Mt ⊂I
+visual tokens covered by ¯
+Mt
+p\(S,R)
+θ
+output probability after blocking every head in S from R at the predicting row
+δt(St, R)
+drop in the final log-probability of yt when the heads in St are blocked from R
+yn, ¯
+Mn
+noun introduced by the function word yt (n > t) and the ground-truth mask of its object
+F
+positions of the other function words of the caption, each introducing a different object
+It
+b, It′
+b
+Ib with the highest-ranked cells of the map of yt or of yt′ (t′ ∈F) replaced
+FWP(b), FWP-AUC
+function-word perturbation at fraction b and its normalized area over b
+Ot
+masks of the other objects introduced by function words in the caption
+FWSt
+function-word segmentation score
+Table S1. Symbols used in the paper and the supplementary material.
+14
+
+
+the representation of the predicting position after layer ℓ
+onto the vocabulary:
+ˆoℓ(yt) =
+
+WU Norm(zℓ
+−1)
+
+yt,
+(S6)
+where ˆoℓ(yt) is the layer logit of yt, zℓ
+−1 is the represen-
+tation of the predicting position after layer ℓ, Norm is the
+model’s final normalization and WU is the unembedding
+matrix. To isolate the effect of the knockout, we treat ˆoℓ(yt)
+as a function of the attention row of head (ℓ, h) and keep
+all other inputs, parameters and heads fixed. The attention
+knockout score is the layer logit at the original row minus
+the layer logit at the knocked-out row:
+∆ℓ,h(R) = ˆoℓ(yt) −ˆoℓ,\(h,R)(yt),
+(S7)
+where ˆoℓ,\(h,R)(yt) is the layer logit after head (ℓ, h) is
+blocked from R. A first-order Taylor expansion around the
+original row approximates the layer logit after the knockout
+as
+ˆoℓ,\(h,R)(yt) ≈ˆoℓ(yt) +
+X
+k∈K
+Gℓ,h
+k
+ Aℓ,h,\R
+k
+−Aℓ,h
+k
+
+, (S8)
+where Gℓ,h
+k
+= ∂ˆoℓ(yt)/∂Aℓ,h
+k
+is the attention-gradient for
+key k, taken at the original row. Subtracting this from the
+original layer logit in Eq. (S7) gives the first-order approxi-
+mation of the knockout score:
+∆ℓ,h(R) ≈
+X
+k∈K
+Gℓ,h
+k
+ Aℓ,h
+k
+−Aℓ,h,\R
+k
+
+.
+(S9)
+The weights change differently for the two groups of
+keys. Each blocked key j ∈R loses its weight Aℓ,h
+j , while
+each remaining key k ∈K \ R gains weight according to
+Eq. (S5). The remaining weights all change in the same
+proportion, so their common factor can be taken outside the
+sum over k. This splits the approximation into two terms:
+∆ℓ,h(R) ≈
+X
+j∈R
+Aℓ,h
+j Gℓ,h
+j
+|
+{z
+}
+removed attention
+−
+P
+j∈R Aℓ,h
+j
+1 −P
+j∈R Aℓ,h
+j
+X
+k∈K\R
+Aℓ,h
+k Gℓ,h
+k
+|
+{z
+}
+redistributed attention
+.
+(S10)
+The first term measures the effect of removing attention
+from R. The second accounts for the effect of giving that
+same attention mass to the remaining keys.
+To
+combine
+the
+two
+terms,
+we
+split
+the
+attention-weighted mean gradient over all keys into
+the same two groups of keys:
+¯Gℓ,h =
+X
+j∈R
+Aℓ,h
+j Gℓ,h
+j
++
+X
+k∈K\R
+Aℓ,h
+k Gℓ,h
+k ,
+(S11)
+where ¯Gℓ,h is the attention-weighted mean gradient of the
+original row. This lets us express the remaining keys’ con-
+tribution through the mean over the whole row and the
+blocked keys’ contribution, as P
+k∈K\R Aℓ,h
+k Gℓ,h
+k
+= ¯Gℓ,h−
+P
+j∈R Aℓ,h
+j Gℓ,h
+j . Inserting this into Eq. (S10) and collect-
+ing the two terms in P
+j∈R Aℓ,h
+j Gℓ,h
+j
+gives the approxima-
+tion of the knockout score in closed form:
+∆ℓ,h(R) ≈
+X
+j∈R
+Aℓ,h
+j Gℓ,h
+j
+−
+P
+j∈R Aℓ,h
+j
+1 −P
+j∈R Aℓ,h
+j
+
+¯Gℓ,h −
+X
+j∈R
+Aℓ,h
+j Gℓ,h
+j
+
+=
+
+1 +
+P
+j∈R Aℓ,h
+j
+1 −P
+j∈R Aℓ,h
+j
+ X
+j∈R
+Aℓ,h
+j Gℓ,h
+j
+−
+P
+j∈R Aℓ,h
+j
+1 −P
+j∈R Aℓ,h
+j
+¯Gℓ,h
+=
+P
+j∈R Aℓ,h
+j Gℓ,h
+j
+−¯Gℓ,h P
+j∈R Aℓ,h
+j
+1 −P
+j∈R Aℓ,h
+j
+=
+P
+j∈R Aℓ,h
+j
+ Gℓ,h
+j
+−¯Gℓ,h
+1 −P
+j∈R Aℓ,h
+j
+.
+(S12)
+The step to the third equality uses 1 +
+x
+1−x =
+1
+1−x with
+x = P
+j∈R Aℓ,h
+j
+and puts both terms over the common de-
+nominator. The last equality moves the constant ¯Gℓ,h inside
+the sum over R. The numerator then compares each blocked
+key’s gradient with the original row’s mean, weighted by
+the key’s original attention. The denominator is the original
+attention mass on the remaining keys.
+Since the renormalization and the algebra are exact, the
+accuracy of the result depends on the first-order expansion
+in Eq. (S8). The expansion uses the gradient at the original
+row to estimate the effect of a finite change in attention.
+Sec. D measures the accuracy of this approximation.
+We can also express the approximation directly as the ef-
+fect of reweighting the original gradients. After the knock-
+out, the attention-weighted mean gradient over the remain-
+ing keys follows from Eqs. (S4) and (S11):
+¯Gℓ,h
+\R =
+X
+k∈K\R
+Aℓ,h,\R
+k
+Gℓ,h
+k
+=
+¯Gℓ,h −P
+j∈R Aℓ,h
+j Gℓ,h
+j
+1 −P
+j∈R Aℓ,h
+j
+,
+(S13)
+where ¯Gℓ,h
+\R is the mean of the original gradients under the
+knocked-out attention weights. The difference between the
+old and the new mean gradient, over the common denomi-
+nator, is
+¯Gℓ,h −¯Gℓ,h
+\R =
+P
+j∈R Aℓ,h
+j Gℓ,h
+j
+−¯Gℓ,h P
+j∈R Aℓ,h
+j
+1 −P
+j∈R Aℓ,h
+j
+,
+(S14)
+15
+
+
+which is the third equality of Eq. (S12). The predicted logit
+drop is the original mean gradient minus the mean obtained
+by reweighting those same gradients.
+B.3. The Token’s Score as a Softmax Gradient
+The numerator of the knockout approximation contains the
+term Aℓ,h
+j (Gℓ,h
+j
+−¯Gℓ,h) for each blocked token. For a visual
+token, that same term describes the local change in the layer
+logit as the token’s pre-softmax attention score increases.
+We now compute the derivative of the layer logit with re-
+spect to the pre-softmax score of visual token j. The score
+affects the layer logit only through the attention weights, so
+by the chain rule
+∂ˆoℓ(yt)
+∂eℓ,h
+j
+=
+X
+k∈K
+∂ˆoℓ(yt)
+∂Aℓ,h
+k
+∂Aℓ,h
+k
+∂eℓ,h
+j
+=
+X
+k∈K
+Gℓ,h
+k
+∂Aℓ,h
+k
+∂eℓ,h
+j
+.
+(S15)
+The softmax derivative accounts for how changing one
+score affects the entire row. From Eq. (S2), the shared de-
+nominator depends on eℓ,h
+j
+through its term exp(eℓ,h
+j ), so its
+derivative with respect to eℓ,h
+j
+is exp(eℓ,h
+j ). For k = j, the
+quotient rule gives the derivative of the weight of token j
+with respect to its own score:
+∂Aℓ,h
+j
+∂eℓ,h
+j
+=
+exp(eℓ,h
+j ) P
+k′∈K exp(eℓ,h
+k′ ) −exp(eℓ,h
+j )2
+ P
+k′∈K exp(eℓ,h
+k′ )
+2
+= Aℓ,h
+j
+−
+ Aℓ,h
+j
+2.
+(S16)
+For k̸ = j, only the denominator depends on eℓ,h
+j , and the
+derivative of the weight of key k is
+∂Aℓ,h
+k
+∂eℓ,h
+j
+= −
+exp(eℓ,h
+k ) exp(eℓ,h
+j )
+ P
+k′∈K exp(eℓ,h
+k′ )
+2 = −Aℓ,h
+k Aℓ,h
+j .
+(S17)
+Both cases are ∂Aℓ,h
+k /∂eℓ,h
+j
+= Aℓ,h
+k (1[k = j] −Aℓ,h
+j ). In-
+serting this into Eq. (S15) gives the derivative in terms of
+the attention-gradients:
+∂ˆoℓ(yt)
+∂eℓ,h
+j
+=
+X
+k∈K
+Gℓ,h
+k Aℓ,h
+k
+ 1[k = j] −Aℓ,h
+j
+
+= Aℓ,h
+j Gℓ,h
+j
+−Aℓ,h
+j
+X
+k∈K
+Aℓ,h
+k Gℓ,h
+k
+= Aℓ,h
+j
+ Gℓ,h
+j
+−¯Gℓ,h
+= Cℓ,h
+j
+,
+(S18)
+where Cℓ,h
+j
+is the token’s score of visual token j. The in-
+dicator keeps only the term k = j of the first sum, and the
+second sum is ¯Gℓ,h. The centering by ¯Gℓ,h captures the
+effect of the shared softmax denominator, which shifts at-
+tention across the row as one score rises. Cℓ,h
+j
+> 0 means
+that raising the attention score of visual token j, with all
+other scores fixed, initially raises the layer logit of yt.
+B.4. Tokens with Positive Scores
+The blocked region R determines what the score of a head
+measures. Blocking the whole image (R = I) measures
+how much the head’s use of the entire image contributes
+to the target word yt. Its numerator P
+j∈I Cℓ,h
+j
+then sums
+positive and negative token scores, which can cancel each
+other. A head with large positive scores on the object and
+large negative scores on the background can therefore re-
+ceive a score close to zero. We thus block the set Rℓ,h
++
+of
+visual tokens with positive scores, so that the score reflects
+only the visual evidence that supports yt. Sec. D.2 com-
+pares both choices.
+Blocking
+Rℓ,h
++
+also
+maximizes
+the
+numerator
+of
+Eq. (S12) over all R ⊆I. By the definition of the token’s
+score, this numerator equals P
+j∈R Aℓ,h
+j (Gℓ,h
+j
+−¯Gℓ,h) =
+P
+j∈R Cℓ,h
+j
+, and splitting R by the sign of Cℓ,h
+j
+gives
+X
+j∈R
+Cℓ,h
+j
+=
+X
+j∈R, Cℓ,h
+j
+>0
+Cℓ,h
+j
++
+X
+j∈R, Cℓ,h
+j
+≤0
+Cℓ,h
+j
+≤
+X
+j∈R, Cℓ,h
+j
+>0
+Cℓ,h
+j
+≤
+X
+j∈I, Cℓ,h
+j
+>0
+Cℓ,h
+j
+=
+X
+j∈I
+⌊Cℓ,h
+j
+⌋+,
+(S19)
+where ⌊x⌋+ = max(x, 0). The first inequality drops terms
+that are zero or negative.
+The second adds the positive
+terms for visual tokens outside R. Both inequalities become
+equalities for R = Rℓ,h
++ , which consists of the visual tokens
+with positive scores.
+B.5. The Head-Ranking Score
+Having selected the visual tokens with positive scores, we
+evaluate the knockout approximation on that set to rank the
+head. The resulting score estimates the drop in the target
+word’s layer logit after blocking those tokens and redis-
+tributing their attention. On R = Rℓ,h
++ , the numerator of
+Eq. (S12) is P
+j∈I⌊Cℓ,h
+j
+⌋+ by Eq. (S19), and the denom-
+inator is 1 −P
+j∈Rℓ,h
++ Aℓ,h
+j . This gives the head-ranking
+score:
+sℓ,h
+t
+=
+P
+j∈I⌊Cℓ,h
+j
+⌋+
+1 −P
+j∈Rℓ,h
++ Aℓ,h
+j
+≈∆ℓ,h(Rℓ,h
++ ),
+(S20)
+where sℓ,h
+t
+is the head-ranking score of head (ℓ, h) for the
+target word yt. We select Rℓ,h
++ by maximizing the numer-
+ator. Evaluating the score on that set then uses the denom-
+inator to account for the renormalization of the remaining
+attention weights.
+16
+
+
+Model
+Mean
+Std
+Min
+Max
+PASCAL VOC
+LLaVA-1.5-7B
+58.8
+17.0
+16
+136
+BakLLaVA
+70.7
+19.5
+24
+140
+Qwen3-VL-8B
+68.6
+21.5
+24
+202
+GLM-4.6V-Flash
+68.7
+23.5
+22
+185
+LLaVA-OV-1.5-8B
+61.8
+18.6
+27
+181
+LLaVA-OV-2-8B
+62.5
+19.8
+23
+165
+COCO
+LLaVA-1.5-7B
+56.6
+22.0
+13
+173
+BakLLaVA
+68.7
+21.8
+20
+147
+Qwen3-VL-8B
+68.3
+23.3
+13
+205
+GLM-4.6V-Flash
+68.0
+27.4
+13
+172
+LLaVA-OV-1.5-8B
+64.6
+22.8
+14
+165
+LLaVA-OV-2-8B
+66.5
+24.5
+8
+198
+ImageNet
+LLaVA-1.5-7B
+73.9
+25.1
+11
+192
+BakLLaVA
+85.5
+26.8
+9
+198
+Qwen3-VL-8B
+83.9
+37.9
+8
+235
+GLM-4.6V-Flash
+100.0
+36.8
+9
+251
+LLaVA-OV-1.5-8B
+95.2
+35.8
+12
+240
+LLaVA-OV-2-8B
+93.1
+31.7
+10
+231
+VQAv2
+LLaVA-1.5-7B
+69.1
+22.8
+13
+153
+BakLLaVA
+81.5
+25.7
+14
+178
+Qwen3-VL-8B
+87.2
+36.4
+4
+223
+GLM-4.6V-Flash
+85.6
+37.4
+14
+214
+LLaVA-OV-1.5-8B
+94.0
+36.3
+3
+200
+LLaVA-OV-2-8B
+86.6
+36.2
+6
+217
+Table S2.
+Size of the adaptively selected head set |St| per
+explained token. Reported statistics are mean, standard deviation
+(Std), minimum (Min) and maximum (Max). Every row is the
+statistics of the size of |St| of one model on one dataset.
+C. Head Selection and Map Construction
+WISH computes the score sℓ,h
+t
+of all L×H heads and ranks
+the heads with sℓ,h
+t
+> 0 jointly across layers.
+C.1. Adaptive Head Selection
+The selected set St contains all heads up to the knee of the
+sorted scores, where the steep drop turns into the flat tail.
+We clamp the denominator 1−P
+j∈Rℓ,h
++ Aℓ,h
+j
+of the score at
+10−6 to avoid division by zero. We normalize the score and
+the rank to form the score-rank curve with ui =
+i−1
+nt−1 and
+vi = s(i)
+t
+−s(nt)
+t
+s(1)
+t
+−s(nt)
+t
+. The curve (ui, vi) joins (0, 1) and (1, 0).
+The knee i⋆= arg max1≤i≤nt(1 −ui −vi) is the point
+farthest below the chord, measured vertically. The selected
+head set keeps the top i⋆heads (Eq. (6)). If several indices
+attain the maximum, the smallest is used.
+Every explained word in our evaluations has at least 897
+heads with sℓ,h
+t
+> 0, out of 1,024–1,280.
+We keep at
+least three heads per token. This minimum affected one
+of roughly 100,000 explained tokens. Tab. S2 reports the
+selected set size |St| by model and dataset.
+C.2. Fixed Top-K Head Selection
+We also evaluate selecting St as the K highest-scoring pos-
+itive heads. We choose K on the captions of the PASCAL
+VOC 2012 training images. These are 869–1,104 images
+with an object word per model, disjoint from all evaluation
+images. We sweep K ∈{8, 16, 32, 64, 128, 256} and all
+positive heads, and score Obj-IoU, positive deletion and in-
+sertion (Fig. S2). This analysis shows that the best tuned
+budget varies per model. Comparing the six-model mean
+budgets gives K = 64 for the highest Obj-IoU (36.74) and
+the highest positive deletion (2.260), and insertion prefers
+K = 128 slightly (0.500). Thus, we use K = 64 as a tuned
+fixed budget. The knee set matches the best fixed budget on
+all three metrics (36.5, 2.259 and 0.506) without choosing
+K.
+C.3. Spatial Filtering and Head Aggregation
+Each selected head’s map is denoised with a 3 × 3 me-
+dian. The maps are then combined by a weighted median in
+which higher-ranked heads count more. Selection is fixed
+before filtering. The filter and the median therefore change
+only the map and not which heads are used. For each se-
+lected head, the positive attention gradient at each visual
+token is replaced by its 3 × 3 median as in Eq. (7) of the
+main paper. With |St| selected heads, the weights ωt of the
+weighted median in Eq. (8) of the main paper are
+ωℓ,h
+t
+= 2(|St| + 1 −ρℓ,h
+t )
+|St|(|St| + 1)
+,
+(ℓ, h) ∈St.
+(S21)
+Finally, the heatmap Mt is min–max normalized over the
+visual tokens:
+c
+Mt,j =
+Mt,j −minj′∈I Mt,j′
+maxj′∈I Mt,j′ −minj′∈I Mt,j′ ,
+(S22)
+where c
+Mt,j is the normalized value. Every map is then up-
+sampled bilinearly to the image size for evaluation. A con-
+stant map (max = min) is set to zero.
+D.
+Validity
+of
+the
+Attention
+Knockout
+Approximation
+The head-ranking score (Eq. (S20)) estimates how much
+the layer logit ˆoℓ(yt) drops when one head is blocked from
+Rℓ,h
++ . We compare it with exact knockouts that block the
+same head and read the logit at the same layer.
+This
+differs from the knockout of Sec. 5.3 of the main paper,
+which blocks a set of heads jointly and reads the final
+log-probability of yt.
+D.1. Accuracy Against Exact Knockouts
+To test how well the score ranks heads, we compare it
+with the quantity it approximates, namely, the logit drop
+17
+
+
+10−6
+10−5
+10−4
+10−3
+10−2
+10−1
+100
+Exact drop of the layer logit
+10−6
+10−5
+10−4
+10−3
+10−2
+10−1
+100
+WISH score (first-order estimate)
+within-word Spearman ½: median 0.999–1.000
+Qwen3-VL
+LLaVA-1.5
+GLM-4.6V
+BakLLaVA
+OV-1.5
+OV-2
+Figure S1. WISH head-ranking score (Eq. (S20)) versus the exact
+drop in the layer logit, for 20,000 random heads with a positive
+score and drop per model (PASCAL VOC object words). Dashed:
+y = x. Top left: median within-word Spearman correlation over
+all heads, as in Tab. S3.
+Model
+Words
+Spearman
+Pearson
+Knee J
+LLaVA-1.5
+1033 0.9996 (0.9883) 0.988 (0.967)
+0.89
+BakLLaVA
+1008 0.9999 (0.9995) 0.999 (0.997)
+0.92
+Qwen3-VL
+924 0.9998 (0.9998) 0.999 (0.999)
+0.92
+GLM-4.6V
+1082 0.9994 (0.9991) 0.998 (0.997)
+0.88
+OV-1.5
+1137 0.9998 (0.9998) 0.999 (0.999)
+0.92
+OV-2
+1106 0.9997 (0.9996) 0.999 (0.999)
+0.91
+Table S3. Agreement between the WISH head-ranking score and
+the exact drop in the layer logit on PASCAL VOC object words.
+Spearman and Pearson: median over words of the correlation
+across all heads, with the 10th percentile in parentheses. Knee
+J: mean Jaccard index between the knee sets selected by the score
+and by the exact drops.
+measured after an exact knockout of each head. For each
+PASCAL VOC object word, we block each head’s attention
+to Rℓ,h
++ in turn (Eq. (S4)), recompute layer ℓ, and measure
+the drop in ˆoℓ(yt).
+The score and the measured drops produce nearly identi-
+cal head rankings when computed separately for each word.
+Fig. S1 plots the score of each head against its exact drop,
+and Tab. S3 gives, per model, the rank and linear corre-
+lation between the two within each word and the overlap
+of the head sets they select. Across models, the median
+within-word Spearman ρ ranges from 0.9994 to 0.9999,
+with 924–1,137 words per model.
+The close agreement in head rankings carries over to
+downstream tasks like localization and perturbation. Using
+Knee
+Top-64
+Model
+Del.
+Ins.
+Del.
+Ins.
+LLaVA-1.5
++.009
+−.002
++.012
++.000
+BakLLaVA
++.003
+−.000
++.002
++.000
+Qwen3-VL
+−.000
++.007
+−.003
+−.005
+GLM-4.6V
+−.003
++.003
++.000
++.000
+OV-1.5
++.004
++.001
++.001
++.001
+OV-2
++.009
+−.001
++.004
++.001
+Table S4. Perturbation log AUC with heads ranked by the exact
+drop in the layer logit, minus that of WISH, with the same
+selection rule and map construction. PASCAL VOC object words.
+Del. and Ins. as in Tab. 1 of the main paper.
+Drop
+Readout
+Blocked region ∆Obj-IoU
+Approximated layer logit Rℓ,h
++
+0.00
+Exact
+layer logit Rℓ,h
++
+−0.06
+Exact
+layer logit I
+−1.67
+Exact
+layer logit I ¯
+Mt (oracle)
++8.27
+Exact
+final log p
+Rℓ,h
++
+−7.78
+Exact
+final log p
+I
+−15.87
+Exact
+final log p
+I ¯
+Mt (oracle)
+−16.10
+Table S5. Obj-IoU differences from WISH (first row), six-model
+means. Words: the PASCAL VOC object words of Sec. D.1 for
+which every ranking selects at least three heads (845–1,106 per
+model). Oracle region I ¯
+Mt: the annotated object mask.
+the exact drops to rank heads, PASCAL VOC localization
+metrics such as Obj-IoU change by −0.06 (Tab. S5) and
+perturbation log AUC by at most 0.012 in absolute value
+(Tab. S4).
+D.2. Blocked Region and Readout
+Tab. S5 tests which readout and which blocked region give
+the best maps. Instead of WISH’s approximated drop, we
+rank heads by the exact drop measured after blocking one
+head at a time, and keep WISH’s knee rule and map con-
+struction.
+The drop is read either in the layer logit of
+the head’s own layer or in the final log-probability of the
+model’s output. The blocked region is Rℓ,h
++ , the whole im-
+age I or the annotated object I ¯
+Mt. Each row reports the
+change in Obj-IoU relative to WISH. With the layer logit,
+blocking Rℓ,h
++
+matches WISH’s maps (−0.06), and block-
+ing the whole image lowers Obj-IoU by 1.67. Blocking
+the annotated object raises it by 8.27, but this region re-
+quires the segmentation ground-truth mask. With the final
+log-probability, Obj-IoU falls by 7.8 to 16.1 for every re-
+gion. The final log-probability does not necessarily show
+where the head reads its evidence.
+18
+
+
+35
+40
+45
+50
+Obj-IoU (%) ↑
+LLaVA-1.5-7B
+35
+40
+45
+50
+BakLLaVA
+26
+28
+30
+Qwen3-VL-8B
+17.5
+20.0
+22.5
+25.0
+GLM-4.6V-Flash
+24
+26
+28
+30
+32
+LLaVA-OV-1.5-8B
+26
+28
+30
+32
+LLaVA-OV-2-8B
+27.5
+30.0
+32.5
+35.0
+Six-model mean
+2.0
+2.2
+2.4
+2.6
+Del. ↑
+2.8
+3.0
+3.2
+1.9
+2.0
+2.1
+1.0
+1.2
+1.4
+1.6
+1.7
+1.8
+1.9
+2.0
+1.6
+1.7
+1.8
+1.9
+1.8
+2.0
+2.2
+8
+16
+32
+64
+128
+256
+all
+0.38
+0.40
+0.42
+Ins. ↓
+8
+16
+32
+64
+128
+256
+all
+0.48
+0.49
+0.50
+0.51
+8
+16
+32
+64
+128
+256
+all
+0.58
+0.60
+0.62
+0.64
+8
+16
+32
+64
+128
+256
+all
+0.7
+0.8
+8
+16
+32
+64
+128
+256
+all
+0.48
+0.50
+0.52
+0.54
+8
+16
+32
+64
+128
+256
+all
+0.50
+0.52
+0.54
+0.56
+8
+16
+32
+64
+128
+256
+all
+0.500
+0.525
+0.550
+0.575
+Fixed head budget K
+PASCAL VOC train
+Best K
+K = 64
+Figure S2. WISH with a fixed head budget K (Sec. C.2). Obj-IoU, positive deletion (Del.) and insertion (Ins.) on the PASCAL VOC 2012
+training set. Dotted: K = 64. Blue dot is best K per model. “all” denotes every head with sℓ,h
+t
+> 0.
+E. Computational Cost
+We compare the head-ranking score with the exact knock-
+outs it approximates on one NVIDIA A100 PCIe 40 GB
+GPU using each model’s default precision. Both methods
+start with a shared forward pass over the caption prefix to
+cache each layer’s input and the attention weights and val-
+ues used by the predicting row. The approximation uses one
+backward pass per layer, from the layer logit to the head out-
+puts. For each exact knockout, we use the token scores to
+identify Rℓ,h
++ , block the head’s attention to that region, and
+recompute the predicting row through layer ℓ(Sec. D.1).
+We benchmark the object words from PASCAL VOC
+(Sec. D.1). For the single-word timings, we average over
+the total object words per model. For the batched timings,
+we use a batch of 1,024 words per model and average, and
+we report the time per row. If the number of object words
+per model is less than the batch (1,024 words) we repeat the
+first three words.
+Tab. S6 shows that the time gap between the exact knock-
+outs and the approximation grows with batching.
+Exact
+knockouts take 1.4–1.5 times as long as the approximation
+for a single word and 10.7–12.7 times as long in a batch
+of 1,024 words.
+Since a batch reads the model weights
+once for all its words, the recomputation of one knockout
+per head accounts for a larger share of the runtime. Exact
+knockouts also require more GPU memory in both settings,
+with 129–131 MB instead of 5–12 MB for a single word and
+2.9–4.3 GB instead of 0.54–0.64 GB in a batch.
+F. Baselines and Implementation
+All baselines explain the same token at the same predict-
+ing row as WISH and return a map on the visual-token grid,
+using the same generated captions, word grouping and tar-
+gets. For perturbation targets with several tokens, we nor-
+malize the map of each token to unit sum and add these
+maps (Sec. H.1). We then min–max normalize every map
+over the visual tokens for localization and display. We use
+the following baselines:
+TAM [29]. We use the authors’ official implementation.
+DEX-AR [10]. We use the authors’ official implementation.
+Attention. This baseline uses only the attention weights of
+the row that predicts yt and needs no gradient. For each
+visual token, the map averages the weight over the heads of
+a layer and sums these averages over the layers:
+M Att
+t,j = 1
+H
+L
+X
+ℓ=1
+H
+X
+h=1
+Aℓ,h
+j ,
+j ∈I,
+(S23)
+where M Att
+t,j is the map value at visual token j and Aℓ,h
+j
+is
+the attention weight of head (ℓ, h) from the predicting row
+to that token (Eq. (S2)).
+Attn×Grad [11].
+This baseline weights each atten-
+tion weight by its gradient.
+Each layer is differentiated
+19
+
+
+Method and setting
+Time per word (ms) Time ratio Peak extra GPU memory
+Approximation, single word inference
+65–107
+1
+5–12 MB
+Approximation, batched inference
+0.18–0.25
+1
+0.54–0.64 GB
+Exact knockout, single word inference
+95–154
+1.4–1.5
+129–131 MB
+Exact knockout, batched inference
+2.0–3.2
+10.7–12.7
+2.9–4.3 GB
+Table S6. Head-ranking cost across six models on one NVIDIA A100 PCIe 40 GB GPU. Time excludes the shared forward pass, and ratios
+use the approximation in the same setting as the reference. Extra memory excludes the model and shared forward pass and covers all rows
+in batched runs.
+through its own layer logit (Eq. (S6)), which gives the
+attention-gradient Gℓ,h
+j
+of every head and visual token. The
+map keeps the positive part of the product of weight and
+gradient and sums it over all heads and layers:
+M AG
+t,j =
+L
+X
+ℓ=1
+H
+X
+h=1
+
+Aℓ,h
+j Gℓ,h
+j
+
++,
+j ∈I,
+(S24)
+where M AG
+t,j is the map value at visual token j.
+Grad-CAM [41].
+This baseline works on the hidden
+states of the visual tokens instead of the attention following
+DEX-AR’s implementation [10]. We use the hidden states
+that enter the first decoder layer, which are the visual to-
+kens after the projector. The model’s output logit of yt is
+the layer logit of the last layer, ˆoL(yt). For each visual to-
+ken, the map multiplies every feature of the hidden state by
+the gradient of this logit with respect to that feature, keeps
+the positive part and sums over the features:
+M GC
+t,j =
+d
+X
+c=1
+j∂ˆoL(yt)
+∂z0
+j,c
+z0
+j,c
+k
++,
+j ∈I,
+(S25)
+where M GC
+t,j is the map value at visual token j and z0
+j,c is
+feature c of the hidden state z0
+j ∈Rd of visual token j at the
+input of the first decoder layer.
+Chefer-CAM [12].
+This baseline propagates relevance
+through all attention layers following DEX-AR’s imple-
+mentation [10]. At each layer, it weights every attention
+weight by its gradient with respect to the output logit, sums
+over the heads and keeps the positive part:
+¯Aℓ=
+j H
+X
+h=1
+Aℓ,h ⊙∂ˆoL(yt)
+∂Aℓ,h
+k
++,
+(S26)
+where ¯Aℓis the relevance-weighted attention of layer ℓ,
+Aℓ,h is the full attention matrix of head (ℓ, h) (Eq. (S1))
+and ⊙is the elementwise product. The relevance matrix
+starts from the identity and is updated layer by layer:
+R0 = I,
+Rℓ= Rℓ−1 + ¯AℓRℓ−1,
+(S27)
+where Rℓis the relevance after layer ℓ. The map is the row
+of the last relevance matrix that belongs to the predicting
+position, read at the visual tokens:
+M CC
+t,j = RL
+−1,j,
+j ∈I,
+(S28)
+where M CC
+t,j is the map value at visual token j. Only this
+row is needed. Since RL = (I + ¯AL) · · · (I + ¯A1), we
+multiply a row vector by these factors from the last layer
+to the first. This gives the same values without forming the
+full matrices.
+G. Comparison with EAGLE
+We compare WISH with EAGLE [13] in terms of localiza-
+tion, perturbation, and computational cost. EAGLE uses a
+greedy submodular search to select superpixels that increase
+the target word’s probability when retained and decrease it
+when removed.
+G.1. Localization and Perturbation
+We evaluate both methods on object words generated by
+each of the six models on 150 PASCAL VOC validation im-
+ages. We score each word at its generated position with the
+caption prefix fixed. For EAGLE, we use the authors’ im-
+plementation with 64 SLICO superpixels and λ1 = λ2 = 1,
+adapting only the masked-image scoring call to use the
+same preprocessing and target positions as WISH. For lo-
+calization, we score EAGLE’s maps at image resolution
+and upsample WISH’s maps as in Tab. 2 of the main pa-
+per. For perturbation, we average EAGLE’s map within
+each visual-token cell and follow Tab. 1 of the main paper.
+In Tab. S7, EAGLE achieves the better insertion score
+on all six models and the higher Pointing Game score on
+five, indicating that its maps identify informative regions
+and often peak inside the object. WISH achieves the higher
+Obj-IoU and Soft-IoU on all six models, showing closer
+agreement with the full object masks.
+It also assigns a
+larger fraction of saliency to the object than EAGLE on ev-
+ery model, as measured by EPG. In the deletion test, WISH
+outperforms EAGLE on five models, with GLM-4.6V-Flash
+as the exception. The test replaces pixels with the dataset
+mean, whereas EAGLE uses black masking in its search.
+20
+
+
+Method
+PG
+Ins. ↓Del. ↑Obj-IoU Soft-IoU EPG
+LLaVA-1.5-7B (102 words)
+EAGLE 85.3
+0.18
+1.45
+20.0
+15.2
+20.6
+WISH
+75.5
+0.33
+2.99
+45.8
+26.2
+44.5
+BakLLaVA (98 words)
+EAGLE 77.6
+0.33
+2.01
+16.6
+14.8
+20.5
+WISH
+82.7
+0.48
+3.85
+46.1
+26.4
+42.9
+Qwen3-VL-8B (91 words)
+EAGLE 68.1
+0.33
+1.57
+13.5
+12.9
+19.7
+WISH
+38.5
+0.55
+1.76
+29.1
+18.8
+29.1
+GLM-4.6V-Flash (111 words)
+EAGLE 73.0
+0.46
+1.27
+14.0
+12.0
+16.4
+WISH
+21.6
+0.68
+1.13
+20.4
+13.2
+23.6
+LLaVA-OV-1.5-8B (112 words)
+EAGLE 75.9
+0.36
+1.36
+16.7
+13.9
+19.3
+WISH
+33.9
+0.46
+2.31
+30.1
+18.9
+29.7
+LLaVA-OV-2-8B (107 words)
+EAGLE 76.6
+0.37
+1.18
+15.7
+12.9
+17.7
+WISH
+33.6
+0.52
+2.23
+30.4
+19.4
+29.5
+Table S7. Localization and perturbation on object words from 150
+PASCAL VOC validation images. Pointing Game (PG): share of
+words whose map peak lies inside the object mask. Other metrics
+as in Tabs. 1 and 2 of the main paper.
+G.2. Inference Time and Memory
+We measure the time and peak GPU memory that each
+method requires to produce an explanation map on NVIDIA
+RTX PRO 6000 Blackwell GPUs, using one GPU per run
+and the default precision of each model. The time includes
+the forward pass and excludes model loading. All methods
+use eager attention and compute their maps on the GPU.
+For TAM, DEX-AR and WISH, we report the median time
+per word on 30 PASCAL VOC validation images per model
+with teacher-forced captions. For EAGLE, we time the first
+token of five object words per model and exclude the super-
+pixel segmentation.
+We compare the cost of WISH with that of EAGLE and
+report TAM and DEX-AR as references. We time TAM,
+DEX-AR and WISH both one word at a time and batched
+over the words of a caption while EAGLE searches each
+word separately and has no batched setting, so we time it
+only one word at a time. In Tab. S8, TAM is the fastest
+method on all six models and in both settings, followed
+by WISH and DEX-AR. TAM needs no backward pass.
+WISH takes 1.4–1.5 times as long as TAM, and DEX-AR
+takes 1.3–2.1 times as long as WISH. TAM and WISH need
+at most 0.9 GB of GPU memory beyond the model, while
+DEX-AR needs 2.8–12.6 GB. EAGLE runs 4,069–4,120
+forward passes per word and takes 2,600–3,000 times as
+long as WISH run one word at a time.
+H. Evaluation Protocols
+H.1. Evaluation Setup
+Models. We
+evaluate
+LLaVA-1.5-7B
+[32],
+BakLLaVA
+[43],
+Qwen3-VL-8B
+[7],
+GLM-4.6V-Flash [46], LLaVA-OneVision-1.5-8B [4] and
+LLaVA-OneVision-2-8B [5]. We write LLaVA-OneVision
+as LLaVA-OV, or OV where space is short, and drop the
+model size in some tables.
+Free generation. Each model captions the image with
+greedy decoding, the prompt “Write a one-sentence caption
+for this image:” and at most 64 new tokens. Every method
+explains the generated tokens at the positions where they
+were generated. All methods use the same caption.
+Teacher forcing. For ImageNet, the target is the class
+name, the first WordNet synonym of the class, with the
+prompt “Classify the image.”. For VQAv2, it is the most fre-
+quent human answer, with the prompt “Answer the question
+using a single word or phrase.”. Each prompt is wrapped in
+the model’s own chat template. The target is appended to
+the prompt and explained at its own positions.
+Object words. We group tokens into words with TAM’s
+word grouping [29]. Following TAM’s matching rule, a
+caption word is an object word when its WordNet lemma
+matches the lemma of a word in the name of an annotated
+class present in the image. Thus “table” matches dining ta-
+ble and “plant” matches potted plant. The word’s mask is
+the segmentation mask of that class. For PASCAL VOC, the
+class names are the 20 category names in PASCAL VOC’s
+own spellings (aeroplane, diningtable, pottedplant, tvmoni-
+tor). For COCO, they are the names in TAM’s category dic-
+tionary. On both datasets, object words use no synonyms,
+so words such as “man” or “people” do not count as person.
+Words with several sub-tokens. Every sub-token receives
+its own map. Maps are never merged across the sub-tokens
+of a word for localization or display. Following TAM’s pro-
+tocol, a word’s Obj-IoU is the highest Obj-IoU among its
+sub-tokens’ maps. Soft-IoU and EPG are measured on that
+same sub-token, and the qualitative figures show its map.
+The perturbation targets with several tokens are ImageNet
+class names, VQAv2 answers and COCO captions.
+For
+them, each token’s map is normalized to unit sum and the
+maps are summed into one map. For function words, all
+quantities use first sub-tokens. The scores use the function
+word’s map, Del. reads the function word’s log-probability
+and FWP reads the log-probability of its noun.
+H.2. Datasets
+PASCAL VOC 2012 [18]. All 1,449 segmentation valida-
+tion images are used for every PASCAL VOC evaluation,
+with two exceptions. The fixed head budget is tuned on the
+training images (Sec. C.2) and the comparison with EAGLE
+uses 150 validation images (Sec. G.1).
+21
+
+
+Time per word (ms)
+Peak GPU memory (GB)
+One word
+Caption-batched
+One word
+Caption-batched
+Model
+TAM DEX-AR WISH TAM DEX-AR WISH EAGLE
+Model alone TAM DEX-AR WISH TAM DEX-AR WISH EAGLE
+LLaVA-1.5-7B
+48.2
+84.7
+66.8
+3.5
+6.8
+4.9
+198,000
+13.2
+13.5
+24.9
+14.0
+13.5
+19.3
+14.1
+13.8
+BakLLaVA
+50.2
+90.8
+70.7
+3.9
+7.7
+5.5
+203,000
+14.1
+14.4
+26.7
+14.4
+14.4
+20.7
+14.5
+14.7
+Qwen3-VL-8B
+47.0
+123.2
+66.5
+1.7
+4.7
+2.4
+188,000
+16.3
+16.7
+21.4
+16.5
+16.8
+19.1
+16.7
+17.0
+GLM-4.6V-Flash
+57.4
+151.3
+87.1
+1.0
+2.6
+1.5
+226,000
+19.2
+19.8
+29.4
+19.4
+19.8
+24.5
+19.9
+19.8
+LLaVA-OV-1.5-8B 46.6
+122.1
+67.1
+3.3
+9.6
+4.6
+185,000
+15.9
+16.4
+22.2
+16.2
+16.4
+19.2
+16.3
+16.6
+LLaVA-OV-2-8B
+43.1
+120.7
+63.6
+3.1
+9.0
+4.4
+175,000
+15.9
+16.4
+22.2
+16.2
+16.4
+19.2
+16.3
+16.6
+Table S8. Map-generation time per word and peak allocated GPU memory of WISH and EAGLE, with TAM and DEX-AR as references,
+on one NVIDIA RTX PRO 6000 Blackwell GPU. TAM, DEX-AR and WISH run one word at a time and batched over the words of a
+caption. EAGLE runs one word at a time only. Model alone: the memory of the model without an explanation method.
+COCO Caption [14]. The 5,000 images of COCO 2014
+minival as released by TAM [29], with the object masks of
+each class from that release, derived from the COCO anno-
+tations [31]. A fixed subset of 1,000 of these images, drawn
+with seed 0, is used for perturbation and for the knockout of
+Sec. 5.3 of the main paper.
+ImageNet and VQAv2. Following DEX-AR [10], 5,000
+ImageNet [16] validation images (five per class) and 1,000
+VQAv2 [21] validation image–question pairs, as fixed lists
+shared by every method and model.
+H.3. Attention Knockout Evaluation Protocol
+Intervention. Every head in the selected set is blocked
+from the whole image (R = I) at the row that predicts yt,
+and the remaining keys are renormalized as in Eq. (S4). All
+selected heads are blocked jointly in one forward pass with
+the caption prefix fixed, and we read the drop δt(St, R) in
+the final log-probability of the target word (Sec. 5.3).
+Reported quantity. For each model, the mean of δt(S, R)
+over words for every ranking, divided by the mean for
+WISH on the same words (so WISH = 1). Significance
+per model comes from a 95% image bootstrap of the paired
+difference to WISH.
+H.4. Head Rankings
+Baselines. In Fig. 4, every ranking scores all LH heads at
+the row that predicts yt and keeps its |St| highest-scoring
+heads. Here St is WISH’s selected set for the same word,
+so all sets have the same size per word.
+Two rankings
+use I ¯
+Mt ⊂I, the visual tokens covered by the word’s
+ground-truth segmentation mask ¯
+Mt:
+• WISH: the knee set St of sℓ,h
+t
+(Eq. (6)).
+• DEX-AR weight: DEX-AR’s head weight [10],
+sℓ,h
+DEX-AR =
+
+max
+j∈I P ℓ,h
+j
+−max
+k∈K\I P ℓ,h
+k
+
++,
+over heads with sℓ,h
+DEX-AR > 0.
+• Attention mass: the head’s attention to the image,
+sℓ,h
+AM =
+X
+j∈I
+Aℓ,h
+j .
+• Mask fit (uses labels): enrichment of the head’s gradient
+map inside the object,
+sℓ,h
+MF =
+P
+j∈I ¯
+Mt P ℓ,h
+j
+/ P
+j∈I P ℓ,h
+j
+|I ¯
+Mt|/|I|
+.
+• Attention on mask (uses labels): the head’s attention to
+the object, sℓ,h
+AoM = P
+j∈I ¯
+Mt Aℓ,h
+j .
+• Spatial coherence: Moran’s I [35] of the head’s gradient
+map on the visual-token grid,
+sℓ,h
+SC = |I|
+|E|
+P
+(j,j′)∈E zjzj′
+P
+j∈I z2
+j
+,
+where zj = P ℓ,h
+j
+−
+1
+|I|
+P
+j′∈I P ℓ,h
+j′
+and E is the set of
+horizontally or vertically adjacent cell pairs.
+• Random: |St| heads drawn uniformly, seeded per word.
+Ties are broken by the sort order. Mask fit and attention on
+mask serve as references that know the object and do not
+compete with the methods that use no labels.
+Downstream Effect of Head Selection on the Maps. The
+knockout (Sec. 5.3) measures how much the selected heads
+matter for the predicted word. Here we test whether the
+heads that each ranking selects also give good maps. For
+each ranking we keep the 64 highest-ranked heads and build
+the map as WISH does (Sec. C.3). Each head’s map is fil-
+tered with a 3 × 3 median, and the maps are combined by
+the weighted median with linear rank weights. The rank
+comes from the ranking itself. Random heads are weighted
+by their rank under sℓ,h
+t , as in the random row of Tab. 4 of
+the main paper. We score the maps on PASCAL VOC with
+the metrics of Tab. 4 of the main paper (Tab. S9). Among
+the rankings that use no labels, WISH’s heads give the best
+maps on all four metrics. Mask fit selects heads whose gra-
+dient maps already lie inside the annotated object. Its maps
+22
+
+
+Ranking (64 heads)
+Obj-IoU↑Soft-IoU↑EPG↑Del.↑
+WISH
+36.7
+22.1
+38.4
+2.19
+DEX-AR weight
+30.3
+18.8
+33.6
+1.89
+Attention mass
+18.8
+12.4
+29.0
+1.45
+Spatial coherence
+29.8
+21.3
+33.3
+1.80
+Random
+17.5
+12.6
+25.4
+1.03
+Mask fit (labels)
+41.3
+26.8
+75.6
+2.07
+Attention on mask (labels)
+16.7
+11.0
+27.3
+1.31
+Table S9. Maps built with WISH’s map construction from the
+64 highest-ranked heads of each head scoring method. PASCAL
+VOC, six-model means, metrics as in Tab. 4 of the main paper.
+Del. uses the 896–1,106 words per model for which every ranking
+gives a map. Labels: the ranking uses the annotated object mask.
+Bold: best ranking without labels.
+localize better than WISH’s, but they delete less in deletion
+perturbation tests (2.07 vs. 2.19). Attention on mask local-
+izes no better than random heads (16.7 vs. 17.5 Obj-IoU).
+Where a head attends therefore says little about where its
+evidence lies.
+I. Function-Word Grounding
+Word extraction. We identify function words whose syn-
+tactic head is a noun naming an annotated object.
+On
+PASCAL VOC, a noun can also name a class through a fixed
+synonym list, unlike the object words of Sec. H.1. The list
+maps “man”, “woman”, “men”, “women”, “people”, “boy”,
+“girl”, “child”, “children”, “kid”, “player”, “rider”, “lady”,
+“guy”, “skier” and “surfer” to person.
+It maps “plane”,
+“aircraft”, “jet” and “airliner” to aeroplane, “bike” to bi-
+cycle, “ship”, “sailboat” and “yacht” to boat, “motorcy-
+cle” to motorbike, “couch” to sofa, “locomotive” to train,
+and “television”, “tv”, “screen” and “monitor” to tvmonitor.
+We parse each caption with Stanza’s English Universal De-
+pendencies (UD) pipeline [36, 39], and retain four depen-
+dency relations: determiners (det), prepositions and other
+case markers (case), coordinating conjunctions (cc), and
+numerals (nummod). Auxiliaries, subordinating conjunc-
+tions, and particles typically attach to predicates or clauses.
+We exclude possessive pronouns because they rarely mod-
+ify nouns naming annotated objects (0–12 instances per
+model). Pronouns such as “it” and “them” typically refer
+to objects already mentioned in the caption.
+Evaluated nouns. For Del., FWP-AUC and FWS (Tab. 3
+of the main paper), the function word must precede its noun,
+and the noun must be the first mention of its object class in
+the caption. The first rule removes four possessive mark-
+ers “’s” across all models, and the second removes 154–369
+candidates per model. We then keep one function word per
+object, the first that introduces it, and evaluate captions in
+which at least two objects are introduced this way. This
+Method
+Qwen3-VL LLaVA-1.5 GLM-4.6V BakLLaVA OV-1.5 OV-2
+Nouns
+375
+508
+537
+499
+544
+521
+Del.↑
+Attention
+2.28
+0.83
+1.36
+1.35
+0.92
+0.69
+Attn×Grad
+2.32
+0.84
+1.38
+1.35
+1.01
+0.68
+Grad-CAM
+2.43
+0.80
+1.84
+1.38
+1.06
+0.67
+Chefer-CAM
+2.47
+0.70
+1.82
+1.37
+0.92
+0.71
+DEX-AR
+2.51
+0.94
+1.69
+1.13
+0.99
+0.67
+TAM
+1.78
+0.48
+1.27
+0.80
+0.87
+0.95
+WISH
+2.98
+1.01
+1.73
+1.40
+1.26
+1.05
+FWP-AUC↑
+Attention
+0.46
+0.26
+0.34
+0.33
+0.29
+0.36
+Attn×Grad
+0.43
+0.31
+0.40
+0.29
+0.33
+0.32
+Grad-CAM
+0.51
+0.25
+0.60
+0.25
+0.25
+0.24
+Chefer-CAM
+0.53
+0.32
+0.52
+0.25
+0.12
+0.17
+DEX-AR
+0.17
+0.06
+0.09
+0.05
+0.18
+0.19
+TAM
+0.25
+−0.05
+0.27
+−0.13
+0.12
+0.50
+WISH
+0.55
+0.19
+0.73
+0.54
+0.50
+0.59
+FWS↑(×100)
+Attention
+0.50
+0.36
+1.37
+0.53
+0.91
+0.57
+Attn×Grad
+0.79
+0.82
+1.57
+0.86
+1.91
+1.35
+Grad-CAM
+0.93
+0.71
+1.69
+0.38
+0.90
+0.68
+Chefer-CAM
+0.33
+1.61
+1.41
+1.28
+0.36
+0.45
+DEX-AR
+1.01
+1.37
+0.16
+0.58
+0.62
+0.86
+TAM
+2.50
+−0.62
+0.98
+−0.70
+1.04
+3.08
+WISH
+2.71
+2.95
+2.03
+2.56
+3.40
+2.45
+Table S10. Per-model results of Tab. 3 of the main paper: positive
+deletion with the function word as target (Del.), FWP-AUC and
+FWS, each averaged over the function-word categories of a model.
+Best per model in bold, second best underlined.
+gives 2,984 nouns, 375–544 per model (Tab. S10). Each
+noun is assigned to the category of its function word. Each
+model’s result averages the four category means, so that
+each category counts equally.
+Empty maps. Heatmaps for function words are sometimes
+zero everywhere for TAM. In Tab. 3 of the main paper, an
+empty map removes no cells, so its drops (Del., FWP-AUC)
+and its FWS are zero.
+Results per model. Tab. S10 reports Del., FWP-AUC and
+FWS of Tab. 3 of the main paper for each model. WISH
+leads on five of six models on each metric. Grad-CAM
+leads Del. on GLM-4.6V, Chefer-CAM leads FWP-AUC on
+LLaVA-1.5 and TAM leads FWS on LLaVA-OV-2.
+I.1. Visualizing FWS and FWP-AUC
+Fig. S3 shows WISH’s maps of function words with high
+and low scores for LLaVA-1.5-7B and BakLLaVA on
+PASCAL VOC. Each panel shows the map of one function
+word, the mask of the object it introduces (solid contour)
+and the mask of the other object introduced in the caption
+(dashed contour). A high FWS means that the map over-
+laps the introduced object more than the other object. A
+high FWP-AUC means that replacing the cells that the map
+ranks highest lowers the noun’s log-probability more than
+23
+
+
+replacing the cells of the other function word’s map. In the
+high examples of both rows, the map lies on the introduced
+object. In the low examples, it lies on the other object.
+I.2. Function Words in Other Languages
+Function words occur in all languages, but their grammati-
+cal realization varies. French and German introduce nouns
+with articles, and Arabic marks definiteness with the article
+al-, which is attached to the noun as a prefix. Chinese and
+Japanese have no articles. Instead, a classifier accompanies
+a noun when it is counted, and particles mark grammatical
+relations, in Japanese after the noun they mark. To illustrate
+that WISH is not restricted to English, Fig. S4 presents qual-
+itative examples in English and five other languages. For
+each example, we show the map of a function word along-
+side the map of its associated noun, computed on captions
+that the models generated.
+J. Additional Results
+J.1. Ablation per Model
+Tab. S11 reports the ablation of Tab. 4 of the main paper per
+model. The adaptive knee matches the fixed Top-64 bud-
+get on every model without choosing K. The differences
+are at most 0.01 positive-deletion AUC, 0.6 Obj-IoU, 0.3
+Soft-IoU and 0.6 EPG. The best fixed budget on the training
+images also differs between models. On GLM-4.6V-Flash,
+it is K = 128 rather than 64 (Fig. S2). A fixed budget there-
+fore has to be tuned, and the tuned value is not the best one
+for every model. The knee instead sets the number of heads
+for each word.
+J.2. Understanding Model Outputs with WISH
+Fig. S5 uses WISH to inspect the visual evidence behind
+single words of model captions next to the maps of TAM
+and DEX-AR. The examples cover text in the image, a
+counting error, small details and confusions between ob-
+jects.
+Reading text. GLM-4.6V names the beer “Black Sheep”.
+WISH’s map of “Sheep” lies on the word SHEEP printed
+on the label. TAM highlights the leaves next to the bottle,
+and DEX-AR gives scattered spots.
+Counting. BakLLaVA counts “four horses” instead of six.
+WISH’s map of “four” is strongest in the middle of the
+team, where several horses overlap, and stays low on the
+horse that is hidden behind the person. This fits a count that
+merges overlapping horses and misses the hidden one.
+Small details. LLaVA-OV-1.5 describes “a large vase with
+a bird and leaves on it”. WISH points at the small bird
+painted on the vase, a detail that is easy to miss. TAM finds
+the same spot.
+Confusions between objects. LLaVA-1.5 describes “a pie
+tin with a knife in it”. The image contains scissors and
+no knife, and WISH’s map of “knife” lies on the scis-
+sors. DEX-AR also reaches the scissors, while TAM’s map
+is faint.
+Qwen3-VL calls the ride “a mechanical bull”.
+WISH’s map of “bull” lies on the toy horse that the woman
+sits on, which TAM and DEX-AR cover only weakly. For a
+display case of cakes, LLaVA-1.5 adds “a woman walking
+by in the background”. WISH’s map of “woman” lies at the
+top of the image. TAM and DEX-AR highlight the same re-
+gion. LLaVA-1.5 writes that “a person in a booth” watches
+the train. WISH and TAM point at a structure next to the
+track, which the model took for a person in a booth.
+24
+
+
+A woman in a black and blue outfit is riding a blue
+motorcycle.
+FWS +35.1
+A black dog and a brown dog laying on a blue
+blanket on a couch.
+FWS +32.7
+A man stands on a staircase leading to a plane.
+FWS −34.6
+A man wearing a hat and a
+black shirt holding a bottle
+of beer.
+FWS −33.0
+FWS
+A man and a woman are standing
+next to a motorcycle.
+FWP-AUC +7.05
+A young boy wearing a blue jacket
+sits on a yellow bike.
+FWP-AUC +3.95
+A man wearing a white hat and
+glasses is holding a bird.
+FWP-AUC −3.99
+A man is riding a horse in the snow.
+FWP-AUC −2.94
+FWP-AUC
+Figure S3. WISH’s maps of function words with high and low FWS (top, ×100) and FWP-AUC (bottom) on PASCAL VOC, from
+LLaVA-1.5-7B (first panel: BakLLaVA). Red: function word. Bold: the noun it introduces. Solid and dashed contours: masks of the
+introduced object and of the other introduced object.
+English
+GLM-4.6V
+A cozy living room scene featuring
+a plaid-patterned sofa with a
+blanket, a beige armchair …
+Image
+Function word
+Noun
+French
+Qwen3-VL
+Une jeune femme assise dans un jardin
+verdoyant caresse tendrement un chat
+roux qui la regarde avec curiosité.
+German
+LLaVA-OV-1.5
+Ein Mädchen auf einem Pferd, das in
+einem Reitbalken mit einem Schild
+namens "CLAR AREA" reitet.
+Chinese
+LLaVA-OV-2
+一名穿着蓝色赛车服的摩托车手
+在城市街道上表演特技，背景中
+有一
+绿色
+和一名行人。
+Arabic
+LLaVA-OV-2 (translated)
+Japanese
+LLaVA-OV-1.5 (translated)
+2
+の
+が、同じ場所に並んで立っ
+ている。
+Figure S4. WISH’s maps of a function word and of its noun in English and five other languages, each for the first token of the word. Above
+each column: language, model and the model’s caption, with the function word in red and the noun in bold. Translated: the model’s own
+translation of its English caption, explained with teacher forcing.
+25
+
+
+Del.↑
+Obj-IoU↑
+Soft-IoU↑
+EPG↑
+Variant
+Qwen3-VL
+LLaVA-1.5
+GLM-4.6V
+BakLLaVA
+OV-1.5
+OV-2
+Qwen3-VL
+LLaVA-1.5
+GLM-4.6V
+BakLLaVA
+OV-1.5
+OV-2
+Qwen3-VL
+LLaVA-1.5
+GLM-4.6V
+BakLLaVA
+OV-1.5
+OV-2
+Qwen3-VL
+LLaVA-1.5
+GLM-4.6V
+BakLLaVA
+OV-1.5
+OV-2
+Selection
+Random (knee-sized)
+1.06 1.05 0.66 1.74 0.96 0.85 16.1 20.6 13.3 21.6 16.8 16.2 12.0 13.8 9.9 14.6 12.7 12.0 24.1 28.7 21.9 29.6 23.8 23.9
+All heads
+1.68 1.98 0.90 2.86 1.58 1.55 24.0 33.0 18.0 34.4 24.7 24.6 18.2 21.1 14.1 22.6 18.6 18.4 27.0 31.1 22.9 33.0 25.6 26.0
+sℓ,h
+t
+: Top-64
+2.00 2.71 1.32 3.37 1.98 1.90 30.1 51.0 23.5 50.1 33.0 32.3 19.9 28.2 15.0 28.6 20.4 20.5 32.6 50.4 29.6 50.5 33.6 33.6
+(Ours) sℓ,h
+t
+: Knee
+1.99 2.71 1.32 3.36 1.98 1.91 30.0 50.9 22.9 50.1 33.2 32.4 19.9 28.2 14.7 28.7 20.4 20.4 32.7 51.0 29.4 50.4 34.0 33.8
+Filtering
+None
+1.72 2.62 1.13 3.27 1.81 1.65 19.4 44.2 16.2 44.6 24.2 23.5 11.7 23.0 10.6 24.1 14.2 12.9 30.1 48.5 27.6 47.8 31.5 31.7
+3×3 mean
+1.79 2.71 1.36 3.37 1.75 1.76 23.3 49.3 22.2 49.5 28.5 28.3 16.9 26.8 15.9 26.4 19.0 18.7 26.5 40.1 25.2 38.2 28.5 28.3
+3×3 Gaussian (σ = 1)
+1.83 2.72 1.36 3.37 1.75 1.78 23.3 49.6 21.8 49.8 28.3 28.1 16.3 26.7 15.5 26.3 18.5 18.1 26.7 40.4 25.2 38.6 28.6 28.5
+(Ours) 3×3 median
+1.99 2.71 1.32 3.36 1.98 1.91 30.0 50.9 22.9 50.1 33.2 32.4 19.9 28.2 14.7 28.7 20.4 20.4 32.7 51.0 29.4 50.4 34.0 33.8
+Aggregation
+Mean
+2.00 2.68 1.40 3.23 1.97 1.91 29.9 50.5 20.2 48.6 33.3 32.2 18.2 25.0 13.4 25.2 19.3 18.8 30.3 43.5 25.9 42.3 32.0 31.3
+Median
+1.96 2.69 1.32 3.29 1.93 1.87 29.8 50.2 24.7 49.0 32.6 32.0 20.0 28.4 16.0 28.1 20.7 20.7 31.9 48.3 29.4 48.1 32.8 32.8
+Rank-weighted mean
+2.01 2.75 1.39 3.28 1.99 1.94 30.0 51.0 19.1 49.1 33.5 32.3 18.3 25.7 12.8 25.8 19.7 19.0 30.8 46.2 26.0 44.1 32.7 32.0
+(Ours) Rank-weighted median 1.99 2.71 1.32 3.36 1.98 1.91 30.0 50.9 22.9 50.1 33.2 32.4 19.9 28.2 14.7 28.7 20.4 20.4 32.7 51.0 29.4 50.4 34.0 33.8
+Table S11. Ablation on PASCAL VOC per model. Rows as in Tab. 4 of the main paper. Each block varies one component and keeps the
+other two fixed. Best per block, model and metric in bold, second best underlined.
+A dark glass bottle of
+Black Sheep
+Emmerdale beer, …
+GLM-4.6V
+Image
+WISH
+TAM
+DEX-AR
+A man is being helped by four horses
+to plow a field.
+BakLLaVA
+A large vase with a
+bird and leaves on it.
+LLaVA-OV-1.5
+A pie tin with a knife in it.
+LLaVA-1.5
+A woman smiles
+joyfully while seated
+on a mechanical bull,
+…
+Qwen3-VL
+A display case of cakes with a woman
+walking by in the background.
+LLaVA-1.5
+A train is traveling down the tracks with
+a person in a booth watching it.
+LLaVA-1.5
+Figure S5. WISH, TAM and DEX-AR maps of single words of model captions on PASCAL VOC (first two columns) and COCO Caption
+(other columns). The model is named above each column, and the explained word is in red. From left to right: reading text on a label, an
+undercount (four of six horses), a small painted detail, and four words for objects that are not in the image.
+26

@@ -1,0 +1,496 @@
+Title: SGG: Semantically Grounded Generation for Referring Video Object Segmentation
+
+URL Source: https://arxiv.org/pdf/2611.40670v1
+
+Published Time: Tue, 01 Dec 2026 05:20:20 GMT
+
+Number of Pages: 14
+
+Markdown Content:
+# SGG: Semantically Grounded Generation for Referring Video Object Segmentation 
+
+## Fu Rong 1*, Fengyuan Liu 1*, Meng Lan 2, Cong Yang 1, Qian Zhang 3, Lefei Zhang 1†
+
+> 1
+
+## School of Computer Science, Wuhan University 
+
+> 2
+
+## Hong Kong University of Science and Technology 3Horizon Robotics 
+
+## Abstract 
+
+Referring video object segmentation (RVOS) aims to iden-tify and segment target objects throughout a video accord-ing to a natural-language expression. Pretrained video gen-erative models offer rich visual-linguistic correspondences and spatiotemporal representations for RVOS. However, adapting these models poses two key challenges: distin-guishing language-specified targets within reconstruction-oriented video latents and recovering accurate and com-plete object masks from spatially imperfect generated rep-resentations. To address these challenges, we propose Semantically Grounded Generation ( SGG ), a generative RVOS framework that leverages semantic representations to unify language-conditioned target generation and visu-ally grounded mask refinement. Specifically, we introduce Semantically Enhanced Generation (SEG), which couples a trainable semantic expert operating on frozen DINOv3 fea-tures with the mask-generating expert via gated spatiotem-poral attention. Together with text modulation and text cross-attention, SEG enables semantically grounded video-to-mask generation. Visually Refined Decoding then refor-mulates latent decoding as prompt-conditioned segmenta-tion using SAM2. Latent-derived spatial features guide the aggregation of DINOv3 features into a shared object rep-resentation, which is projected into a sparse prompt. This representation further guides dynamic local aggregation of DINOv3 features to refine latent-derived spatial features for dense prompt construction. SAM2 integrates these com-plementary prompts with its own video features to produce accurate and complete target masks while preserving the referring semantics encoded in the generated latents. Ex-tensive experiments on multiple RVOS benchmarks demon-strate that SGG achieves state-of-the-art performance.       
+
+> *These authors contributed equally to this work.
+> †Corresponding author. Input video I
+> “The tiger that walked from the far left to the stone by the poolside.”
+> Referring expression Target masks (GT)
+> (a) Videotomask generation with latentonly decoding
+> zᵥ
+> Mask generation
+> T
+> Mask latent
+> VAE decoding Masks Target distinction? Spatial correction?
+> (b) SGG: semantics connect generation and decoding
+> zᵥ
+> SEG Mask generation
+> TTargetmask latent
+> Target condition
+> VRD Prompt refinement + SAM2 decoding Masks
+> Fᵍ Fʳ
+> DINOv3 semantic representations
+> II
+
+Figure 1. Generative RVOS pipelines: (a) a VAE-based base-line; (b) our SGG. SGG integrates DINOv3 semantic guidance into target-mask generation and prompt-conditioned decoding, im-proving target identification and the spatial accuracy and com-pleteness of predicted masks. 
+
+## 1. Introduction 
+
+Referring video object segmentation (RVOS) aims to iden-tify and segment target objects throughout a video accord-ing to a natural-language expression [12, 16, 18, 44]. Be-yond appearance-based tracking, RVOS requires interpret-ing linguistic cues about attributes, actions, and relation-ships to distinguish the referred objects from other in-stances. Effective RVOS therefore hinges on both language-conditioned target understanding and precise spatial delin-eation despite variations in appearance and motion [12, 44]. Recent RVOS methods [5, 34, 44, 52] have advanced these capabilities through language-conditioned object queries, the adaptation of promptable segmentation mod-els [32, 35], and the integration of multimodal large lan-guage models [10, 50]. Meanwhile, pretrained text-to-video models offer an alternative foundation for RVOS, as learn-ing to synthesize videos from text endows them with visual-linguistic correspondences and spatiotemporal representa-arXiv:2611.40670v1 [cs.CV] 30 Nov 2026 tions that can be transferred to segmentation. Along this di-rection, VD-IT [54] transfers features from a frozen video diffusion model to a segmentation decoder, while FlowRVS learns a language-conditioned flow from video latents to target-mask latents [43]. Despite these advances, effectively leveraging video generative priors for RVOS remains chal-lenging in two fundamental aspects. First, generative RVOS requires distinguishing the language-specified target from the surrounding scene. Video VAE latents are optimized for appearance reconstruc-tion and thus jointly encode target objects, non-target in-stances, and background content [42]. However, faithful scene reconstruction and language-conditioned target iden-tification impose different representational requirements: the former emphasizes appearance preservation, whereas the latter requires object-level semantic discrimination. Al-though existing generative models incorporate text condi-tioning, this alone does not explicitly disentangle target-specific semantics from scene-level representations. The video-to-mask transformation must therefore learn to dis-tinguish the referred object under linguistic guidance while preserving its spatiotemporal structure. Second, accurate target identification does not necessar-ily translate into spatially precise and complete segmenta-tion masks. Generated masks may still exhibit fragmented regions, missing object parts, or spurious foreground re-sponses. This limitation is particularly evident in VAE-based decoding, where masks are reconstructed from gen-erated target-mask latents without direct access to visual features of the observed video frames. Consequently, spa-tial inaccuracies in the generated latents may propagate into the decoded masks, as the decoder lacks direct visual ev-idence to correct erroneous predictions or recover missing object regions. Achieving accurate and complete segmenta-tion therefore requires grounding the decoding process in the observed visual content rather than relying solely on generated representations. To address these challenges, we propose SGG , a
+
+Semantically Grounded Generation framework for RVOS that leverages DINOv3 semantic representations to unify language-conditioned target-mask generation and visually grounded decoding. As illustrated in Fig. 1, the two stages are connected through a generated target-mask latent, which encodes the referring semantics and is subsequently refined using visual features from the observed video. Specifi-cally, Semantically Enhanced Generation ( SEG ) introduces a trainable semantic expert operating on frozen DINOv3 features and couples it with the mask-generating expert via gated spatiotemporal attention [37]. Text Modulation (TM) and text cross-attention jointly guide the video-to-mask transformation according to the referring expression. To encourage target-specific semantic modeling, the seman-tic expert is supervised with DINOv3 features extracted from rendered target masks, guiding its learned represen-tations to capture the spatial extent of the referred target. To translate the generated target-mask latent into spa-tially accurate and complete segmentation masks, we fur-ther introduce Visually Refined Decoding ( VRD ), which re-formulates latent decoding as prompt-conditioned segmen-tation using SAM2. By leveraging both generated target representations and visual features from the observed video, VRD provides direct visual evidence for refining spatially imperfect latent representations. Specifically, latent-derived spatial features guide the aggregation of DINOv3 features into a shared object representation, which is projected into a sparse prompt to convey object-level foreground informa-tion to SAM2. The object representation further guides dy-namic local aggregation of DINOv3 features via object-to-frame matching to refine the latent-derived spatial features for dense prompt construction. SAM2 integrates these com-plementary prompts with its own video-frame features to produce spatially precise and complete target masks [32]. Extensive experiments on multiple RVOS benchmarks demonstrate that SGG achieves state-of-the-art segmenta-tion performance. Our main contributions are summarized as follows: • We propose SGG , a generative RVOS framework that unifies language-conditioned target-mask generation and visually grounded decoding through DINOv3 semantic representations, with the generated target-mask latent serving as the interface between the two stages. • We introduce Semantically Enhanced Generation, which integrates DINOv3 semantic representations into video-to-mask flow modeling through gated spatiotemporal ex-pert interaction and text modulation to facilitate discrimi-native target representation. • We develop visually refined decoding, which reformu-lates latent decoding as prompt-conditioned segmenta-tion with SAM2. A shared object representation enables object-level sparse prompting and guides the refinement of latent-derived spatial features using DINOv3 features for dense prompt construction, facilitating accurate and complete target-mask prediction. 
+
+## 2. Related work 
+
+Referring Video Object Segmentation. RVOS aims to segment objects specified by natural-language expressions throughout a video. Early Transformer-based approaches primarily rely on object queries to model cross-modal inter-actions and temporal dependencies. ReferFormer [44] in-troduces language queries to identify and segment referred objects across frames. Subsequent studies [12, 19, 25, 27, 51] further enhance cross-modal alignment, temporal repre-sentation learning, and visual grounding [15, 23]. Among them, DsHmp [12] decouples static and motion cues in re-ferring expressions to guide segmentation and temporal rea-Semantically Enhanced Generation (SEG) Visually Refined Decoding (VRD)                
+
+> SAM2 mask decoder
+> Generated targetmask latent
+> Onestep flow τ = 1 Velocity vθ
+> Velocity head
+> Flow target
+> uτ = zᵥ − zₘ
+> Lflow
+> Predicted F̂m
+> Semantic head
+> Lsem
+> Target Fm
+> Rendered GT mask
+> DINOv3
+> Mask expert Semantic expert
+> Gated interaction
+> Text Modulation
+> Text encoder
+> TT
+> Token projection Token projection
+> 3D adapter
+> H
+> Initial local read Objectguided local read
+> K⁰
+> HFʳ H¹
+> Mask head
+> Pᵈ H⁰
+> Object pooling
+> Shared object o
+> Sparse projection s
+> Dense prompt encoder
+> +
+> Twoway Transformer C
+> Output tokens Decoder queries
+> Upscale + mask heads
+> Targetmask sequence
+> GT illustration
+> SAM2 memory
+> zᵥ Fᵍ Fʳ
+> VAE encoder DINOv3 encoder SAM2 encoder
+> Fˢ
+> Input video I
+> Referring expression
+> “The tiger that walked from the far left to the stone by the poolside.”
+> Frozen weights Trainingonly supervision
+> +Elementwise sum CConcatenation
+
+Figure 2. Overview of SGG. Semantically Enhanced Generation integrates DINOv3 semantics into language-conditioned target-mask generation through gated spatiotemporal expert interaction and text modulation. DINOv3 features of rendered target masks supervise the semantic expert. Visually Refined Decoding uses the generated target-mask latent and DINOv3 video-frame features to aggregate a shared object representation. The object-guided local read uses object-to-frame matching to guide local aggregation and refine latent-derived features for dense prompting, while sparse projection maps the object representation to a sparse prompt. SAM2 combines both prompts with its video-frame features to predict target masks. 
+
+soning, respectively. ReferDINO [19] extends the region-level vision–language alignment of GroundingDINO [23] to video segmentation, leveraging predicted bounding boxes to guide deformable mask decoding. More recently, the emergence of promptable segmenta-tion foundation models has motivated their adaptation to RVOS through language-guided prompting. RefSAM [17] adapts SAM by introducing cross-modal prompt genera-tion and an implicit tracking token to incorporate linguis-tic and temporal information. Building upon the SAM2, SAMWISE [5] introduces linguistic and temporal adapters for language-conditioned video segmentation, while MPG-SAM2 [34] leverages mask priors and global context to con-struct complementary dense and sparse prompts. In parallel, multimodal large language models (MLLMs) have been employed to enhance language reasoning. Vide-oLISA [1] combines sparse-dense video sampling with a single tracking token to enable cross-frame segmenta-tion. VideoGLaMM [29] introduces visual-to-language and language-to-visual adapters to connect video representa-tions with an LLM and translate its outputs into mask-decoding inputs. To better integrate global semantic rea-soning with local temporal tracking, GLUS [20] com-bines sparse context frames with consecutive query frames and jointly trains an MLLM with segmentation memory. StreamingRVOS [52] further explores efficient streaming segmentation by feeding previous segmentation embed-dings back into the MLLM to preserve temporal context. 
+
+Generative Models. Latent diffusion models [33] perform denoising in a compressed representation space, substan-tially reducing the computational cost of high-resolution synthesis, while diffusion Transformers [31] provide a scal-able architecture for latent generative modeling. Extend-ing these advances to the video domain, models such as CogVideoX [48] and Wan [40] combine spatiotemporal compression with text-conditioned Transformers to jointly model visual appearance and temporal dynamics. Recent studies further improve the efficiency and temporal consis-tency of long-video generation [49]. Self Forcing [13] trains autoregressive models on their own generated context to mitigate the training–inference discrepancy. LongLive [47] introduces streaming long-video training and prompt-aware cache updates, whereas CausalCine [26] extends causal generation to multi-shot videos through memory retrieval. Beyond diffusion-based formulations, flow match-ing [22] provides a general framework for learning contin-uous transformations between probability distributions by modeling time-dependent velocity fields along probability paths. Rectified Flow [24] further improves transport ef-ficiency by straightening trajectories through reflow. Be-yond visual synthesis, these generative formulations and their learned visual representations have also shown po-tential for dense prediction. DepthFM [11] transfers pre-trained generative knowledge to image-to-depth transport, while SemFlow [41] formulates semantic segmentation and image synthesis as bidirectional transport between image and semantic-mask distributions. These advances motivate the exploration of pretrained video generative models for RVOS, where their learned visual–linguistic correspondences and spatiotemporal rep-resentations can facilitate language-guided mask prediction. VD-IT [54] adopts a feature-transfer paradigm, extracting representations from a frozen text-to-video diffusion model for subsequent segmentation. In contrast, FlowRVS [43] di-rectly formulates RVOS as a generative process by learning a language-conditioned flow from video latents to target-mask latents. Building upon this generative paradigm, our work integrates semantic guidance into target-mask gener-ation and grounds latent decoding in the observed visual content, addressing both target-specific semantic discrimi-nation and spatially accurate mask prediction. 
+
+## 3. Method 
+
+3.1. Overview 
+
+Given an N -frame video I = {Ii}Ni=1 and a referring ex-pression E, SGG connects language-conditioned target gen-eration with visual refinement through a target-mask latent interface to predict M = {Mi}Ni=1 . SEG integrates DI-NOv3 semantics and text conditioning into video-to-mask flow modeling. At inference, the generated target-mask la-tent guides VRD to refine spatial representations and ag-gregate object representations from DINOv3 features. The resulting dense and sparse prompts condition SAM2 seg-mentation using features from its own video-frame encoder. The generation and decoding stages are trained separately. 
+
+3.2. Feature Extraction 
+
+We use frozen Wan VAE [40], UMT5 [4], and DINOv3 en-coders [37]. The video latent zv is normalized using the VAE’s channel statistics, with posterior sampling during training and the posterior mean at inference. UMT5 pro-duces text embeddings T. DINOv3 extracts per-frame se-mantic features Fgi and Fri from half-resolution and full-resolution inputs for generation and refinement, respec-tively; Fg = {Fgi }Ni=1 denotes the generation feature se-quence. A frozen SAM2 encoder independently extracts multi-scale video-frame features Fsi for decoding [32]. 
+
+3.3. Semantically Enhanced Generation 
+
+Reconstruction-oriented video latents preserve appearance across the scene, whereas the output mask selects the ob-ject described by language. SEG introduces complementary DINOv3 semantics to support this target distinction within video-to-mask flow modeling. Gated expert interaction in-tegrates the two representations, and text modulation works with text cross-attention to guide the mask expert toward the referred object. The detailed structure is shown in Fig. 3. 
+
+Video-to-Mask Flow . We formulate target prediction Expert interaction Attention mixing Text Modulation     
+
+> Velocity head vθ Gated Add AdaLN + FFN Add
+> Norm + Crossattention Projection + Gated Add
+> Gated mixing
+> AdaLN + QKV projection
+> Semantic head F̂m Gated Add AdaLN + FFN Add
+> Norm + Crossattention Projection + Gated Add
+> Gated mixing
+> AdaLN + QKV projection
+> Self attention Joint attention Self attention
+> cᵐ cˢ cᵐ cˢ
+> T
+> × L
+> Mask tokens DINOv3 tokens
+> Ãᵇ
+> +
+> Self weighting Joint weighting
+> Aselfᵇ Ajointᵇ gᵇ
+> cᵐ
+> Condition projection
+> +
+> Pool + Text MLP
+> eτ
+> T
+
+Figure 3. Structure of the semantically enhanced generation mod-ule. 
+
+through flow matching [43]. The target-mask latent zm is the VAE posterior mean of binary masks replicated across three channels and mapped to [−1, 1] , without channel nor-malization. With video at τ = 1 and masks at τ = 0 , the training path and single-step inference are: 
+
+zτ = τ zv + (1 − τ )zm, uτ = zv − zm,
+
+bzm = zv − vθ (zv , 1; T, Fg ). (1) Here, vθ predicts the path velocity, and bzm is passed directly to VRD. 
+
+Gated Expert Interaction. Separate projections tokenize 
+
+zτ and Fg for the mask and semantic experts, which com-prise L paired transformer blocks. Their queries and keys include branch-specific normalization and rotary coordi-nates aligned across resolutions [42]. At each layer and head, branch b ∈ { m, s } combines self-attention with at-tention over both experts: 
+
+Ab 
+
+> self
+
+= Attn( Qb, K b, V b),Ab 
+
+> joint
+
+= Attn  Qb, [Km; Ks], [V m; V s] ,
+
+eAb = (1 − gb)Ab 
+
+> self
+
++ gbAb
+
+> joint
+
+.
+
+(2) Here, Attn( Q, K, V ) = softmax( QK ⊤/√dh)V , with head dimension dh; layer and head indices are omitted for clarity. The learned gates gb are clipped to [0 , 1] in-dependently for each layer and head. Joint attention ex-changes spatial and temporal information bidirectionally; each expert retains its output projection, residual updates, text cross-attention, and feed-forward layers. 
+
+Text Modulation. To condition the mask expert’s latent updates at the sentence level, we average the non-padding embeddings in T into t and modulate its time embedding: 
+
+eeτ = eτ + MLP text (t). (3) Sparse prompt s Dense prompt Pᵈ     
+
+> Sparse projection Mask head Kernel predictor κ
+> 1×1 Conv
+> 3×3 Conv + SiLU 1×1 Conv + SiLU
+> Kernel predictor κ
+> Kernel softmax
+> Local aggregation
+> Project + Add
+> H⁰
+> K⁰ HNₖ(V)
+> Object readout Spatial softmax
+> Weighted pooling
+> o
+> V
+> Neighborhood
+> Nₖ(V)
+> Pad + Unfold
+> V
+> H¹
+> Project + Add Local aggregation Kernel softmax
+> +
+> 3×3 Conv + SiLU 1×1 Conv
+> Multihead cosine
+> Q projection + L₂ norm K projection + L₂ norm
+> ΔK HNₖ(V) K⁰
+> C
+> HVObject o DINOv3 Fʳ
+
+Figure 4. Structure of the visually refined decoding module. 
+
+The resulting embedding, projected to the block condi-tion cm, controls normalization shifts, scales, and residual gates within the mask expert’s transformer blocks, guid-ing latent updates alongside token-level text cross-attention. The mask output head retains the original time embedding, while cs denotes the semantic expert’s independently pro-jected time condition. 
+
+3.4. Visually Refined Decoding 
+
+Spatial errors in the generated target-mask latent can com-promise the accuracy and completeness of decoded masks. VRD uses DINOv3 features to refine latent-derived features and aggregate a shared object representation, whose projec-tion provides a sparse prompt for SAM2. Object-to-frame matching guides dynamic local refinement for dense prompt construction. The detailed structure is shown in Fig. 4. A 3D adapter and temporal interpolation convert the target-mask latent into per-frame features Hi. Omitting the frame index, let V = ϕv (Fr ) be projected DINOv3 fea-tures, and let ρD , ρ H resize features to the DINOv3 and adapter grids. For kernel logits K, local aggregation is 
+
+A(V, K )( p) = X
+
+> δ∈N k
+
+softmax δ (K(p, :)) V (p + δ), (4) where Nk is a k × k neighborhood and weights are nor-malized over its offsets and shared across channels. The notation Nk(V ) in the module diagram denotes the corre-sponding neighborhood features extracted from V . The ini-tial local read in Fig. 2 predicts logits K0 = κ([ ρD (H); V ]) 
+
+and uses them to update H to H0. Object pooling then de-rives the shared object representation: 
+
+H0 = H + ρH
+
+ ϕu(A(V, K 0))  ,a(p) = softmax p
+
+ ϕo(ρD (H0))( p) ,
+
+o = X
+
+> p
+
+a(p)V (p).
+
+(5) Here, ϕu projects the local update and ϕo predicts spa-tial pooling logits. Object pooling in Eq. (5) expands into Object readout, Spatial softmax, and Weighted pooling in Fig. 4: H0 determines the spatial weights a(p), which are applied to V to obtain o. The pooled object representation is projected into a sparse prompt for SAM2. We also match 
+
+o against the original DINOv3 features in an A-head space. The object projection includes LayerNorm before splitting into heads. With head-wise projected queries ϕaq (o) and keys ϕak(Fr (p)) , object-to-frame cosine relations adjust the local kernels: 
+
+ra(p) = cos  ϕaq (o), ϕ ak(Fr (p))  ,
+
+∆K = ψ∆([ r1, . . . , r A]) ,H1 = H + ρH
+
+ ϕu(A(V, K 0 + ∆ K))  .
+
+(6) The object-guided local read in Fig. 2 follows Eq. (6), with cosine similarity computed after channel-wise normal-ization within each head. The convolutional predictor ψ∆
+
+converts matching relations into kernel-logit corrections. Both reads share V and ϕu, with residuals added to H.The refined features and the object vector from Eq. (5) yield complementary dense and sparse prompts, respectively: 
+
+P d = ρP (ϕd(H1)) , s = ϕs(o). (7) Here, ϕd predicts single-channel mask logits, ρP resizes and bounds them, and ϕs produces one sparse prompt. Thus, the shared object representation supports both local spatial refinement and sparse prompt construction. 
+
+3.5. Prompt Encoding and Mask Decoding 
+
+Mask decoding is performed by SAM2, conditioned on the dense and sparse prompts constructed from the target-mask latent and DINOv3 features [32]. Its prompt encoder maps the continuous dense prompt P di to dense embeddings; the sparse prompt si is appended to its sparse embeddings. Dense embeddings are added to video-frame features ex-tracted by the SAM2 encoder, while sparse embeddings join the learned output tokens as decoder queries. SAM2 com-bines these inputs with higher-resolution features and mem-ory to predict masks, which are resized to the original res-olution. At inference, the generated target-mask latent con-veys the referring condition to prompt construction. The dense prompt supplies refined spatial guidance, while the sparse prompt summarizes foreground appearance for the decoder. 3.6. Training Objective 
+
+Generation Stage. SEG regresses the velocity in Eq. (1): 
+
+Lflow = E
+
+h
+
+N −1 
+
+> z
+
+∥vθ (zτ , τ ; T, Fg ) − uτ ∥2
+
+> F
+
+i
+
+, (8) where Nz is the latent element count and the expectation is over training triplets and sampled times. Time sam-pling mixes the video endpoint with quantized uniform samples, emphasizing the initialization used for single-step inference. The semantic expert additionally predicts DI-NOv3 features bFm of fixed-color rendered target masks, supervised by frozen features Fm. This objective encour-ages the semantic expert to learn representations that re-flect the spatial extent of the referred target. Let ep =
+
+∥ bFm(p) − Fm(p)∥22/C D , where CD is the DINOv3 dimen-sion, and let wfg  
+
+> p
+
+be mask occupancy pooled to the feature grid, with wbg  
+
+> p
+
+= 1 −wfg  
+
+> p
+
+. Averaging over nonempty regions 
+
+AM ⊆ { fg , bg }, we use 
+
+Lsem = E
+
+"
+
+1
+
+|A M |
+
+X
+
+> r∈A M
+
+P 
+
+> p
+
+wrpep
+
+P 
+
+> p
+
+wrp
+
+#
+
+. (9) The index p spans the clip’s semantic feature grid; region balancing is performed per clip before averaging. With the mask expert frozen, we train the semantic expert, its pro-jections, the interaction gates, and the text modulation net-work. 
+
+Decoding stage. VRD is trained on the ground-truth target-mask latent zm and video-frame features, without running the generator. Final predictions receive focal and soft Dice supervision [21, 28]. The stage-specific objectives are 
+
+LSEG = λflow Lflow + λsem Lsem ,
+
+LVRD = λfocal Lfocal + λDice LDice , (10) where λflow , λsem , λfocal , and λDice weight the flow-matching, semantic, focal, and Dice losses, respectively. Focal loss is averaged over pixels and frames, while Dice is computed per frame and then averaged. We freeze the VAE, DINOv3, and SAM2 video-frame encoders, and op-timize the latent adapter, refinement and prompt modules, and SAM2’s prompt encoder, mask decoder, and memory modules. At inference, the generated target-mask latent re-places its ground-truth counterpart. 
+
+## 4. Experiments 
+
+4.1. Datasets and Metrics 
+
+Datasets. Our evaluation covers Ref-YouTube-VOS [36], MeViS [7], and Ref-DAVIS17 [14], which provide com-plementary tests of appearance-based referring, motion un-derstanding, and performance across video scenes. The Ref-YouTube-VOS training partition contains 3,471 videos paired with 12,913 expressions, with a further 202 videos reserved for validation. MeViS provides 28,570 expres-sions over 2,006 videos and emphasizes object identifica-tion through motion. Ref-DAVIS17 adds referring expres-sions to objects in 90 DAVIS17 videos. 
+
+Evaluation Metrics. Segmentation quality is measured by region similarity J and boundary accuracy F, together with their mean J &F; scores and absolute score differences are expressed in %. We submit Ref-YouTube-VOS and MeViS valid predictions to their official evaluation servers, as the validation masks are not released. On MeViS, com-parisons with state-of-the-art methods use the valid split, whereas ablation studies use valid u. For Ref-DAVIS17, we follow the official language-referring protocol and evalu-ate the Ref-YouTube-VOS-trained model without additional DAVIS training or ground-truth dense prompts. 
+
+4.2. Implementation Details 
+
+Model Settings. SGG combines a Wan2.1-T2V-1.3B [40] target-mask latent generator with semantic features from DINOv3 ViT-L/16 [37] and a SAM2-Hiera-Large [32] seg-mentation decoder. The mask-generating expert starts from FlowRVS [43] parameters; the Wan VAE and UMT5 en-code the video and text, respectively. We use an inference resolution of 480 × 832 and resize frames to 1024 × 1024 
+
+for SAM2. Within SEG, DINOv3 receives half-resolution frames, with spatial and temporal feature strides set to 32 and 1. VRD instead extracts full-resolution DINOv3 fea-tures at spatial stride 16. Text modulation uses a hidden dimension of 256. The local refinement neighborhood is 
+
+3 × 3, while object-to-frame matching operates in a 256-dimensional space with eight heads. One sparse prompt is formed from the aggregated object representation for each frame. 
+
+Training Details. Generation and decoding are trained in separate stages, each using AdamW, BF16 mixed precision, and one 17-frame clip per GPU. For MeViS, we initialize SEG from a FlowRVS model pretrained on MeViS, opti-mize it for two epochs, and then train VRD for two epochs. Learning rates are assigned by component: 6 × 10 −5 for SEG, 5×10 −5 for the latent adapter and VRD prompt mod-ules, and 2×10 −6 for trainable SAM2 components. Weight decay is 5 × 10 −4. We keep the VAE, UMT5, DINOv3, SAM2 frame encoder, and original mask-generating expert fixed. The loss weights are set to λflow = 1 , λsem = 5 , and 
+
+λfocal = λDice = 1 . VRD receives the VAE posterior means of ground-truth masks and applies focal and Dice losses to the final predictions, allowing it to be trained without ex-ecuting the generator. For Ref-YouTube-VOS, both stages use its training set; the resulting model is also evaluated on Ref-DAVIS17 with no further fine-tuning. Table 1. Quantitative results on Ref-YouTube-VOS and Ref-DAVIS17. Bold and underlined entries indicate the highest and second-highest scores in each column.                                                                                                                     
+
+> Method Reference Ref-YouTube-VOS Ref-DAVIS17
+> J&FJFJ&FJF
+> ReferFormer [44] CVPR’22 62.9 61.3 64.6 61.1 58.1 64.1 SgMg [27] ICCV’23 65.7 63.9 67.4 63.3 60.6 66.0 TempCD [39] ICCV’23 65.8 63.6 68.0 64.6 61.6 67.6 SOC [25] NeurIPS’23 66.0 64.1 67.9 64.2 61.0 67.4 MUTR [46] AAAI’24 68.4 66.4 70.4 68.0 64.8 71.3 LoSh [51] CVPR’24 67.2 65.4 69.0 64.3 61.8 66.8 DsHmp [12] CVPR’24 67.1 65.0 69.1 64.9 61.7 68.1 VISA [45] ECCV’24 63.0 61.4 64.7 70.4 67.0 73.8 VD-IT [54] ECCV’24 66.5 64.4 68.5 69.4 66.2 72.6 SSA [30] CVPR’25 64.3 62.2 66.4 67.3 64.0 70.7 DMVS [9] CVPR’25 64.3 62.4 66.2 65.2 62.2 68.2 SAMWISE [5] CVPR’25 69.2 67.8 70.6 70.6 67.4 74.5 ReferDINO [19] ICCV’25 69.3 67.0 71.5 68.9 65.1 72.9 FlowRVS [43] ICLR’26 69.6 67.1 72.1 73.3 68.4 78.2 DeRVOS [3] CVPR’26 70.0 68.0 71.9 70.9 68.3 73.5 STAC [38] ECCV’26 65.2 63.5 66.9 73.6 70.1 77.2 GeoLaV [53] ECCV’26 70.5 69.1 71.8 72.5 69.9 75.2 SGG (ours) —72.7 70.4 75.0 75.5 70.7 80.3
+
+4.3. Comparison with State-of-the-Art Methods 
+
+Ref-YouTube-VOS and Ref-DAVIS17. Tab. 1 summa-rizes the performance of SGG and state-of-the-art RVOS methods on both benchmarks. SGG reaches 72.7% J &F
+
+on Ref-YouTube-VOS, surpassing the generative methods VD-IT [54] and FlowRVS [43] by 6.2% and 3.1%, respec-tively. Compared with the recently published methods Ge-oLaV [53] and DeRVOS [3], SGG improves J &F by 2.2% and 2.7%, respectively. On Ref-DAVIS17, SGG achieves 75.5% J &F, exceeding the leading methods STAC [38], FlowRVS, and GeoLaV by 1.9%, 2.2%, and 3.0%, respec-tively. 
+
+MeViS. The MeViS valid comparison in Tab. 2 evaluates SGG against state-of-the-art RVOS methods on motion-based expressions, where object behavior over time is es-sential to target identification. SGG obtains 54.8% J &F,exceeding the leading methods in the table, DeRVOS [3], FlowRVS [43], and GeoLaV [53], by 3.0%, 3.7%, and 4.8%, respectively. This performance demonstrates its ef-fectiveness in segmenting targets described through motion. Relative to the target-mask latent generation of FlowRVS, SGG incorporates semantic guidance during generation and uses the generated target representation to condition visual refinement at decoding. 
+
+Qualitative Results. Fig. 5 presents the masks predicted by FlowRVS and SGG on MeViS. SGG delineates the referred objects more accurately and exhibits fewer inconsistencies between frames. 
+
+Table 2. Quantitative results on MeViS valid. Bold and underlined entries indicate the highest and second-highest scores in each col-umn.                                                                          
+
+> Method Reference J&FJF
+> URVOS [36] ECCV’20 27.8 25.7 29.9 LBDT [8] CVPR’22 29.3 27.8 30.8 MTTR [2] CVPR’22 30.0 28.8 31.2 ReferFormer [44] CVPR’22 31.0 29.8 32.2 VLT+TC [6] TPAMI’22 35.5 33.6 37.3 LMPM [7] ICCV’23 37.2 34.2 40.2 DsHmp [12] CVPR’24 46.4 43.0 49.8 VISA [45] ECCV’24 44.5 41.8 47.1 SSA [30] CVPR’25 48.6 44.0 53.2 DMVS [9] CVPR’25 48.6 44.2 52.9 SAMWISE [5] CVPR’25 49.5 46.6 52.4 ReferDINO [19] ICCV’25 49.3 44.7 53.9 FlowRVS [43] ICLR’26 51.1 47.6 54.6 DeRVOS [3] CVPR’26 51.8 48.1 55.4 STAC [38] ECCV’26 49.9 47.2 52.5 GeoLaV [53] ECCV’26 50.0 47.4 52.9 SGG (ours) —54.8 51.7 57.9
+
+Table 3. Component ablation of SGG on MeViS valid u.                       
+
+> Method SEG VRD J&FJF
+> Baseline 60.2 55.7 64.6 SGG ✓61.7 57.5 66.0 SGG ✓61.7 57.5 66.0 SGG ✓✓63.6 59.4 67.7
+
+4.4. Model Analysis 
+
+To facilitate ablation studies, we use the MeViS valid u split, as evaluation on valid requires submissions to the of-ficial server. 
+
+Components Analysis. The baseline comprises a DiT gen-eration backbone and a VAE encoder–decoder. As reported in Tab. 3, adding SEG while retaining VAE decoding yields 61.7% J &F, an improvement of 1.5% over the baseline. When VRD is used alone, it takes the baseline’s target-mask latent as input and incorporates SAM2-based decod-ing, reaching 61.7% J &F with a gain of 1.5% over the baseline. Enabling both SEG and VRD gives the full SGG model the highest J &F score of 63.6%. Together, these results demonstrate the effectiveness of our approach. 
+
+Semantically Enhanced Generation. We examine how SEG’s components and cross-expert interaction patterns affect referring video object segmentation performance through the ablations in Tab. 4. In Tab. 4(a), semantic ex-pert interaction (SEI) and Text Modulation (TM) individ-ually improve J &F by 1.1% and 1.0% over the config-uration without either component. Together, they achieve 63.6% J &F, supporting their complementary contribu-tions. Tab. 4(b) compares K/V reading in the mask ex-pert (ME) and semantic expert (SE), with the semantic ex-Query: The only horse that is not lowering its head. 
+
+> (a)
+> (b)
+> Query: The small cub staying by the side of the larger tiger without moving.
+> (b)
+> (a)
+
+Figure 5. Qualitative comparison on MeViS. (a) FlowRVS; (b) SGG. Our predictions preserve the spatial completeness and temporal consistency of the target masks. Table 4. Ablation study of SEG configurations on MeViS valid u.                                            
+
+> (a) SEG components.
+> Method SEI TM J&FJF
+> SGG 61.7 57.5 66.0 SGG ✓62.7 58.5 66.8 SGG ✓62.8 58.6 66.9 SGG ✓✓63.6 59.4 67.7 (b) Cross-expert K/V reading.
+> Method ME SE J&FJF
+> SGG SR SR 62.7 58.5 66.8 SGG JR SR 63.0 58.7 67.2 SGG JR JR 63.6 59.4 67.7
+
+Table 5. Ablation study of VRD configurations on MeViS valid u.                                
+
+> Method DP LE SP J&FJF
+> SGG ✓62.3 58.2 66.5 SGG ✓58.1 54.0 62.3 SGG ✓✓62.9 58.8 67.0 SGG ✓✓63.1 59.0 67.2 SGG ✓✓✓63.6 59.4 67.7
+
+pert, text modulation, and auxiliary supervision otherwise unchanged. Self reading (SR) uses only the expert’s own K/V, whereas joint reading (JR) uses K/V from both experts. Enabling JR only in ME establishes one-way semantic-to-mask interaction, achieving 63.0% J &F and improving over independent SR in both experts by 0.3%. With JR in both experts, bidirectional interaction brings a further gain of 0.6%, reaching the best J &F of 63.6%. 
+
+Visually Refined Decoding. We investigate how VRD’s prompt construction and latent enhancement affect segmen-tation performance through the ablations in Tab. 5. We fo-cus on three components: the dense prompt (DP), latent enhancement (LE), and the sparse prompt (SP). DP is de-rived from the target-mask latent to provide spatial guid-ance on the target region, while SP is obtained by project-ing the aggregated DINOv3 object representation to con-vey object-level foreground information. All variants use SAM2 and the same SEG checkpoint. We first evaluate DP without latent enhancement and SP separately, followed by their combination. We then enable latent enhancement without a sparse prompt and finally evaluate the complete VRD. LE is evaluated as a unified operation that refines the latent-derived features before dense prompt construction. These comparisons clarify the role of latent enhancement in strengthening spatial guidance and the complementary con-tributions of spatial and object-level cues to accurate target segmentation. As shown in Tab. 5, using DP and SP separately yields 
+
+J &F scores of 62.3% and 58.1%, respectively. Combining them improves over the individual configurations by 0.6% and 4.8%, supporting the complementary roles of spatial guidance and object-level visual representations. Without a sparse prompt, adding LE to DP improves J &F by 0.8%, demonstrating the benefit of enhancing the latent-derived features before decoding. With SP retained, LE provides a further 0.7% gain over DP + SP. The complete model also exceeds DP + LE by 0.5% and achieves the best J &F of 63.6%, indicating that enhanced dense prompts and sparse prompts remain complementary. 
+
+## 5. Conclusion 
+
+We present SGG, a generative RVOS framework that uni-fies language-conditioned target generation and visually grounded mask refinement through semantic representa-tions. SEG couples a trainable semantic expert with the mask-generating expert via gated spatiotemporal at-tention, while text modulation and text cross-attention enhance target-specific modeling within reconstruction-oriented video latents. VRD reformulates latent decoding as SAM2-based prompt-conditioned segmentation, leveraging DINOv3 features to construct a shared object representa-tion that provides sparse prompts and guides spatial refine-ment for dense prompt construction. These complementary prompts, together with SAM2 video-frame features, enable accurate and complete mask prediction while preserving the referring semantics encoded in the generated target-mask latent. Extensive experiments on multiple RVOS bench-marks demonstrate that SGG achieves state-of-the-art seg-mentation performance. Supplementary Material 
+
+## A. Additional Experimental Studies 
+
+We extend the model analysis in the main paper by exam-ining semantic integration in SEG and the construction of complementary prompts in VRD. All ablation experiments use MeViS valid u [7] and follow the training and evalu-ation settings of the main paper. The tables report region similarity J , boundary accuracy F, and their mean J &F.
+
+A.1. Semantically Enhanced Generation 
+
+Semantic Integration. We investigate whether directly at-tending to DINOv3 features can replace the trainable se-mantic expert. Direct cross-attention (DCA) projects frozen DINOv3 features into keys and values for the mask expert, without a semantic expert or its auxiliary prediction objec-tive. Text modulation and the existing text cross-attention are retained. We compare DCA with gated expert inter-action (GEI), the design adopted in SEG, using the same decoding procedure for final segmentation. As reported in Tab. 6(a), DCA obtains 62.4% J &F, whereas GEI reaches 63.6%, improving by 1.2%. This comparison supports adapting semantic representations through a dedicated ex-pert rather than using them solely as fixed attention context. 
+
+Semantic Supervision Weight. We further examine the balance between flow matching and semantic supervision by varying λsem over {0.5, 1, 5, 10 }, while keeping λflow =1 and the remaining settings unchanged. Tab. 6(b) summa-rizes the results. Setting λsem to 0.5 or 1 yields 63.2% and 63.4% J &F, respectively. Increasing it to 5 gives the best result of 63.6%, with gains of 0.4% and 0.2% over these two settings. A larger weight of 10 produces 63.3% and brings no further improvement. We therefore use λsem = 5 in the final model.  
+
+> Table 6. Analysis of SEG configurations in SGG on MeViS valid u.
+
+(a) Semantic integration. 
+
+Method Setting J &F J F
+
+SGG DCA 62.4 58.0 66.8 SGG GEI 63.6 59.4 67.7 (b) Semantic supervision weight. 
+
+Method λsem J &F J F
+
+SGG 0.5 63.2 58.9 67.4 SGG 1 63.4 59.3 67.5 SGG 5 63.6 59.4 67.7 
+
+SGG 10 63.3 59.1 67.6 
+
+A.2. Visually Refined Decoding 
+
+Decoding Variants. We investigate different ways of us-ing DINOv3 features for decoding in VRD. To this end, we design the following two variants. All variants retain Initial local read, Object pooling, and Sparse projection in Fig. 2 of the main paper, while differing in how spatial fea-tures condition SAM2 decoding. Direct feature injection (DFI) replaces the dense prompt construction pathway after Initial local read with a feature projection. The projected 
+
+H0 is integrated into SAM2’s memory-conditioned video-frame features through a residual connection, without using SAM2’s native dense prompt encoding pathway. Object-guided prompt correction (OPC) retains object-to-frame matching within Object-guided local read but replaces ker-nel adjustment and the second local read with a convo-lutional prompt-correction head. The matching relations, original latent-derived features H, and unenhanced mask logits predicted by Mask head jointly determine a residual correction to the dense prompt before encoding. Our object-guided local read (OLR) instead uses the matching rela-tions to adjust local aggregation kernels and refine H into 
+
+H1 before Mask head, while retaining the Object pooling– Sparse projection pathway for sparse prompting. As shown in Tab. 7(a), DFI and OPC achieve 63.0% and 62.6% J &F,respectively. OLR yields the best score of 63.6%, exceeding these alternatives by 0.6% and 1.0%. These results support using object-level information to guide feature refinement within prompt-conditioned decoding. 
+
+Shared Object Representation. We examine how the source of the shared object representation affects dense prompt refinement and sparse prompt construction in VRD. A simple variant is latent object pooling (LOP), which spa-tially averages the target-mask latent, aligns the resulting vectors to the video frames, and projects them into the shared object space. LOP replaces the original Object pool-ing operation with latent-based pooling. The resulting rep-resentation is constructed without DINOv3 features and supplied to both Object-guided local read and Sparse pro-jection. Visual object pooling (VOP) follows the complete VRD design, using spatial weights derived from H0 to ag-gregate DINOv3 features into the shared object representa-tion. Both configurations retain dense prompt enhancement and sparse prompting; the object representation in each con-figuration guides local kernel adjustment and is projected into a sparse prompt. In Tab. 7(b), LOP achieves 63.1% 
+
+J &F, while VOP, corresponding to the complete model, reaches 63.6%, a gain of 0.5%. These results support in-corporating DINOv3 semantics into the shared object repre-sentation to jointly guide spatial refinement and object-level foreground prompting. Query: monkey sitting on a rock with its back to us 
+
+> (a)
+> Query: The cat is lying on the ground, wagging its tail, but not moving from its position.
+> (c)
+> Query: The cat sitting with its back to us and not moving
+> (b)
+> Query: The bear that stood up and turned its back on us
+> (d) Figure 6. Additional qualitative results of SGG on MeViS. Our predictions preserve the target objects’ spatial completeness and temporal consistency.
+
+Latent Enhancement. Starting from the complete VRD, we examine the initial local read (LR) and object-to-frame matching (OM) within dense prompt enhancement while keeping the remaining components unchanged. LR aggre-gates neighboring DINOv3 features to update the latent-derived spatial features. OM uses the pooled object rep-resentation to compute matching relations, adjust the local kernels, and guide a second read. The residual update is applied to the original latent-derived features. All config-urations retain the initial local read and Object pooling for DINOv3-derived sparse prompt construction. The LR and OM indicators specify the enhancement used by the dense prompt pathway. The first row of Tab. 7(c) uses the un-enhanced dense prompt, while the second uses LR alone. Their J &F scores are 62.9% and 63.3%, respectively, cor-responding to a gain of 0.4%. Combining LR with OM pro-vides a further improvement of 0.3% and reaches 63.6% 
+
+J &F. This analysis demonstrates how local visual aggre-gation and object-guided kernel adjustment contribute to the complete refinement process. 
+
+## B. Additional Visualization Results 
+
+Additional Results on MeViS. Fig. 6 presents additional qualitative results of SGG on MeViS [7]. The first two ex-amples, Fig. 6(a,b), examine target identification using ori-entation and motion state in scenes containing multiple an-imals. In the monkey sequence, SGG segments the monkey sitting on a rock with its back to the camera, despite nearby monkeys occupying the same rocky environment. In the cat sequence, the model consistently selects the stationary cat facing away from the camera while another cat moves  
+
+> Table 7. Analysis of VRD configurations in SGG on MeViS valid u.
+
+(a) Decoding variants. 
+
+Method Setting J &F J F
+
+SGG DFI 63.0 58.8 67.1 SGG OPC 62.6 58.5 66.6 SGG OLR 63.6 59.4 67.7 (b) Shared object representation. 
+
+Method Pooling J &F J F
+
+SGG LOP 63.1 59.0 67.3 SGG VOP 63.6 59.4 67.7 (c) Latent enhancement. 
+
+Method LR OM J &F J F
+
+SGG 62.9 58.8 67.0 SGG ✓ 63.3 59.1 67.5 SGG ✓ ✓ 63.6 59.4 67.7 
+
+nearby. These results illustrate the ability to associate the referring expression with the intended object and maintain this association as neighboring objects change position. The latter two examples, Fig. 6(c,d), further examine occlusion and motion. The lying cat moves its tail while remaining in place, and another cat passes in front of it, temporarily obscuring much of its body. SGG retains the visible target regions during occlusion and delineates the target again as it becomes visible, without switching to the moving distractor. The bear sequence combines standing up and turning away with substantial posture changes and par-tial occlusion by a bear crossing the foreground. SGG fol-lows the referred bear across these changes and adapts the masks to its evolving visible extent. Together, these exam-ples demonstrate spatially coherent segmentation and tem-porally consistent target association under occlusion and motion. 
+
+## References 
+
+[1] Zechen Bai, Tong He, Haiyang Mei, Pichao Wang, Ziteng Gao, Joya Chen, Lei Liu, Zheng Zhang, and Mike Zheng Shou. One token to seg them all: Language instructed rea-soning segmentation in videos. In Advances in Neural Infor-mation Processing Systems , pages 6833–6859, 2024. 3 [2] Adam Botach, Evgenii Zheltonozhskii, and Chaim Baskin. End-to-end referring video object segmentation with multi-modal transformers. In Proceedings of the IEEE/CVF Con-ference on Computer Vision and Pattern Recognition , pages 4985–4995, 2022. 7 [3] Wenxuan Cheng, Ming Dai, Huimin Lu, and Wankou Yang. DeRVOS: Decoupling consistent trajectory generation and multimodal understanding for referring video object segmen-tation. In Proceedings of the IEEE/CVF Conference on Com-puter Vision and Pattern Recognition (CVPR) , pages 24651– 24662, 2026. 7 [4] Hyung Won Chung, Noah Constant, Xavier Garcia, Adam Roberts, Yi Tay, Sharan Narang, and Orhan Firat. Unimax: Fairer and more effective language sampling for large-scale multilingual pretraining. arXiv preprint arXiv:2304.09151 ,2023. 4 [5] Claudia Cuttano, Gabriele Trivigno, Gabriele Rosi, Carlo Masone, and Giuseppe Averta. SAMWISE: Infusing wis-dom in SAM2 for text-driven video segmentation. In Pro-ceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 3395–3405, 2025. 1, 3, 7 [6] Henghui Ding, Chang Liu, Suchen Wang, and Xudong Jiang. Vision-language transformer and query generation for refer-ring segmentation. In Proceedings of the IEEE/CVF Interna-tional Conference on Computer Vision , pages 16321–16330, 2021. 7 [7] Henghui Ding, Chang Liu, Shuting He, Xudong Jiang, and Chen Change Loy. Mevis: A large-scale benchmark for video segmentation with motion expressions. In Proceedings of the IEEE/CVF International Conference on Computer Vi-sion , pages 2694–2703, 2023. 6, 7, 10, 11 [8] Zihan Ding, Tianrui Hui, Junshi Huang, Xiaoming Wei, Jizhong Han, and Si Liu. Language-bridged spatial-temporal interaction for referring video object segmentation. In Pro-ceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , pages 4964–4973, 2022. 7 [9] Hao Fang, Runmin Cong, Xiankai Lu, Xiaofei Zhou, Sam Kwong, and Wei Zhang. Decoupled motion expression video segmentation. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 13821–13831, 2025. 7 [10] Sitong Gong, Yunzhi Zhuge, Lu Zhang, Zongxin Yang, Ping-ping Zhang, and Huchuan Lu. The devil is in tempo-ral token: High quality video reasoning segmentation. In 
+
+2025 IEEE/CVF Conference on Computer Vision and Pat-tern Recognition (CVPR) , pages 29183–29192. IEEE, 2025. 1[11] Ming Gui, Johannes Schusterbauer, Ulrich Prestel, Pingchuan Ma, Dmytro Kotovenko, Olga Grebenkova, Stefan Andreas Baumann, Vincent Tao Hu, and Bj¨ orn Om-mer. DepthFM: Fast generative monocular depth estimation with flow matching. In Proceedings of the AAAI Conference on Artificial Intelligence , pages 3203–3211, 2025. 3 [12] Shuting He and Henghui Ding. Decoupling static and hierar-chical motion perception for referring video segmentation. In 
+
+Proceedings of the IEEE/CVF Conference on Computer Vi-sion and Pattern Recognition (CVPR) , pages 13332–13341, 2024. 1, 2, 7 [13] Xun Huang, Zhengqi Li, Guande He, Mingyuan Zhou, and Eli Shechtman. Self forcing: Bridging the train-test gap in autoregressive video diffusion. In Advances in Neural Infor-mation Processing Systems , pages 167283–167308, 2025. 3 [14] Anna Khoreva, Anna Rohrbach, and Bernt Schiele. Video object segmentation with language referring expressions. In 
+
+Proceedings of the Asian Conference on Computer Vision (ACCV) , pages 123–141, 2018. 6 [15] Meng Lan, Fu Rong, Hongzan Jiao, Zhi Gao, and Lefei Zhang. Language query-based transformer with multiscale cross-modal alignment for visual grounding on remote sens-ing images. IEEE Transactions on Geoscience and Remote Sensing , 62:1–13, 2024. 2 [16] Meng Lan, Fu Rong, Zuchao Li, Wei Yu, and Lefei Zhang. Bidirectional correlation-driven inter-frame inter-action transformer for referring video object segmentation. 
+
+Pattern Recognition , 153:110535, 2024. 1 [17] Yonglin Li, Jing Zhang, Xiao Teng, Haoyu Zhang, Xinwang Liu, and Long Lan. RefSAM: Efficiently adapting segment-ing anything model for referring video object segmentation. 
+
+Neural Networks , 193:108000, 2026. 3 [18] Le Liang, Fu Rong, Fengyuan Liu, and Lefei Zhang. M2-sam2: Rethinking sam2 with mamba-moe for referring video object segmentation. IEEE Transactions on Circuits and Sys-tems for Video Technology , 2026. 1 [19] Tianming Liang, Kun-Yu Lin, Chaolei Tan, Jianguo Zhang, Wei-Shi Zheng, and Jian-Fang Hu. ReferDINO: Referring video object segmentation with visual grounding founda-tions. In Proceedings of the IEEE/CVF International Confer-ence on Computer Vision (ICCV) , pages 20009–20019, 2025. 2, 3, 7 [20] Lang Lin, Xueyang Yu, Ziqi Pang, and Yu-Xiong Wang. GLUS: Global-local reasoning unified into a single large language model for video segmentation. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 8658–8667, 2025. 3 [21] Tsung-Yi Lin, Priya Goyal, Ross Girshick, Kaiming He, and Piotr Doll´ ar. Focal loss for dense object detection. In Pro-ceedings of the IEEE International Conference on Computer Vision (ICCV) , pages 2980–2988, 2017. 6 [22] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maxi-milian Nickel, and Matt Le. Flow matching for generative modeling. In International Conference on Learning Repre-sentations (ICLR) , 2023. 3 [23] Shilong Liu, Zhaoyang Zeng, Tianhe Ren, Feng Li, Hao Zhang, Jie Yang, Qing Jiang, Chunyuan Li, Jianwei Yang, Hang Su, et al. Grounding dino: Marrying dino with grounded pre-training for open-set object detection. In Euro-pean conference on computer vision , pages 38–55. Springer, 2024. 2, 3 [24] Xingchao Liu, Chengyue Gong, and Qiang Liu. Flow straight and fast: Learning to generate and transfer data with rectified flow. In International Conference on Learning Rep-resentations (ICLR) , 2023. 3 [25] Zhuoyan Luo, Yicheng Xiao, Yong Liu, Shuyan Li, Yi-tong Wang, Yansong Tang, Xiu Li, and Yujiu Yang. SOC: Semantic-assisted object cluster for referring video object segmentation. Advances in Neural Information Processing Systems , 36, 2023. 2, 7 [26] Yihao Meng, Zichen Liu, Hao Ouyang, Qiuyu Wang, Ka Leong Cheng, Yue Yu, Hanlin Wang, Haobo Li, Jiapeng Zhu, Yanhong Zeng, Xing Zhu, Yujun Shen, Qifeng Chen, and Huamin Qu. CausalCine: Real-time autoregressive gen-eration for multi-shot video narratives. In Advances in Neu-ral Information Processing Systems , 2026. To appear. 3 [27] Bo Miao, Mohammed Bennamoun, Yongsheng Gao, and Ajmal Mian. Spectrum-guided multi-granularity referring video object segmentation. In Proceedings of the IEEE/CVF International Conference on Computer Vision , pages 920– 930, 2023. 2, 7 [28] Fausto Milletari, Nassir Navab, and Seyed-Ahmad Ahmadi. V-net: Fully convolutional neural networks for volumetric medical image segmentation. In Proceedings of the Inter-national Conference on 3D Vision (3DV) , pages 565–571, 2016. 6 [29] Shehan Munasinghe, Hanan Gani, Wenqi Zhu, Jiale Cao, Eric Xing, Fahad Shahbaz Khan, and Salman Khan. VideoGLaMM: A large multimodal model for pixel-level vi-sual grounding in videos. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 19036–19046, 2025. 3 [30] Feiyu Pan, Hao Fang, Fangkai Li, Yanyu Xu, Yawei Li, Luca Benini, and Xiankai Lu. Semantic and sequential alignment for referring video object segmentation. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 19067–19076, 2025. 7 [31] William Peebles and Saining Xie. Scalable diffusion mod-els with transformers. In Proceedings of the IEEE/CVF In-ternational Conference on Computer Vision (ICCV) , pages 4195–4205, 2023. 3 [32] Nikhila Ravi, Valentin Gabeur, Yuan-Ting Hu, Ronghang Hu, Chaitanya Ryali, Tengyu Ma, Haitham Khedr, Roman R¨ adle, Chloe Rolland, Laura Gustafson, Eric Mintun, Junt-ing Pan, Kalyan Vasudev Alwala, Nicolas Carion, Chao-Yuan Wu, Ross Girshick, Piotr Doll´ ar, and Christoph Feicht-enhofer. SAM2: Segment anything in images and videos. In International Conference on Learning Representations (ICLR) , 2025. 1, 2, 4, 5, 6 [33] Robin Rombach, Andreas Blattmann, Dominik Lorenz, Patrick Esser, and Bj¨ orn Ommer. High-resolution image synthesis with latent diffusion models. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 10684–10695, 2022. 3 [34] Fu Rong, Meng Lan, Qian Zhang, and Lefei Zhang. MPG-SAM2: Adapting SAM2 with mask priors and global context for referring video object segmentation. In Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV) , pages 23979–23989, 2025. 1, 3 [35] Fu Rong, Meng Lan, Qian Zhang, and Lefei Zhang. Rs2-sam2: Customized sam2 for referring remote sensing image segmentation. In Proceedings of the AAAI Conference on Artificial Intelligence , pages 8751–8759, 2026. 1 [36] Seonguk Seo, Joon-Young Lee, and Bohyung Han. Urvos: Unified referring video object segmentation network with a large-scale benchmark. In Proceedings of the European Con-ference on Computer Vision (ECCV) , pages 208–223, 2020. 6, 7 [37] Oriane Sim´ eoni, Huy V. Vo, Maximilian Seitzer, Federico Baldassarre, Maxime Oquab, Cijo Jose, Vasil Khalidov, Marc Szafraniec, Seung Eun Yi, Michael Ramamonjisoa, Francisco Massa, Daniel Haziza, Luca Wehrstedt, Jianyuan Wang, Timoth´ ee Darcet, Th´ eo Moutakanni, Leonel Sentana, Claire Roberts, Andrea Vedaldi, Jamie Tolan, John Brandt, Camille Couprie, Julien Mairal, Herve Jegou, Patrick La-batut, and Piotr Bojanowski. DINOv3. Transactions on Ma-chine Learning Research , 2026. 2, 4, 6 [38] Syed Hesham Syed Ariff, Yun Liu, Guolei Sun, Jing Yang, Henghui Ding, Xue Geng, and Xudong Jiang. STAC: Selec-tive spatiotemporal aggregation and compression for video reasoning segmentation. In Proceedings of the European Conference on Computer Vision (ECCV) , pages 473–492, 2026. 7 [39] Jiajin Tang, Ge Zheng, and Sibei Yang. Temporal collection and distribution for referring video object segmentation. In 
+
+Proceedings of the IEEE/CVF International Conference on Computer Vision , pages 15466–15476, 2023. 7 [40] Team Wan, Ang Wang, Baole Ai, Bin Wen, Chaojie Mao, Chen-Wei Xie, Di Chen, Feiwu Yu, Haiming Zhao, Jianx-iao Yang, Jianyuan Zeng, Jiayu Wang, Jingfeng Zhang, Jin-gren Zhou, Jinkai Wang, Jixuan Chen, Kai Zhu, Kang Zhao, Keyu Yan, Lianghua Huang, Mengyang Feng, Ningyi Zhang, Pandeng Li, Pingyu Wu, Ruihang Chu, Ruili Feng, Shiwei Zhang, Siyang Sun, Tao Fang, Tianxing Wang, Tianyi Gui, Tingyu Weng, Tong Shen, Wei Lin, Wei Wang, Wei Wang, Wenmeng Zhou, Wente Wang, Wenting Shen, Wenyuan Yu, Xianzhong Shi, Xiaoming Huang, Xin Xu, Yan Kou, Yangyu Lv, Yifei Li, Yijing Liu, Yiming Wang, Yingya Zhang, Yi-tong Huang, Yong Li, You Wu, Yu Liu, Yulin Pan, Yun Zheng, Yuntao Hong, Yupeng Shi, Yutong Feng, Zeyinzi Jiang, Zhen Han, Zhi-Fan Wu, and Ziyu Liu. Wan: Open and advanced large-scale video generative models. arXiv preprint arXiv:2503.20314 , 2025. 3, 4, 6 [41] Chaoyang Wang, Xiangtai Li, Lu Qi, Henghui Ding, Yunhai Tong, and Ming-Hsuan Yang. SemFlow: Binding seman-tic segmentation and image synthesis via rectified flow. In Advances in Neural Information Processing Systems , pages 138981–139001, 2024. 3 [42] Mingxin Wang, Bin Hu, Bin Qian, Kaitao Jiang, Haon-ing Wu, Feng Yan, Bowen Jing, Ruiyang Hao, Enyi Wang, Kangning Niu, Yandan Yang, Mu Xu, Yan Wang, Houde Liu, and Tianlun Li. ST-WAM: Semantic-temporal world ac-tion model for robust manipulation under visual distribution shifts. arXiv preprint arXiv:2607.28993 , 2026. 2, 4 [43] Zanyi Wang, Dengyang Jiang, Liuzhuozheng Li, Sizhe Dang, Chengzu Li, Harry Yang, Guang Dai, Mengmeng Wang, and Jingdong Wang. Deforming videos to masks: Flow matching for referring video segmentation. In Inter-national Conference on Learning Representations (ICLR) ,2026. 2, 4, 6, 7 [44] Jiannan Wu, Yi Jiang, Peize Sun, Zehuan Yuan, and Ping Luo. Language as queries for referring video object segmen-tation. In Proceedings of the IEEE/CVF Conference on Com-puter Vision and Pattern Recognition (CVPR) , pages 4974– 4984, 2022. 1, 2, 7 [45] Cilin Yan, Haochen Wang, Shilin Yan, Xiaolong Jiang, Yao Hu, Guoliang Kang, Weidi Xie, and Efstratios Gavves. Visa: Reasoning video object segmentation via large language models. In European Conference on Computer Vision , pages 98–115. Springer, 2024. 7 [46] Shilin Yan, Renrui Zhang, Ziyu Guo, Wenchao Chen, Wei Zhang, Hongyang Li, Yu Qiao, Hao Dong, Zhongjiang He, and Peng Gao. Referred by multi-modality: A unified tem-poral transformer for video object segmentation. In Proceed-ings of the AAAI Conference on Artificial Intelligence , pages 6449–6457, 2024. 7 [47] Shuai Yang, Wei Huang, Ruihang Chu, Yicheng Xiao, Yuyang Zhao, Xianbang Wang, Muyang Li, Enze Xie, Ying-cong Chen, Yao Lu, Song Han, and Yukang Chen. LongLive: Real-time interactive long video generation. In International Conference on Learning Representations , pages 90037– 90059, 2026. 3 [48] Zhuoyi Yang, Jiayan Teng, Wendi Zheng, Ming Ding, Shiyu Huang, Jiazheng Xu, Yuanming Yang, Wenyi Hong, Xiao-han Zhang, Guanyu Feng, Da Yin, Yuxuan Zhang, Weihan Wang, Yean Cheng, Xu Bin, Xiaotao Gu, Yuxiao Dong, and Jie Tang. CogVideoX: Text-to-video diffusion models with an expert transformer. In International Conference on Learn-ing Representations , pages 83048–83077, 2025. 3 [49] Tianwei Yin, Qiang Zhang, Richard Zhang, William T. Free-man, Fredo Durand, Eli Shechtman, and Xun Huang. From slow bidirectional to fast autoregressive video diffusion mod-els. In Proceedings of the IEEE/CVF Conference on Com-puter Vision and Pattern Recognition (CVPR) , pages 22963– 22974, 2025. 3 [50] Haobo Yuan, Xiangtai Li, Tao Zhang, Yueyi Sun, Zilong Huang, Shilin Xu, Shunping Ji, Yunhai Tong, Lu Qi, Ji-ashi Feng, et al. Sa2va: Marrying sam2 with llava for dense grounded understanding of images and videos. arXiv preprint arXiv:2501.04001 , 2025. 1 [51] Linfeng Yuan, Miaojing Shi, Zijie Yue, and Qijun Chen. Losh: Long-short text joint prediction network for referring video object segmentation. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition ,pages 14001–14010, 2024. 2, 7 [52] Wenkang Zhang, Kaicheng Yang, Xiang An, Qiang Li, Ziy-ong Feng, Wankou Yang, and Jiankang Deng. Towards streaming referring video segmentation via large language model. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 24598–24607, 2026. 1, 3 [53] Tianyu Zhu, Yingping Liang, Hesong Li, and Ying Fu. Boosting text-driven video segmentation via geometry-aware distillation. In Proceedings of the European Confer-ence on Computer Vision (ECCV) , pages 428–445, 2026. 7 [54] Zixin Zhu, Xuelu Feng, Dongdong Chen, Junsong Yuan, Chunming Qiao, and Gang Hua. Exploring pre-trained text-to-video diffusion models for referring video object seg-mentation. In European Conference on Computer Vision (ECCV) , pages 452–469. Springer, 2024. 2, 4, 7
