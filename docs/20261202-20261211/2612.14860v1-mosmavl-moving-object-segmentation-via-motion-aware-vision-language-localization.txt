@@ -1,0 +1,673 @@
+Title: MoSMaVL: Moving Object Segmentation via Motion-Aware Vision-Language Localization
+
+URL Source: https://arxiv.org/pdf/2612.14860v1
+
+Published Time: Thu, 10 Dec 2026 03:05:34 GMT
+
+Number of Pages: 14
+
+Markdown Content:
+LUO et al. : MOSMAVL: MOVING OBJECT SEGMENTATION VIA MOTION-AWARE VISION-LANGUAGE LOCALIZATION 1
+
+# MoSMaVL: Moving Object Segmentation via Motion-Aware Vision-Language Localization 
+
+Yifan Luo, Takafumi Matsumaru, Senior Member, IEEE , Vibekananda Dutta, Member, IEEE , and Xin He, 
+
+Member, IEEE Videos  
+
+> Sparse Key-frames
+> Motion Segmentation Results
+> MOS-Instruct
+> Motion-aware Vision-Language Model (VLM)
+> Segment Anything
+> Model 2 (SAM 2)
+> Boxes IDs
+> Instance-Level Moving Object Masks
+
+Abstract — Moving object segmentation (MOS) aims to segment objects that exhibit observable physical motion in video sequences captured by camera sensors. Existing motion- or geometry-based methods can capture temporal changes but often lack object-level semantic constraints, causing false responses to shadows, reflections, water flow, and other dynamic non-object pat-terns. Although semantic cues can mitigate these errors, conventional semantic filtering typically relies on predefined category sets. This paper presents MoSMaVL (moving object segmentation via motion-aware vision-language localization), a framework that decomposes MOS into instruction-conditioned moving-object localization on sparse key-frames and dense mask propagation over the full video. A task-adapted vision-language model receives selected key-frames and predicts structured localizations of moving objects, including object identifiers, category labels, and normalized bounding boxes. These predictions are converted into prompts for the Segment Anything Model 2 (SAM2), which propagates instance masks bidirectionally across the full video. To support this formulation, we constructed MOS-Instruct, an instruction dataset built from synthetic, rendered, and real-world video sources that provides annotations of moving objects. Experiments on five MOS benchmarks demonstrated that MoSMaVL was effective for both grouped and object-distinguished evaluation. The mean of region similarity and boundary F-measure ( J &F) reached 83.6% for grouped MOS on YouTubeVOS-moving and 83.3% for object-distinguished MOS on DAVIS2017-moving. 
+
+Index Terms — Camera-based perception, moving object segmentation (MOS), video object segmentation (VOS), vision-language models (VLMs), visual sensing. 
+
+I. I NTRODUCTION 
+
+# MOVING object segmentation (MOS) aims to segment object instances that exhibit observable physical motion in video sequences captured by camera sensors. It is relevant to video understanding [1] and downstream applications such as action recognition [2], autonomous driving [3], augmented reality [4], and dynamic scene reconstruction [5]. Following [6], we define a moving object as an object instance that exhibits observable physical motion relative to 
+
+This work was supported in part by Waseda University through its Grant for Special Research Projects (Project number: 2025Q-026, 2025C-524, 2026C-529). The work was also supported in part by the NCN SONATA program, under Grant UMO-2024/55/D/ST7/02627, Poland, and the Shanghai Sci-Tech Co-Research Program under Grant No. 26HB2708100, China. (Corresponding author: Yifan Luo.) 
+
+Yifan Luo and Takafumi Matsumaru are with the Graduate School of Information, Production and Systems, Waseda University, Kitakyushu, Fukuoka 808-0135, Japan (e-mail: luoyifan01@ruri.waseda.jp; mat-sumaru@waseda.jp). Vibekananda Dutta and Xin He are with the Faculty of Mechatron-ics, Warsaw University of Technology, 00-661 Warsaw, Poland (e-mail: Vibekananda.Dutta@pw.edu.pl; xin.he@pw.edu.pl). Vibekananda Dutta is also with the School of Mechanical Engineering, Shanghai Jiao Tong University, Shanghai 200240, China. 
+
+the scene during the video, such as a change in position, pose, or shape. Each such instance is treated as a segmentation target in every frame in which it is visible. This differs from video object segmentation (VOS) [7], where target objects are specified by annotations, saliency, categories, or language queries and need not be moving. It also differs from 
+
+generic motion segmentation [8], which may capture non-object dynamic patterns such as shadows, reflections, splashes, or flowing water. MOS remains challenging because commonly used mo-tion cues, such as optical flow, are sensitive to illumination changes, motion blur, partial or non-rigid object motion, and camera-induced apparent motion, which are common in real-world camera sensing and may produce noisy or incomplete masks [9]–[11]. Moreover, purely motion-driven or geometry-driven methods often lack semantic and object-level con-straints and may incorrectly respond to dynamic non-object distractors [12], [13]. Recent foundation models provide complementary priors to address these limitations. Segment Anything Model 2 (SAM2) (2025) [14] supports promptable video segmentation and can propagate masks from sparse points, boxes, or masks, but arXiv:2612.14860v1 [cs.CV] 9 Dec 2026 2
+
+it does not determine which objects should be segmented as moving targets. Vision-language model s (VLMs) provide instruction-conditioned object-level localization by aligning visual content with natural-language descriptions [15], [16]. Such object-level semantic cues can help localize candidate moving objects and suppress non-object distractors, while SAM2 converts these cues into temporally propagated object masks. This paper presents MoSMaVL (moving object segmenta-tion via motion-aware vision-language localization), a vision-language-model-guided framework that decomposes MOS into motion-aware object localization on sparse key-frames and dense mask propagation over the full video. MoS-MaVL formulates moving-object localization as an instruction-conditioned structured prediction problem – a task-adapted VLM takes selected key-frames as input and predicts ob-ject identifiers, category labels, and normalized bounding boxes only for objects exhibiting observable motion. The predicted localization results are then used to initialize SAM2 (2025) [14]. Object identifiers are associated across key-frame subsets using shared key-frames to establish video-level instance identities, while bounding boxes provide spa-tial prompts for mask initialization. SAM2 propagates these prompts forward and backward between neighboring key-frames, and the resulting masks are aggregated according to the associated object identifiers. The final output supports both 
+
+grouped MOS , where all moving-object instances are merged into a single foreground mask, and object-distinguished MOS , in which different moving objects are evaluated as separate instances. The main contributions of this work are summarized as follows:  
+
+> •
+
+We propose MoSMaVL, a framework that decouples moving object segmentation into motion-aware local-ization and dense mask generation. A task-adapted vision-language model uses temporal evidence from sparse RGB key-frames to predict structured localizations (object identifiers, categories, and normalized bounding boxes) of moving-object instances, thereby distinguishing them from dynamic non-object phenomena.  
+
+> •
+
+We introduce a key-frame-based segmentation pipeline that connects sparse VLM localization with SAM2-based mask propagation. The predicted boxes serve as spatial prompts from which SAM2 generates and propagates 
+
+moving-object masks bidirectionally across the video, and the masks are associated by object identifier. Since dense segmentation is handled by SAM2, the VLM requires no mask supervision, and no task-specific seg-mentation head is introduced.  
+
+> •
+
+We constructed MOS-Instruct , an instruction dataset with moving-object annotations. Its instruction–response pairs use object counts, identifiers, category labels, and normalized bounding boxes as VLM targets, while dense masks are retained as ground truth from which the boxes are derived. We also define an annotation protocol for moving-object status that distinguishes object motion in the scene from image-plane apparent motion. The dataset supports instruction tuning of VLMs for motion-aware object localization and can serve as a resource for related MOS research. The remainder of this paper is organized as follows: Sec-tion II reviews prior work on moving object segmentation and VLMs. Section III presents the proposed MoSMaVL frame-work, whose overall pipeline (Fig. 1) includes key-frame selec-tion, motion-aware vision-language localization, and SAM2-based mask propagation. Section IV presents benchmark com-parisons, ablation studies, motion-aware localization analysis, and limitations. Section V concludes the paper. 
+
+II. R ELATED WORK 
+
+A. Moving Object Segmentation 
+
+Unlike generic video object segmentation (VOS) [7], whose targets may be defined by saliency, annotations, reference masks, categories, or language queries regardless of whether they move, moving object segmentation (MOS) requires both motion evidence and object-level validity, and remains difficult under occlusion, deformation, intermittent motion, non-object dynamic patterns, illumination changes, and motion blur. Existing MOS-related methods can be broadly grouped into approaches based on optical flow, trajectories, learning-based models, and foundation models. Flow-based methods obtain moving-object masks from dense motion cues, either through iterative optimization or statistical inference [9], [10], [17], or through CNN- or transformer-based models that encode optical flow and decode segmentation masks [18]– [20]. Xi et al. (2022) [21] combine geometric model fitting with optical flow for multi-motion segmentation from RGB sequences. These methods provide dense short-term motion cues but can be affected by brightness changes, slow motion, occlusion, and ambiguities between independent object motion and residual motion due to camera motion and scene-depth variation. Trajectory-based methods use two-frame or multi-frame point tracks, typically estimating motion parameters through energy minimization [22], [23] or grouping tracks using affinities constructed from geometric fitting [24], [25], subspace fitting [26], [27], or pairwise motion-appearance affinities [28], [29]. However, affinity-based grouping often has limited global consistency and difficulty modeling time-varying motion. Learning-based methods train networks to combine motion cues with visual appearance [13]. BgSubNet (2024) [30] uses self-supervised pretraining and training on real and synthetic data to improve foreground segmentation in unseen static-camera scenes. ABR (2024) [31] uses ap-pearance consistency to select reliable exemplar masks from optical-flow-based proposals and uses these exemplars to refine inaccurate masks across frames. Foundation-model-based methods build on pretrained segmentation or geometry foundation models to identify and segment moving objects. RoMo (2025) [32] derives static and dynamic pseudo-labels from the epipolar consistency of optical flow correspondences and fits a per-video classifier on pretrained SAM2 features to obtain dense motion masks. FlowSAM (2024) [33] uses optical flow either as a direct input to SAM or to generate prompts for RGB-based segmentation. SegAny (2025) [6] identifies dynamic point trajectories and uses them to iteratively prompt LUO et al. : MOSMAVL: MOVING OBJECT SEGMENTATION VIA MOTION-AWARE VISION-LANGUAGE LOCALIZATION 3Key-frame Selection 
+
+Index: 1 
+
+Key Frames 
+
+Image Input  Text Prompt 
+
+> Given temporally ordered video frames, detect and track all moving foreground object instances, assign consistent IDs across frames, and output category
+> labels with normalized
+> bounding boxes for each visible object.
+
+Input: video 
+
+Vision Encoder  Tokenizer 
+
+… …
+
+Qwen3 LM Dense/MoE Decoder  LoRA 
+
+> {"frames":[{"frame_index":0,"source_frame":"00001.jpg","objec t_count":2,"objects":[{"object_id":"1","category":"football","nor malized_bbox":[0.2026,0.0,0.4173,0.35]},{"object_id":"2","catego
+> ry":"person","normalized_bbox":[0.3326,0.0,0.813,0.9979]}]},…..
+
+Output predictions 
+
+# … … …
+
+Index: 19  Index: 38 
+
+Index: 1  Index: 19  Index: 38 
+
+> SAM2 Forward Propagation
+> SAM2 Forward Propagation
+> SAM2 Forward Propagation
+> SAM2 Backward Propagation
+> SAM2 Backward Propagation
+
+END 
+
+Output: masks of moving objects  Frozen  Trainable  Text/Visual 
+
+> Embeddings
+> SAM2 Propagation
+
+Fig. 1. Pipeline of MoSMaVL – Given an input video containing objects with observable motion, MoSMaVL first selects sparse key-frames according to visual quality and temporal change (Section III-B). A task-adapted vision-language model then performs motion-aware localization on the selected frames and predicts structured moving-object localization results (Section III-C). The predicted bounding boxes and object identifiers are then used to prompt SAM2 for bidirectional mask propagation over the full video (Section III-D). Finally, it outputs object-level masks for the corresponding moving-object instances. 
+
+SAM2 for dense instance masks. More recently, GeoMotion (2026) [34] combines optical flow with latent 4D geometric features from a pretrained reconstruction model to infer binary motion masks in a feed-forward manner, and refines them with SAM2. However, motion or geometric cues alone do not determine which of the changed regions should be treated as moving-object instances, and the above methods do not formulate this decision as instruction-conditioned object-level localization. This motivates our work, in which a task-adapted VLM predicts structured localizations of moving objects on sparse key-frames, and SAM2 is used only for prompt-based mask propagation. 
+
+B. Vision-Language Models 
+
+Vision-language models (VLMs) learn vision-language representations and have been widely used for open-vocabulary recognition, visual grounding, and visual instruc-tion following [15], [16], [35]. Image-level grounding and segmentation VLMs associate textual expressions with spatial regions, producing bounding boxes, region proposals, or pixel-level masks through grounding heads, segmentation tokens, or mask decoders [36]. Recent video-language models further extend this paradigm to multi-frame inputs for video under-standing and instruction following [37]–[39]. Language-guided video localization has also been studied in video object grounding and referring video object seg-mentation. Spatio-temporal grounding methods localize the video tube corresponding to a text query [40], while refer-ring video object segmentation methods segment the object described by a language expression across frames [41], [42]. These works model cross-frame visual-language alignment and temporal association, but their targets are specified by external referring expressions. In contrast, MOS requires the system to determine which objects should be segmented according to observable motion, rather than to segment a user-referred object. MoSMaVL uses a task-adapted VLM for this motion-aware localization step and uses its structured output to prompt mask propagation. 
+
+III. M ETHODS 
+
+MoSMaVL consists of three stages (Fig. 1): (a) key-frame selection, (b) VLM-based moving-object localization, and 
+
+(c) SAM2-based mask propagation. The responsibilities of the stages are strictly separated. The task-adapted VLM is trained to output only structured localizations (object count, identifiers, categories, and normalized bounding boxes) and never predicts masks, whereas SAM2 is used only for prompt-based propagation to convert the predicted boxes into dense masks. Dense masks in MOS-Instruct serve only as ground truth for deriving the box targets and for evaluation. 
+
+A. MOS Instruction Dataset Construction 
+
+To adapt vision-language models for motion-aware object localization, we constructed MOS-Instruct , an instruction 4Synthetic data 
+
+Rendered data 
+
+Real data 
+
+# 320  Videos  30K+  Samples  
+
+> Prompt: Given 3 ordered video frames, detect and track all moving foreground objects. Ignore camera motion and background changes. Maintain consistent object IDs across frames and output each object's category and normalized bounding box. Return the results as a valid JSON array.
+> Answer: {"frames":[{"frame_index":0,"source_frame":"00000.jpg","o bject_count":2,"objects":[{"object_id":"1","category":"person","norm alized_bbox":[0.5406,0.3028,0.5922,0.5681]},{"object_id":"2","category
+> ":"skateboard","normalized_bbox":[0.5258,0.4347,0.5633,0.5694]}]},{"fr
+> ame_index":1,"source_frame":"00025.jpg","object_count":2,"objects": [{"object_id":"1","category":"person","normalized_bbox":[0.3797,0.16 25,0.5305,0.5944]},{"object_id":"2","category":"skateboard","normaliz ed_bbox":[0.357,0.3889,0.4656,0.5986]}]},{"frame_index":2,"source_fra me":"00060.jpg","object_count":2,"objects":[{"object_id":"1","categor y":"person","normalized_bbox":[0.4578,0.1319,0.6219,0.6472]},{"object _id":"2","category":"skateboard","normalized_bbox":[0.5,0.4069,0.654 7,0.6903]}]}]}
+
+# Ground Truth 
+
+Category 
+
+Normalized bbox 
+
+Masks of moving objects 
+
+Fig. 2. Overview of MOS-Instruct – The dataset was constructed from synthetic, rendered, and real-world video sources, and contains 320 videos and more than 30K instruction samples. The dataset provides GT moving-object categories, object identifiers, and normalized bounding boxes as instruction targets, together with dense masks as ground-truth annotations. 
+
+dataset for moving-object segmentation. Each sample consists of selected video frames and a structured response containing the moving-object count, identifiers, semantic categories, and normalized bounding boxes. Dense ground-truth (GT) masks, from which the boxes are derived, are stored for evaluation but are not part of the response. As illustrated in Fig. 2, MOS-Instruct was designed to provide motion-aware object-level supervision from diverse video sources, and Fig. 3 shows representative examples of what is and is not labeled as a moving object. MOS-Instruct was built from four complementary sources: Kubric (2022) [43], Dynamic Replica (2023) [44], and man-ually selected sequences from MOSEv1 (2023) [45] and YouTubeVOS (2018) [46]. Kubric and Dynamic Replica pro-vide synthetic or rendered videos with controllable motion and mask annotations, while MOSEv1 and YouTubeVOS provide real-world appearance, motion, occlusion, and background complexity. Table I summarizes the source-level composition of MOS-Instruct. 
+
+Moving-object definition and annotation. An object in-stance is regarded as moving if its state (position, orientation, pose, or shape) changes in a scene-fixed coordinate frame during the video, independent of the camera pose. Image-plane apparent motion is therefore neither necessary nor sufficient: a static object appears to move under camera ego-motion, whereas an object tracked by the camera may appear nearly stationary. Non-object dynamics such as shadows, reflections, splashes, and flowing water are not instances and are excluded. For Kubric and Dynamic Replica, motion status was deter-mined from the simulator metadata, i.e., whether the trajectory of an instance in the scene-fixed coordinate frame changes, regardless of camera motion. MOSEv1 and YouTubeVOS provide instance masks with distinct identifiers but no motion labels. We therefore inspected each selected sequence over its full duration and retained an instance as a moving object only if it moved relative to the static background, discounting camera-induced apparent motion. Static instances (e.g., parked vehicles) were removed from the targets. Sequences or in-stances with empty masks, inconsistent object identities, un-clear object boundaries, or ambiguous motion were discarded. Examples are shown in Fig. 3. 
+
+(a) Moving instances (b) Moving vs. static (c) Non-object dynamics 
+
+Fig. 3. Annotation examples in MOS-Instruct. Each column shows an early and a later frame of one sequence. Colored overlays mark instances labeled as moving objects, and red dashed boxes (added for illustration) mark regions that are not labeled. (a) Both instances moving in the scene are labeled. (b) Only the moving instance is labeled, whereas the static object of the same category is not. (c) Non-object dynamics, such as the moving shadow shown here, are not labeled. 
+
+Formally, each video is represented as V = {It}Tt=1 , where 
+
+It ∈ RH×W ×3. For frame It, the annotation is defined as 
+
+At = ( Nt, {(ojt , c jt , Mjt , bjt )}Nt
+
+j=1 ), where Nt is the number of moving-object instances visible in It, ojt is the video-level ob-ject identifier, cjt is the semantic category, Mjt ∈ { 0, 1}H×W
+
+is the binary mask, and bjt ∈ [0 , 1] 4 is the normalized xyxy 
+
+bounding box. Following common grounding and detection practice [47], bjt is obtained by normalizing the tight axis-aligned bounding box of Mjt by the image width and height. To construct instruction samples, we randomly sampled an ordered frame subset S = {τk}Kk=1 from each video, where 
+
+1 ≤ τ1 < · · · < τ K ≤ T and ∆ins min ≤ τk+1 − τk ≤ ∆ins max 
+
+for k = 1 , . . . , K − 1. The sampled frames {Iτk }Kk=1 were used as the visual input, and the corresponding annotations 
+
+{A τk }Kk=1 were serialized into a canonical structured response. LUO et al. : MOSMAVL: MOVING OBJECT SEGMENTATION VIA MOTION-AWARE VISION-LANGUAGE LOCALIZATION 5                                                
+
+> TABLE I SOURCE -LEVEL COMPOSITION AND SAMPLING STATISTICS OF MOS-I NSTRUCT AFTER FILTERING .
+> Source Type Videos Anno. FPS Avg. sample gap Moving objects Categories Train / Val
+> Kubric (2022) [43] Synthetic 50 24 24.0 175 15 40 / 10 Dynamic Replica (2023) [44] Rendered 30 30 30.0 42 10 24 / 6 MOSEv1 (2023) [45] Real 60 –22.5 116 27 48 / 12 YouTubeVOS (2018) [46] Real 180 66.0 319 38 144 / 36
+> Total –320 ––652 52 256 / 64
+> Anno. FPS denotes the frame rate of the available annotations.
+> Avg. sample gap denotes the average frame gap used in stochastic instruction-sample generation.
+> Moving objects denotes temporally consistent moving-object tracks.
+> Categories in the total row counts distinct categories across sources.
+> Train / Val reports the video split for instruction tuning and validation.
+
+The response contains the object count, object identifiers, cate-gory labels, and normalized bounding boxes for each sampled frame. In total, MOS-Instruct contains 320 annotated videos, from which over 30K instruction samples were generated through stochastic frame sampling. 
+
+B. Key-Frame Selection 
+
+Given an input video V defined in Section III-A, we selected a sparse key-frame set K = {Iτm }Mm=1 for subsequent VLM-based moving-object localization. Let Iτ denote the latest selected key-frame. Each subsequent frame It (t > τ ) that is evaluated as a potential new key-frame is referred to as a 
+
+candidate frame , and ∆t = t −τ denotes its temporal distance from Iτ . Each candidate is evaluated by a perceptual image-quality score Qt and a visual-change score Ct.Let Gt denote the grayscale image obtained from the RGB candidate frame It. Before grayscale conversion, frames wider than 512 pixels are downsampled to that width while preserving their aspect ratios. The image-quality score Qt
+
+is calculated by the Natural Image Quality Evaluator (NIQE) (2012) [48]: 
+
+Qt = NIQE( Gt), (1) where a larger Qt indicates lower estimated perceptual quality. The visual-change score Ct quantifies the appearance dif-ference between It and Iτ . We combine ORB (Oriented FAST and Rotated BRIEF) (2011) [49] descriptor matching with a histogram distance in the hue–saturation plane of the HSV (hue, saturation, and value) color space. Let nτ and nt denote the numbers of ORB keypoints detected in Iτ and It, respectively. We retain descriptor pairs that are mutual nearest neighbors under Hamming distance and whose distance does not exceed dmax . Let nmatch  
+
+> τ,t
+
+denote the number of retained pairs. When both frames yield ORB descriptors, the ORB-based change term is 
+
+Corb  
+
+> t
+
+= 1 − nmatch 
+
+> τ,t
+
+min( nτ , n t) . (2) If both frames yield ORB descriptors but no pair is retained, then Corb  
+
+> t
+
+= 1 .Following the distance formulation in [50], we compute 
+
+Chist  
+
+> t
+
+as the Hellinger distance derived from the Bhattacharyya coefficient of the two frames’ joint hue–saturation histograms. The final change score is given by 
+
+Ct ={︄ βoCorb  
+
+> t
+
++ βhChist  
+
+> t
+
+, if both yield descriptors ,Chist  
+
+> t
+
+, otherwise , (3) where βo and βh are nonnegative weights satisfying βo +βh =1.The complete procedure is summarized in Algorithm 1. A candidate frame satisfying the temporal, quality, and change constraints, i.e., ∆t ≥ ∆min , Qt ≤ Qmax , and Ct ≥ θ0 −γ∆t,triggers key-frame selection, and the frame with the lowest 
+
+Qs within ±r frames of t that also satisfies the temporal and quality constraints is then selected as the new key-frame. Since Ct ∈ [0 , 1] , the decayed threshold becomes non-positive once ∆t ≥ θ0/γ , after which the change constraint is always satisfied, and the next candidate frame that passes the quality check is selected. This bounds the key-frame interval and ensures periodic VLM-based localization even during long static segments. Key-frame selection is performed over the full video be-fore partitioning the selected key-frames for VLM inference. To satisfy the maximum number of input frames per VLM inference call, M vlm max , we divide the ordered key-frame set 
+
+K into temporally contiguous subsets with one shared key-frame between neighboring subsets. For M ≥ 1, the number of subsets is 
+
+B = max (︃ 1,⌈︃ M − 1
+
+M vlm max − 1⌉︃)︃ , (4) where M vlm max ≥ 2. The b-th subset is defined as 
+
+K(b) = {Iτm }eb 
+
+> m=sb
+
+,sb = 1 + ( b − 1)( M vlm max − 1) ,eb = min( sb + M vlm max − 1, M ),
+
+(5) for b = 1, . . . , B . Each subset contains at most M vlm max 
+
+key-frames, including the shared boundary key-frame. These shared key-frames are used for object identity association across neighboring subsets, as described in Section III-C. 
+
+C. Motion-Aware Vision–Language Localization 
+
+Given the selected key-frames K = {Iτm }Mm=1 , 1 ≤ τ1 <
+
+· · · < τ M ≤ T , we used a task-adapted VLM to predict 6
+
+Algorithm 1 Key-frame selection 
+
+Require: Video V = {It}Tt=1 , minimum gap ∆min , quality thresh-old Qmax , window radius r, threshold parameters θ0, γ , and VLM frame limit M vlm max ≥ 2.
+
+Ensure: Key-frame set K and key-frame subsets {K (b)}Bb=1 . 
+
+> 1:
+
+Precompute Qt for all frames using (1).  
+
+> 2:
+
+IQ ← { t | Qt ≤ Qmax }. 
+
+> 3:
+
+if IQ = ∅ then  
+
+> 4:
+
+return (∅, ∅). 
+
+> 5:
+
+end if  
+
+> 6:
+
+τ ← min IQ, TK ← { τ }, and t ← τ + 1 . 
+
+> 7:
+
+while t ≤ T do  
+
+> 8:
+
+∆t ← t − τ ; compute Ct relative to Iτ . 
+
+> 9:
+
+if ∆t ≥ ∆min and Qt ≤ Qmax and Ct ≥ θ0 − γ∆t then  
+
+> 10:
+
+Wt ← { s | max(1 , t − r) ≤ s ≤ min( T, t + r),s − τ ≥ ∆min , Q s ≤ Qmax }. 
+
+> 11:
+
+if Wt̸ = ∅ then  
+
+> 12:
+
+τ ⋆ ← arg min s∈W t Qs. 
+
+> 13:
+
+TK ← T K ∪ { τ ⋆}. 
+
+> 14:
+
+τ ← τ ⋆ and t ← τ + 1 . 
+
+> 15:
+
+continue . 
+
+> 16:
+
+end if  
+
+> 17:
+
+end if  
+
+> 18:
+
+t ← t + 1 . 
+
+> 19:
+
+end while  
+
+> 20:
+
+M ← |T K |. 
+
+> 21:
+
+Sort the selected indices as τ1 < · · · < τ M . 
+
+> 22:
+
+K ← { Iτm }Mm=1 . 
+
+> 23:
+
+B ← max (︂ 1,⌈︂ M −1 
+
+> Mvlm max −1
+
+⌉︂)︂ . 
+
+> 24:
+
+for b = 1 , . . . , B do  
+
+> 25:
+
+sb ← 1 + ( b − 1)( M vlm max − 1) . 
+
+> 26:
+
+eb ← min( sb + M vlm max − 1, M ). 
+
+> 27:
+
+K(b) ← { Iτm }eb 
+
+> m=sb
+
+. 
+
+> 28:
+
+end for  
+
+> 29:
+
+return (︁ K, {K (b)}Bb=1 )︁ .
+
+which objects exhibit observable physical motion. For each key-frame, the localization target is 
+
+Yτm =(︂ Nτm ,{︁(︁ ojτm , c jτm , bjτm)︁}︁ Nτm 
+
+> j=1
+
+)︂ , (6) where Nτm is the number of moving objects, ojτm is a video-level object identifier, cjτm denotes its semantic category, and 
+
+bjτm ∈ [0 , 1] 4 is a normalized xyxy bounding box. In the localization target, object identifiers are consistent across key-frames within the same video. The complete sparse-frame target is YK = {Y τm }Mm=1 .Each sample is formulated as a multimodal instruction-response pair. The prompt Q(K) contains the ordered key-frames and an instruction to report only objects with observ-able physical motion. The response serializes YK in a canoni-cal structure, including the object count, identifiers, categories, and normalized bounding boxes for each key-frame. Objects within each frame are sorted by a fixed deterministic order to remove permutation ambiguity. Let y = (y1, . . . , y L) denote the tokenized structured response. Conditioned on the multimodal prompt Q(K),the VLM generates the structured response autoregressively, which casts moving-object localization as sequence genera-tion: 
+
+pθ (y | Q (K)) = 
+
+> L
+
+∏︂ 
+
+> ℓ=1
+
+pθ (yℓ | Q (K), y <ℓ ) . (7) We adapted the pretrained VLM by parameter-efficient supervised instruction tuning, with normalized bounding boxes as the sole spatial targets. The backbone was frozen, and only lightweight adaptation parameters were optimized. The loss was applied only to assistant response tokens, with visual to-kens and instruction tokens masked out. Detailed optimization settings are presented in Section IV-A.4. At inference time, each key-frame subset is processed in-dependently, and malformed records and bounding boxes with non-positive area are discarded. To associate object identifiers across neighboring subsets, we perform one-to-one matching of predicted bounding boxes on their shared key-frame in descending order of intersection over union (IoU), accepting only pairs with positive overlap. Matched instances inherit the identifiers from the preceding subset throughout the subse-quent subset, while unmatched instances are assigned new video-level identifiers. The results are then merged by their original frame indices, retaining only the preceding subset’s record for each matched instance at shared key-frames. The merged output is represented as frame-indexed records 
+
+(ˆ ojτm , ˆcjτm , ˆbjτm ), where ˆojτm is the associated video-level ob-ject identifier, ˆcjτm is the category, and ˆbjτm ∈ [0 , 1] 4 is a normalized xyxy bounding box. Each valid bounding box 
+
+ˆb = [ˆ x1, ˆy1, ˆx2, ˆy2] is denormalized to image coordinates as ˜b = [ W ˆx1, H ˆy1, W ˆx2, H ˆy2] and clipped to the image boundary before being used by SAM2. 
+
+D. Moving Object Mask Generation 
+
+SAM2 (2025) [14] converts the associated sparse moving-object localizations into dense video masks. For each valid record on key-frame Iτm , the denormalized bounding box ˜bjτm
+
+is used as the SAM2 box prompt. Since SAM2 requires integer object IDs, each propagation call uses local SAM2 IDs and maps them back to the associated video-level object identifiers after propagation. For each key-frame, SAM2 is run in both directions. For-ward propagation starts from τm and stops at the next key-frame, or at the last video frame for m = M . Backward propagation starts from τm and stops at the previous key-frame, or at the first video frame for m = 1 . Both endpoints are kept. Therefore, boundary frames and frames between two neighboring key-frames may receive masks from multiple propagation calls. These duplicate predictions are not treated as separate outputs; they are merged into the same per-frame accumulator. For each propagated mask logit, we apply a fixed threshold 
+
+θsam to obtain a binary mask. Within each frame, logits associated with the same video-level object identifier are merged by pixel-wise maximization, which is equivalent to the union of their binary masks, and a pixel claimed by several identifiers is assigned to the identifier with the highest merged logit. This deterministic confidence-based fusion makes re-peated boundary frames and overlapping propagation intervals LUO et al. : MOSMAVL: MOVING OBJECT SEGMENTATION VIA MOTION-AWARE VISION-LANGUAGE LOCALIZATION 7
+
+reproducible. The result is an instance-level moving-object mask sequence: grouped MOS merges all instance labels into a single foreground mask, whereas object-distinguished MOS keeps the predicted object labels. 
+
+IV. E XPERIMENTS AND RESULTS 
+
+A. Experimental Setup  
+
+> 1) Datasets:
+
+We trained MoSMaVL on MOS-Instruct (Sec-tion III-A). For instruction tuning, the training samples were drawn with a ratio of 50% from YouTubeVOS, 20% from MOSEv1, 20% from Kubric, and 10% from Dynamic Replica. We assessed MoSMaVL on five benchmarks: (a) 
+
+YouTubeVOS-moving (2024) [31], (b) SegTrack-v2 
+
+(2013) [51], (c) FBMS-59 (2013) [52], (d) DAVIS2016 
+
+(2016) [53], and (e) DAVIS2017-moving (2019) [11]. Following prior MOS protocols, YouTubeVOS-moving [31] and DAVIS2017-moving [11] were adopted as motion-specific subsets of YouTubeVOS (2018) [46] and DAVIS2017 (2017) [54], respectively, in which samples were selected based on observable object motion rather than generic foreground saliency. Specifically, we adopted the YouTubeVOS-moving sequences selected in [31] and the DAVIS2017-moving definition used in [6]. SegTrack-v2, FBMS-59, and DAVIS2016 are commonly used benchmarks for comparing with existing MOS baselines. To prevent information leakage between instruction tuning and evaluation, data partitioning was performed at the video level rather than at the instruction-sample level. Instruction samples derived from the same source video were assigned exclusively to the same split. All sequences belonging to the YouTubeVOS-moving evaluation set were excluded from instruction tuning, hyperparameter selection, and prompt design.  
+
+> 2) Metrics:
+
+Following the evaluation protocol used in [6], we reported region similarity J – the intersection over union between the predicted and ground-truth (GT) masks, contour similarity F – the F-measure between the predicted and GT mask boundaries, and their average J &F = ( J + F)/2. The detailed definitions and formulas of these metrics are given in [53]. For grouped MOS evaluation, all predicted moving-object instances were merged into a single foreground mask before computing these scores, which evaluated moving-region segmentation without considering instance identity. In object-distinguished MOS, different moving objects were evaluated as separate instances before computing J , F, and J &F
+
+following the same evaluation protocol [6].  
+
+> 3) Baselines:
+
+We compared MoSMaVL with state-of-the-art MOS methods spanning the paradigms reviewed in Sec-tion II, selected for their strong reported results on the bench-marks above and for their comparable evaluation protocols or available code. Flow-based and motion-grouping meth-ods, namely VOSegMG (video object segmentation by mo-tion grouping) (2021) [55], EM (expectation-maximization) (2022) [20], OCLR-flow (object-centric layered represen-tation, flow-only) (2022) [18], OCLR-tta (with test-time adaptation) (2022) [18], and USTN (unsupervised space-time network) (2023) [56], are efficient and do not require manual annotation of real videos. However, they depend on optical-flow quality and lack object-level semantics, making them vulnerable to camera motion, non-rigid or slow motion, and dynamic distractors. ABR (appearance-based refinement) (2024) [31] is the strongest appearance-enhanced method, which mitigates flow errors through appearance consistency but remains bounded by its flow-based proposals. RoMo 
+
+(robust motion segmentation) (2025) [32], SegAny (segment any motion) (2025) [6], and GeoMotion (latent 4D geometry-based motion segmentation) (2026) [34] are the current state-of-the-art foundation-model- and geometry-based methods, exploiting epipolar geometry, long-term point trajectories with SAM2 prompting, and latent 4D geometry, respectively. They achieve strong results but rely on geometric or trajectory cues without instruction-conditioned object-level localization. As GeoMotion predicts binary motion masks without object identities, it was compared only for grouped MOS, and its YouTubeVOS-moving result was omitted because this subset is used in its training. VideoCutLER (video cut-synthesis-and-learn) (2024) [57], an unsupervised video instance segmenta-tion method, was included as a non-motion-specific reference, with its predicted instances merged for grouped MOS. We reported grouped MOS for all baselines and object-distinguished MOS when instance-level outputs and annota-tions were available. For grouped MOS, we adopted avail-able baseline results from the reported comparisons in [6], [31], [32], [34], [56]. For object-distinguished MOS, the OCLR-flow, OCLR-tta, VideoCutLER, and ABR results on YouTubeVOS-moving were taken from [31]. The OCLR-flow, OCLR-tta, ABR, and SegAny results on DAVIS2017-moving were taken from [6]. For settings without published results, we reproduced the corresponding methods and evaluated their predictions following the evaluation protocol described above.  
+
+> 4) Implementation Details:
+
+All experiments were conducted on a workstation equipped with an NVIDIA RTX A6000 GPU and an Intel Core i9-10940X CPU. For key-frame selection, the parameters were set as follows: (a) minimum temporal gap ∆min = 8 , (b) NIQE threshold Qmax = 20 , (c) ORB Hamming distance threshold dmax = 48 , (d) local window radius r = 2 , (e) initial visual-change threshold θ0 = 1 .1,
+
+(f) temporal decay coefficient γ = 0 .025 , and (g) change-score weights βo = 0 .75 and βh = 0 .25 . The NIQE threshold serves only as a coarse safeguard that excludes severely degraded frames, rather than as a fine-grained quality criterion; frame-level quality differences within the acceptable range are handled by the local-window selection in Algorithm 1. The maximum number of key-frames processed in one VLM inference call was set to M vlm max = 6 .The VLM backbone was the official 
+
+Qwen/Qwen3-VL-8B-Instruct checkpoint from Qwen3-VL (2025) [58]. We fine-tuned it with LoRA (Low-Rank Adaptation) (2022) [59] while keeping the pretrained parameters frozen. LoRA adapters were inserted into q proj ,
+
+k proj , v proj , o proj , gate proj , up proj , and 
+
+down proj . The learning rate was 2 × 10 −5, the per-GPU batch size was set to 2, the LoRA rank was rLoRA = 32 , and the model was trained for 3 epochs. For mask propagation, we used the Hiera-Tiny variant of SAM2 [14] with the mask-logit threshold set to θsam = 3 .5.8
+
+TABLE II QUANTITATIVE COMPARISON ON THE GROUPED MOS TASK , WHERE ALL FOREGROUND OBJECTS WERE GROUPED TOGETHER FOR EVALUATION .“–” INDICATES THAT THE RESULT IS NOT REPORTED .                                                                           
+
+> Methods YouTubeVOS-moving [31]
+> DAVIS2016
+> [53]
+> SegTrack-v2 [51]
+> FBMS-59 [52]
+> J&F ↑ J ↑ F ↑ J &F ↑ J ↑ F ↑ J ↑ J ↑
+> VOSegMG (2021) [55] 50.3 51.6 49.0 67.2 68.3 66.1 58.6 53.1 EM (2022) [20] 54.7 56.3 53.1 70.0 69.3 70.7 55.5 57.9 OCLR-flow (2022) [18] 58.1 59.9 56.2 71.2 72.0 70.4 67.6 65.5 OCLR-tta (2022) [18] 62.3 63.0 61.7 78.8 80.8 76.8 72.3 69.9 USTN (2023) [56] 61.7 64.1 59.3 71.8 73.2 70.3 55.0 59.4 VideoCutLER (2024) [57] 45.8 42.8 48.8 57.4 55.4 59.4 55.1 51.1 ABR (2024) [31] 72.9 75.0 70.8 72.5 71.8 73.2 76.6 81.9
+> RoMo (2025) [32] 67.8 69.8 65.7 73.2 77.3 69.1 67.7 75.5 SegAny (2025) [6] 75.5 77.6 73.3 90.9 90.6 91.0 76.3 78.3 GeoMotion (2026) [34] –––84.7 84.5 85.0 77.3 72.5
+> MoSMaVL (ours) 83.6 84.5 82.8 88.2 88.9 87.6 81.4 79.8
+
+B. Moving Object Segmentation (MOS) Results 
+
+1) Grouped Moving Object Segmentation (Grouped MOS): 
+
+Table II reports grouped MOS results, where all moving-object instances were merged into one foreground mask before evaluation. On YouTubeVOS-moving, MoSMaVL achieved the best performance, with 83 .6 J &F, 84 .5 J , and 82 .8
+
+F, improving over the strongest prior result by 8.1, 6.9, and 
+
+9.5 points, respectively. On DAVIS2016, MoSMaVL ranked second behind SegAny, reaching 88 .2 J &F, 88 .9 J , and 87 .6
+
+F. It also obtained the best J score on SegTrack-v2 ( 81 .4)and the second-best score on FBMS-59 ( 79 .8). These results indicated that the proposed sparse localization and bidirec-tional propagation pipeline was effective for foreground-level MOS across both large-scale and conventional benchmarks. Qualitative comparisons in Fig. 4 further showed that, in the examples shown, MoSMaVL reduced false responses to background motion and appearance-level distractors, such as water ripples, splashes, and shadows. 
+
+2) Object-Distinguished Moving Object Segmentation: Ta-ble III reports object-distinguished MOS results, where each moving object was evaluated as a separate instance. Fig. 5 provides qualitative examples of object-distinguished segmen-tation on YouTubeVOS-moving. This setting penalizes inaccu-rate masks, merged instances, and missing objects. MoSMaVL achieved the best results on both datasets. On YouTubeVOS-moving, it obtained 75 .5 J &F, 72 .9 J , and 78 .1 F, ex-ceeding SegAny by 2.1, 1.6, and 2.5 points, respectively. On DAVIS2017-moving, it reached 83 .3 J &F, 79 .0 J , and 87 .6
+
+F, outperforming SegAny by 2.8, 1.6, and 4.0 points. These results showed that MoSMaVL preserved object-level masks rather than only detecting grouped moving foreground regions. 
+
+3) Runtime Comparison: We compared the runtime on DAVIS2017-moving. All methods were evaluated on the same workstation (Section IV-A.4). Runtime was measured as the average wall-clock time per sequence, including all prepro-cessing, inference, and postprocessing steps, but excluding final metric evaluation. We also evaluated a MoSMaVL variant that replaced our key-frame selection method with the recent semantic-logical key-frame selection method from [60]. As shown in Table IV, the original MoSMaVL pipeline re-
+
+TABLE III QUANTITATIVE COMPARISON ON THE YOU TUBE VOS-MOVING [31] AND 
+
+DAVIS2017-MOVING [11] DATASETS FOR THE OBJECT -DISTINGUISHED 
+
+MOS TASK .                                                
+
+> Methods YouTubeVOS-moving [31] DAVIS2017-moving [11]
+> J&F ↑ J ↑ F ↑ J&F ↑ J ↑ F ↑
+> OCLR-flow (2022) [18] 45.3 46.5 44.1 44.4 42.1 46.8 OCLR-tta (2022) [18] 50.6 52.7 48.6 49.1 48.4 49.9 VideoCutLER (2024) [57] 57.0 59.0 55.1 47.6 44.3 50.9 ABR (2024) [31] 65.2 67.1 63.2 51.1 50.9 51.2 SegAny (2025) [6] 73.4 71.3 75.6 80.5 77.4 83.6
+> MoSMaVL (ours) 75.5 72.9 78.1 83.3 79.0 87.6
+
+TABLE IV AVERAGE RUNTIME ON DAVIS2017-MOVING [11]. R UNTIME WAS MEASURED IN SECONDS PER SEQUENCE . V ALUES IN PARENTHESES DENOTE THE RUNTIME OF THE KEY -FRAME SELECTION STAGE . “ W/
+
+> SEM
+
+.KFS” DENOTES MOSM AVL WITH THE SEMANTIC -LOGICAL KEY -FRAME SELECTION METHOD OF [60].        
+
+> Metric RoMo
+> (2025) [32]
+> SegAny
+> (2025) [6]
+> GeoMotion
+> (2026) [34]
+> MoSMaVL w/ sem.KFS [60]
+> MoSMaVL
+> (ours) Runtime ↓710 313 63 70 (38.27) 35 (2.87)
+
+mained faster than RoMo, SegAny, and GeoMotion, and its lightweight key-frame selector was more efficient than the semantic-logical alternative. 
+
+C. Ablation Study 
+
+1) Component Ablation: Table V compares four ablated variants under grouped MOS evaluation, covering key-frame selection, MOS-Instruct tuning, and bidirectional SAM2 prop-agation. The fixed-interval key-frame selection sampled one frame every 25 original frames, corresponding to every 5 evaluated frames on YouTubeVOS-moving. The semantic-logical key-frame variant replaced our lightweight selector with the method of [60]. The w/o MOS-Instruct variant used the original VLM checkpoint without MOS-Instruct tuning, and the forward-only variant replaced bidirectional SAM2 propagation with forward propagation only. The results showed that MOS-Instruct tuning was the dom-inant factor: removing it reduced J &F from 83 .6 to 53 .8 on YouTubeVOS-moving and from 88 .2 to 58 .3 on DAVIS2016, indicating that the original VLM lacked sufficient motion-aware localization ability. Key-frame selection was also im-portant. Fixed-interval sampling decreased J &F by 3.4 and 
+
+4.5 points, while the semantic-logical selector was 2.0 and 3.4
+
+points lower than ours on the two datasets. Using forward-only SAM2 propagation gave smaller but consistent drops of 2.1
+
+and 2.9 points, showing that backward propagation improved mask coverage. These ablations supported the effectiveness of motion-aware VLM adaptation, quality- and change-aware key-frame selection, and bidirectional mask propagation. 
+
+2) Oracle Analysis: Oracle analysis replaces selected VLM outputs with the ground truth to quantify how much each one limits the final result (Table VI). We kept the selected key-frames and the SAM2 pipeline fixed and replaced the specified fields in the VLM predictions after cross-subset identity asso-ciation and merging shared key-frame records. GT bounding LUO et al. : MOSMAVL: MOVING OBJECT SEGMENTATION VIA MOTION-AWARE VISION-LANGUAGE LOCALIZATION 9
+
+ABR 
+
+(2024) [31] RoMo 
+
+(2025) [32] 
+
+SegAny 
+
+(2025) [6] GeoMotion 
+
+(2026) [34] MoSMaVL 
+
+(ours) GT 
+
+Fig. 4. Qualitative comparison on the DAVIS2017 [54] benchmark. In these examples, MoSMaVL produced masks that were more tightly aligned with observable object motion. GT denotes the ground-truth mask. 
+
+RGB ABR 
+
+(2024) [31] 
+
+SegAny 
+
+(2025) [6] MoSMaVL 
+
+(ours) GT 
+
+Fig. 5. Qualitative comparison on YouTubeVOS-moving [31] benchmark. For each sequence, we show object-distinguished mask results. TABLE V ABLATION STUDY ON GROUPED MOS EVALUATION .
+
+Variant YouTubeVOS-moving [31] DAVIS2016 [53] 
+
+J &F ↑ J ↑ F ↑ J &F ↑ J ↑ F ↑ 
+
+Full model 83.6 84.5 82.8 88.2 88.9 87.6 
+
+Fixed-interval key-frames 80.2 79.4 81.1 83.7 83.6 83.7 Semantic-logical key-frames [60] 81.6 82.4 80.9 84.8 86.0 83.6 w/o MOS-Instruct tuning 53.8 49.6 58.1 58.3 56.5 60.0 Forward-only SAM2 propagation 81.5 81.7 81.3 85.3 85.0 85.6 
+
+boxes and GT IDs replaced only the corresponding fields of matched predictions; unmatched predictions and the predicted cardinality remained unchanged. Full GT replaced the com-plete structured list, including counts, IDs, categories, and 
+
+TABLE VI ORACLE ANALYSIS WITH KEY -FRAMES AND SAM2 FIXED .
+
+Setting DAVIS2016 DAVIS2017-moving 
+
+J &F ↑ J ↑ F ↑ J &F ↑ J ↑ F ↑ 
+
+Predicted outputs 88.2 88.9 87.6 83.3 79.0 87.6 GT bounding boxes 89.6 90.1 89.1 84.8 80.4 89.2 GT IDs 88.2 88.9 87.6 84.5 80.1 88.9 GT bounding boxes + GT IDs 89.6 90.1 89.1 85.8 81.4 90.3 Full GT 91.2 91.7 90.7 87.2 82.6 91.8 
+
+boxes. DAVIS2016 used grouped MOS, whereas DAVIS2017-moving used object-distinguished MOS. Replacing matched boxes increased J &F by 1.4 points on DAVIS2016 and 1.5 points on DAVIS2017-moving. Re-10 
+
+placing IDs had no effect on grouped MOS, which discards identity, but increased the object-distinguished score by 1.2 points. Full GT gave an additional 1.6 and 1.4 points over the corresponding box-and-ID oracles. This additional gain was consistent with errors in object discovery and structured prediction that partial field replacement did not repair. The replacements were conditional interventions rather than an additive error decomposition. Full GT remained below perfect segmentation, so sparse prompting and mask propagation also contributed to the remaining error. 
+
+D. Motion-Aware Localization Analysis 
+
+1) Temporal Input Perturbation: To examine the role of inter-frame visual evidence in motion-aware localization, we evaluated four temporal input configurations on DAVIS2016 dataset [53]. For each video, key-frames were first selected us-ing the proposed key-frame selection method described in Sec-tion III-B. Based on the selected key-frames, we constructed four input variants: ordered key-frames, which retained the original temporal order; shuffled key-frames, which randomly permuted the selected key-frames; reversed key-frames, which reversed their temporal order; and repeated key-frames, which replaced the selected key-frames with repeated copies of a single key-frame. The first three configurations retained the same visual content but differed in temporal order, whereas the repeated configuration removed inter-frame visual changes while retaining static object appearance. The task-adapted VLM and MOS instruction remained unchanged across all configurations. We directly evaluated the structured VLM predictions on the input key-frames before SAM2-based mask propagation. Predicted and GT bounding boxes were matched one-to-one using the Hungarian algorithm [61], with pairwise IoU as the matching score. For class-agnostic localization, we reported bounding box precision ( P ), recall ( R), F1 score, and the mean IoU of matched boxes at IoU thresholds of 0.5 and 0.75. Category-aware evaluation additionally required matching category labels. Object-count accuracy (CA) and mean absolute error (MAE) measured the accuracy of pre-dicted object cardinality, while category accuracy (CatAcc) was computed over spatially matched predictions at an IoU threshold of 0.5. Identity association was evaluated using IDF1 and track consistency (TC) on the selected key-frames, where TC measured the proportion of spatially matched detections associated with the dominant predicted identifier of each GT track. For the repeated configuration, the GT moving-object set was empty because no observable motion was present in the constructed input sequence. As shown in Table VII, the ordered configuration achieved an object-count accuracy of 96.7 and class-agnostic F1 scores of 94.4 and 90.1 at IoU thresholds of 0.5 and 0.75, respectively. Shuffling the selected key-frames reduced object-count accu-racy to 87.3 and the corresponding F1 scores to 93.2 and 86.8, accompanied by a decrease in IDF1 from 94.0 to 91.5. In con-trast, reversing the temporal order increased the class-agnostic F1 scores to 95.5 and 95.1, although object-count accuracy and category accuracy decreased. These results indicated that the Static camera ( G1 –G4 ) ·Moving camera ( G5 –G8 )         
+
+> G1 ·Only A moves G2 ·Only B moves G3 ·Both move G4 ·Both static
+> G5 –G8 (not shown): same four object-motion states, with a moving camera
+> A
+> B
+> AAA
+> BBB
+> Counterfactual motion configurations
+> Fig. 6. Object-motion configurations for counterfactual evaluation. The four static-camera configurations ( G1 –G4 ) are shown. The moving-camera configurations ( G5 –G8 ) use the same object-motion states.
+
+task-adapted VLM was sensitive to temporal organization but did not necessarily require the original temporal direction to identify moving-object instances. This behavior was consistent with the objective of MOS, which requires identifying objects exhibiting observable motion rather than determining their mo-tion directions. More importantly, the repeated configuration achieved an object-count accuracy of 100.0 with zero MAE, producing no moving-object predictions on the evaluated key-frames despite the presence of recognizable objects. These results supported the ability of the motion-aware localization stage to exploit inter-frame visual evidence rather than relying solely on static appearance or semantic category cues. 
+
+2) Counterfactual Motion Evaluation: To further examine whether the task-adapted VLM distinguished moving-object instances from static same-category objects, we constructed a controlled evaluation set using Kubric [43]. The evaluation set consisted of 20 base scenes, each containing two objects of the same semantic category, generated separately from, and not overlapping with, the Kubric videos in MOS-Instruct. Fig. 6 illustrates the object-motion configurations. For each scene, we independently varied the motion states of the two objects and the camera, resulting in eight configurations, as sum-marized in Table VIII. These configurations covered single-object motion, simultaneous motion of both objects, fully static scenes, and scenes with camera-induced apparent motion. In total, the evaluation set contained 160 video sequences and 960 evaluated frames, with six sampled frames per sequence. For each base scene, the third key-frame was identical across all eight configurations, providing a common visual reference under different motion conditions. We evaluated the structured VLM predictions before SAM2-based mask propagation. We reported class-agnostic box pre-cision ( P ), recall ( R), F1 score, and the mean IoU of matched boxes using an IoU threshold of 0.5. To evaluate whether the predicted targets changed consistently with the object motion states, we introduced paired-frame accuracy (PFA). For two sequences from the same base scene with exchanged object motion states and the same camera motion condition, a corresponding frame pair is considered correct only when both predictions contain all GT moving objects without additional predictions. We also reported empty-frame accuracy (EFA), which measures the proportion of frames without GT moving objects for which the predicted object list is empty. As shown in Table VIII, the task-adapted VLM achieved LUO et al. : MOSMAVL: MOVING OBJECT SEGMENTATION VIA MOTION-AWARE VISION-LANGUAGE LOCALIZATION 11 
+
+TABLE VII TEMPORAL INPUT ABLATION OF VLM-BASED MOVING -OBJECT LOCALIZATION ON DAVIS2016 [53]. A LL CONFIGURATIONS WERE CONSTRUCTED FROM THE KEY -FRAMES SELECTED BY THE PROPOSED KEY -FRAME SELECTION METHOD . CA AND MAE DENOTE OBJECT -COUNT ACCURACY AND MEAN ABSOLUTE ERROR , RESPECTIVELY . P , R, F1, AND M IOU DENOTE BOX PRECISION , RECALL , F1 SCORE , AND THE MEAN IOU OF MATCHED BOXES , RESPECTIVELY . C AT ACC DENOTES CATEGORY ACCURACY ON SPATIALLY MATCHED PREDICTIONS , AND CAT -F1 DENOTES CATEGORY -AWARE F1. IDF1 AND TC DENOTE IDENTITY F1 AND TRACK CONSISTENCY ON SPARSE KEY -FRAMES , RESPECTIVELY . A LL SCORES EXCEPT MAE ARE REPORTED AS PERCENTAGES . B OLD VALUES INDICATE THE BEST RESULTS AMONG THE THREE CONFIGURATIONS THAT RETAIN INTER -FRAME VISUAL CHANGES . A DASH INDICATES THAT THE CORRESPONDING METRIC IS NOT APPLICABLE .
+
+Input configuration Object Counting Class-Agnostic Localization Category-Aware Evaluation Identity Association 
+
+IoU ≥ 0.5 IoU ≥ 0.75 CatAcc ↑ Cat-F1 ↑
+
+CA ↑ MAE ↓ P ↑ R ↑ F1 ↑ mIoU ↑ P ↑ R ↑ F1 ↑ mIoU ↑ @0.5 @0.75 IDF1 ↑ TC ↑
+
+Ordered key-frames (ours) 96.7 0.050 93.9 94.9 94.4 93.4 89.6 90.6 90.1 94.6 98.5 93.0 88.6 94.0 100.0 
+
+Shuffled key-frames 87.3 0.144 91.3 95.3 93.2 92.4 85.0 88.7 86.8 94.5 98.9 92.2 86.8 91.5 98.5 Reversed key-frames 92.6 0.091 92.7 98.5 95.5 94.5 92.3 98.1 95.1 94.6 92.9 88.7 88.4 95.5 100.0 
+
+Repeated key-frames 100.0 0.000 – – – – – – – – – – – – –
+
+TABLE VIII COUNTERFACTUAL MOTION EVALUATION OF VLM-BASED MOVING -OBJECT LOCALIZATION ON THE CONTROLLED KUBRIC SEQUENCES . E ACH CONFIGURATION (G1–G8) CONTAINED 20 SEQUENCES AND 120 EVALUATED FRAMES . “M” AND “S” DENOTE MOVING AND STATIC STATES ,
+
+> RESPECTIVELY
+
+. PFA DENOTES PAIRED -FRAME ACCURACY BETWEEN CONFIGURATIONS WITH EXCHANGED OBJECT MOTION STATES (G1/G2 AND 
+
+G5/G6), AND EFA DENOTES EMPTY -FRAME ACCURACY . A LL ACCURACY AND LOCALIZATION SCORES ARE REPORTED AS PERCENTAGES . A DASH INDICATES THAT THE CORRESPONDING METRIC IS NOT APPLICABLE .
+
+Setting Motion Configuration Detection Statistics Bounding Box Localization Motion Discrimination Obj. A Obj. B Camera GT TP FP ↓ FN ↓ P ↑ R ↑ F1 ↑ mIoU ↑ PFA ↑ EFA ↑
+
+G1 M S S 120 117 14 3 89.3 97.5 93.2 93.8 – –
+
+G2 S M S 120 113 16 7 87.6 94.2 90.8 92.4 – –
+
+G3 M M S 240 239 3 1 98.8 99.6 99.2 93.9 – –
+
+G4 S S S 0 0 0 0 – – – – – 100.0 
+
+G5 M S M 120 115 17 5 87.1 95.8 91.3 92.8 – –
+
+G6 S M M 120 116 21 4 84.7 96.7 90.3 91.5 – –
+
+G7 M M M 240 231 3 9 98.7 96.3 97.5 91.7 – –
+
+G8 S S M 0 0 30 0 – – – – – 82.5 Static camera – – S 480 469 33 11 93.4 97.7 95.5 93.5 73.3 100.0 Moving camera – – M 480 462 71 18 86.7 96.3 91.2 91.9 68.3 82.5 
+
+Overall – – – 960 931 104 29 90.0 97.0 93.3 92.7 70.8 91.3 
+
+an overall F1 score of 93.3 and a mean matched IoU of 92.7, correctly localizing 931 of the 960 GT moving-object boxes (recall 97.0), with 104 false positives. The errors were unevenly distributed. When both objects were moving ( G3 and 
+
+G7 ), only six false positives and ten false negatives occurred in total. In contrast, 68 of the 104 false positives occurred in the configurations containing one moving and one static object ( G1 , G2 , G5 , and G6 ), where a static object of the same category is present, and 30 occurred in the camera-only configuration ( G8 ). The overall PFA was 70.8, i.e., both predictions of a frame pair were correct in 170 of the 240 pairs with exchanged object motion states. This indicates that the model’s output generally follows the motion state of individual objects, but consistently selecting the moving instance while suppressing the static, same-category object remains challenging. Camera motion further degraded the results: the F1 score decreased from 95.5 to 91.2, and PFA from 73.3 to 68.3. The model produced no predictions in any frame of the fully static scenes ( G4 , EFA of 100.0), but its EFA dropped to 82.5 in the scenes containing only camera motion ( G8 ), indicating remaining sensitivity to camera-induced apparent motion. Overall, the results show that the motion-aware lo-calization stage can, in most cases, distinguish moving-object instances from static objects of the same category, while its reliability under camera-induced apparent motion is limited. Nevertheless, the evaluation is limited to controlled synthetic scenes, and more complex motion conditions remain to be investigated. 
+
+3) Qualitative Localization Analysis: Fig. 7 presents a qual-itative analysis of the motion-aware localization behavior. In the success case, the VLM correctly localized the instance ex-hibiting observable motion while suppressing static objects of the same category, indicating that the instruction-tuned model relied on inter-frame motion evidence rather than category cues alone. In the failure case, a horse appeared only on the left side of the final frame and was not localized. This failure highlighted the sensitivity of sparse key-frame localization to limited target visibility. When a moving object undergoes severe occlusion or appears in only a few sampled frames, the resulting temporal evidence may be insufficient for reliable VLM-based localization. 
+
+E. Discussion and Limitations 
+
+The localization analyses indicate that the task-adapted VLM largely relies on inter-frame visual evidence rather than 12  
+
+> Success case Failure case
+> Fig. 7. Qualitative examples of motion-aware localization. Each case consists of one row of input key-frames and one row of the corresponding VLM localization results. Red boxes denote VLM-predicted normalized bounding boxes, and the blue box manually marks the missed instance. The success case showed suppression of same-category static distractors, whereas the failure case missed a horse visible only on the left side of the final key-frame.
+
+on category cues alone to distinguish moving-object instances from static objects of the same category. Nevertheless, several limitations remain. First, although localizing on sparse key-frames reduces the number of frames processed by the VLM, a moving-object instance visible only between consecutive key-frames is never observed by the VLM and receives no bounding box for mask initialization. It is therefore missed in the final segmentation, since bidirectional SAM2 propagation starts from the predicted boxes. Second, identity association across key-frame subsets relies on detections on the shared key-frame, and an instance missed there may be assigned a new video-level identifier, which affects object-distinguished MOS but not grouped MOS. Third, camera-induced apparent motion still causes false predictions (Table VIII). Finally, the current framework processes only monocular RGB video. In-corporating complementary sensing modalities, such as depth or event cameras, and evaluating deployment on resource-constrained platforms are directions for future work. 
+
+V. C ONCLUSION 
+
+This paper presents MoSMaVL, a motion-aware vision-language framework for moving object segmentation. Instead of relying solely on dense motion cues or generic segmenta-tion priors, MoSMaVL decomposes the task into instruction-conditioned moving-object localization on sparse key-frames and dense mask propagation across the full video. The struc-tured VLM output provides object identifiers, semantic cate-gories, and bounding boxes, enabling the system to distinguish moving-object instances from static same-category objects and dynamic non-object distractors. By operating on sparse key-frames of camera video, the framework reduces the amount of video data processed by the VLM. We also introduce MOS-Instruct, an instruction dataset con-structed from synthetic, rendered, and real-world video sources to adapt vision-language models to motion-aware object lo-calization. Experiments on five benchmarks demonstrated that MoSMaVL achieved competitive or superior performance un-der both grouped and object-distinguished MOS protocols. In particular, it obtained J &F scores of 83 .6 for grouped MOS on YouTubeVOS-moving [31] and 83 .3 for object-distinguished MOS on DAVIS2017-moving [11]. The ablation results indicated that instruction tuning on MOS-Instruct was the dominant factor, while adaptive key-frame selection and bidirectional SAM2 propagation provided additional consistent gains. A runtime comparison further showed that the proposed sparse-localization design reduced computational cost com-pared with recent MOS baselines. Future work will integrate stronger temporal motion reasoning into the localization stage and improve identity association across longer videos. 
+
+ACKNOWLEDGMENT 
+
+The authors used OpenAI’s ChatGPT to assist with grammar checking, language editing, and adjustments to the manuscript layout. The authors reviewed the resulting changes and take full responsibility for the final manuscript, including the study design, data analysis, and interpretation of the results. LUO et al. : MOSMAVL: MOVING OBJECT SEGMENTATION VIA MOTION-AWARE VISION-LANGUAGE LOCALIZATION 13 
+
+REFERENCES 
+
+[1] W. Wang, Z. He, W. Hong et al. , “LVBench: An extreme long video understanding benchmark,” in 2025 IEEE/CVF Int. Conf. Comput. Vis. (ICCV) , 2025, pp. 22 958–22 967. [2] F. Wu, Q. Wang, J. Bian et al. , “A survey on video action recognition in sports: Datasets, methods and applications,” IEEE Trans. Multimedia (TMM) , vol. 25, pp. 7943–7966, 2022. [3] P. S. Chib and P. Singh, “Recent advancements in end-to-end au-tonomous driving using deep learning: A survey,” IEEE Trans. Intell. Veh. (T-IV) , vol. 9, no. 1, pp. 103–118, 2023. [4] J. H. Hammer, M. Voit, and J. Beyerer, “Motion segmentation and appearance change detection based 2D hand tracking,” in 2016 19th Int. Conf. Inf. Fusion (FUSION) , 2016, pp. 1743–1750. [5] C. Wang, B. Luo, Y. Zhang et al. , “DymSLAM: 4D dynamic scene reconstruction based on geometrical motion segmentation,” IEEE Robot. Autom. Lett. (RA-L) , vol. 6, no. 2, pp. 550–557, 2020. [6] N. Huang, W. Zheng, C. Xu et al. , “Segment any motion in videos,” in 
+
+2025 IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR) , 2025, pp. 3406–3416. [7] M. Gao, F. Zheng, J. J. Q. Yu, C. Shan, G. Ding, and J. Han, “Deep learning for video object segmentation: a review,” Artif. Intell. Rev. ,vol. 56, no. 1, pp. 457–531, 2023. [8] G. Yang and D. Ramanan, “Learning to segment rigid motions from two frames,” in 2021 IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR) , 2021, pp. 1266–1275. [9] P. Bideau and E. Learned-Miller, “It’s moving! a probabilistic model for causal motion segmentation in moving camera videos,” in 14th Eur. Conf. Comput. Vis. (ECCV 2016) Part VIII, LNCS 9912 . Springer, 2016, pp. 433–449. [10] A. Papazoglou and V. Ferrari, “Fast object segmentation in unconstrained video,” in 2013 IEEE Int. Conf. Comput. Vis. (ICCV) , 2013, pp. 1777– 1784. [11] A. Dave, P. Tokmakov, and D. Ramanan, “Towards segmenting anything that moves,” in 2019 IEEE/CVF Int. Conf. Comput. Vis. Workshop (ICCVW) . IEEE, 2019, pp. 1493–1502. [12] T. Zhuo, Z. Cheng, P. Zhang, Y. Wong, and M. Kankanhalli, “Un-supervised online video object segmentation with motion property understanding,” IEEE Trans. Image Process. (TIP) , vol. 29, pp. 237– 249, 2019. [13] P. Tokmakov, C. Schmid, and K. Alahari, “Learning to segment moving objects,” Int. J. Comput. Vis. (IJCV) , vol. 127, no. 3, pp. 282–301, 2019. [14] N. Ravi, V. Gabeur, Y.-T. Hu et al. , “SAM 2: Segment anything in images and videos,” in 13th Int. Conf. Learn. Representations (ICLR 2025), Oral , 2025, pp. 28 085–28 128. [15] A. Radford, J. W. Kim, C. Hallacy et al. , “Learning transferable visual models from natural language supervision,” in 38th Int. Conf. Mach. Learn. (ICML 2011), PMLR 139 . JMLR, 2021, pp. 8748–8763. [16] H. Liu, C. Li, Y. Li, and Y. J. Lee, “Improved baselines with visual instruction tuning,” in 2024 IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR) , 2024, pp. 26 296–26 306. [17] A. Wedel, A. Meißner, C. Rabe, U. Franke, and D. Cremers, “Detection and segmentation of independently moving objects from dense scene flow,” in 7th Int. Conf. Energy Minimization Methods Comput. Vis. Pattern Recognit. (EMMCVPR 2009), LNCS 5681 . Springer, 2009, pp. 14–27. [18] J. Xie, W. Xie, and A. Zisserman, “Segmenting moving objects via an object-centric layered representation,” in Advances in Neural Informa-tion Processing Systems 35 (NeurIPS 2022) , 2022, pp. 28 023–28 036. [19] Z. Cao, A. Kar, C. H¨ ane, and J. Malik, “Learning independent object motion from unlabelled stereoscopic videos,” in 2019 IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR) , 2019, pp. 5594–5603. [20] E. Meunier, A. Badoual, and P. Bouthemy, “EM-driven unsupervised learning for efficient motion segmentation,” IEEE Trans. Pattern Anal. Mach. Intell. (TPAMI) , vol. 45, no. 4, pp. 4462–4473, 2022. [21] Z. Xi, J. Liu, B. Luo, and Q. Qin, “Multi-motion segmentation: Com-bining geometric model-fitting and optical flow for rgb sensors,” IEEE Sensors J. (JSEN) , vol. 22, no. 7, pp. 6952–6963, 2022. [22] D. Barath and J. Matas, “Progressive-X: Efficient, anytime, multi-model fitting algorithm,” in 2019 IEEE/CVF Int. Conf. Comput. Vis. (ICCV) ,2019, pp. 3780–3788. [23] A. Delong, A. Osokin, H. N. Isack, and Y. Boykov, “Fast approximate energy minimization with label costs,” Int. J. Comput. Vis. (IJCV) ,vol. 96, no. 1, pp. 1–27, 2012. [24] F. Arrigoni, L. Magri, and T. Pajdla, “On the usage of the trifocal tensor in motion segmentation,” in 16th Eur. Conf. Comput. Vis. (ECCV 2020) Part XX, LNCS 12365 . Springer, 2020, pp. 514–530. [25] T. Lai, H. Wang, Y. Yan, T.-J. Chin, and W.-L. Zhao, “Motion segmenta-tion via a sparsity constraint,” IEEE Trans. Intell. Transp. Syst. (T-ITS) ,vol. 18, no. 4, pp. 973–983, 2016. [26] E. Elhamifar and R. Vidal, “Sparse subspace clustering: Algorithm, theory, and applications,” IEEE Trans. Pattern Anal. Mach. Intell. (TPAMI) , vol. 35, no. 11, pp. 2765–2781, 2013. [27] S. Rao, R. Tron, R. Vidal, and Y. Ma, “Motion segmentation in the presence of outlying, incomplete, or corrupted trajectories,” IEEE Trans. Pattern Anal. Mach. Intell. (TPAMI) , vol. 32, no. 10, pp. 1832–1845, 2009. [28] T. Brox and J. Malik, “Object segmentation by long term analysis of point trajectories,” in 11th Eur. Conf. Comput. Vis. (ECCV 2010), Part V, LNCS 6315 . Springer, 2010, pp. 282–295. [29] Y. Huang, Y. Chen, and J. Zelek, “Zero-shot monocular motion segmen-tation in the wild by combining deep learning with geometric motion model fusion,” in 2024 IEEE/CVF Conf. Comput. Vis. Pattern Recognit. Workshops (CVPRW) , 2024, pp. 2733–2743. [30] N. M. Chung and S. V.-U. Ha, “BgSubNet: Robust semisupervised background subtraction in realistic scenes,” IEEE Sensors J. (JSEN) ,vol. 24, no. 6, pp. 9172–9186, 2024. [31] J. Xie, W. Xie, and A. Zisserman, “Appearance-based refinement for object-centric motion segmentation,” in 18th Eur. Conf. Comput. Vis. (ECCV 2024) Part XXXIX, LNCS 15097 . Springer, 2024, pp. 238–256. [32] L. Goli, S. Sabour, M. Matthews et al. , “RoMo: Robust motion segmen-tation improves structure from motion,” in 2025 IEEE/CVF Int. Conf. Comput. Vis. (ICCV) , 2025, pp. 6155–6164. [33] J. Xie, C. Yang, W. Xie, and A. Zisserman, “Moving object segmenta-tion: All you need is SAM (and flow),” in 17th Asian Conf. on Comput. Vis. (ACCV 2024), LNCS 15481, Part X . Springer, 2024, pp. 291–308. [34] X. He, P. Lin, Y. Cui, D. Guo, C. Shen, and X. Zhang, “GeoMotion: Rethinking motion segmentation via latent 4D geometry,” in IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR 2026) , 2026, pp. 28 145– 28 155. [35] J.-B. Alayrac, J. Donahue, P. Luc et al. , “Flamingo: A visual language model for few-shot learning,” in Advances in Neural Information Pro-cessing Systems 35 (NeurIPS 2022) , 2022, pp. 23 716–23 736. [36] S. Liu, Z. Zeng, T. Ren et al. , “Grounding DINO: Marrying DINO with grounded pre-training for open-set object detection,” in 18th Eur. Conf. Comput. Vis. (ECCV 2024) Part XLVII, LNCS 15105 . Springer, 2024, pp. 38–55. [37] H. Zhang, X. Li, and L. Bing, “Video-LLaMA: An instruction-tuned audio-visual language model for video understanding,” in 2023 Conf. Empirical Methods Natural Lang. Process (EMNLP 2023): Syst. Demon-strations , 2023, pp. 543–553. [38] M. Maaz, H. Rasheed, S. Khan, and F. Khan, “Video-ChatGPT: Towards detailed video understanding via large vision and language models,” in 
+
+62nd Annu. Meeting Assoc. Comput. Linguistics (ACL 2024), vol.1: Long Papers , 2024, pp. 12 585–12 602. [39] B. Lin, Y. Ye, B. Zhu et al. , “Video-LLaVA: Learning united visual representation by alignment before projection,” in 2024 Conf. Empirical Methods Natural Lang. Process. (EMNLP 2024) , 2024, pp. 5971–5984. [40] A. Yang, A. Miech, J. Sivic, I. Laptev, and C. Schmid, “TubeDETR: Spatio-temporal video grounding with transformers,” in 2022 IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR) , 2022, pp. 16 442–16 453. [41] J. Wu, Y. Jiang, P. Sun, Z. Yuan, and P. Luo, “Language as queries for referring video object segmentation,” in 2022 IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR) , 2022, pp. 4974–4984. [42] S. Seo, J.-Y. Lee, and B. Han, “URVOS: Unified referring video object segmentation network with a large-scale benchmark,” in 16th Eur. Conf. Comput. Vis. (ECCV 2020) Part XV, LNCS 12360 . Springer, 2020, pp. 208–223. [43] K. Greff, F. Belletti, L. Beyer et al. , “Kubric: A scalable dataset generator,” in 2022 IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR) , 2022, pp. 3749–3761. [44] N. Karaev, I. Rocco, B. Graham, N. Neverova, A. Vedaldi, and C. Rup-precht, “DynamicStereo: Consistent dynamic depth from stereo videos,” in 2023 IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR) , 2023, pp. 13 229–13 239. [45] H. Ding, C. Liu, S. He, X. Jiang, P. H. S. Torr, and S. Bai, “MOSE: A new dataset for video object segmentation in complex scenes,” in 2023 IEEE/CVF Int. Conf. Comput. Vis. (ICCV) , 2023, pp. 20 224–20 234. [46] N. Xu, L. Yang, Y. Fan et al. , “YouTube-VOS: Sequence-to-sequence video object segmentation,” in 15th Eur. Conf. Comput. Vis. (ECCV 2018) Part V, LNCS 11209 . Springer, 2018, pp. 585–601. [47] L. Xiao, X. Yang, X. Lan, Y. Wang, and C. Xu, “Toward visual grounding: A survey,” IEEE Trans. Pattern Anal. Mach. Intell. (TPAMI) ,vol. 48, no. 3, pp. 2749–2771, 2025. 14 
+
+[48] A. Mittal, R. Soundararajan, and A. C. Bovik, “Making a “completely blind” image quality analyzer,” IEEE Signal Process. Lett. (LSP) ,vol. 20, no. 3, pp. 209–212, 2012. [49] E. Rublee, V. Rabaud, K. Konolige, and G. Bradski, “ORB: An efficient alternative to sift or surf,” in 2011 IEEE Int. Conf. Comput. Vis. (ICCV) .IEEE, 2011, pp. 2564–2571. [50] D. Comaniciu, V. Ramesh, and P. Meer, “Kernel-based object tracking,” 
+
+IEEE Trans. Pattern Anal. Mach. Intell. (TPAMI) , vol. 25, no. 5, pp. 564–577, 2003. [51] F. Li, T. Kim, A. Humayun, D. Tsai, and J. M. Rehg, “Video segmenta-tion by tracking many figure-ground segments,” in 2013 IEEE Int. Conf. Comput. Vis. (ICCV) , 2013, pp. 2192–2199. [52] P. Ochs, J. Malik, and T. Brox, “Segmentation of moving objects by long term video analysis,” IEEE Trans. Pattern Anal. Mach. Intell. (TPAMI) ,vol. 36, no. 6, pp. 1187–1200, 2013. [53] F. Perazzi, J. Pont-Tuset, B. McWilliams, L. Van Gool, M. Gross, and A. Sorkine-Hornung, “A benchmark dataset and evaluation methodology for video object segmentation,” in 2016 IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR) , 2016, pp. 724–732. [54] J. Pont-Tuset, F. Perazzi, S. Caelles, P. Arbel´ aez, A. Sorkine-Hornung, and L. Van Gool, “The 2017 DAVIS challenge on video object segmentation,” 2017. [Online]. Available: https://arxiv.org/abs/1704. 00675 [55] C. Yang, H. Lamdouar, E. Lu, A. Zisserman, and W. Xie, “Self-supervised video object segmentation by motion grouping,” in 2021 IEEE/CVF Int. Conf. Comput. Vis. (ICCV) , 2021, pp. 7177–7188. [56] E. Meunier and P. Bouthemy, “Unsupervised space-time network for temporally-consistent segmentation of multiple motions,” in 2023 IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR) , 2023, pp. 22 139–22 148. [57] X. Wang, I. Misra, Z. Zeng, R. Girdhar, and T. Darrell, “VideoCutLER: Surprisingly simple unsupervised video instance segmentation,” in 2024 IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR) , 2024, pp. 22 755–22 764. [58] S. Bai, Y. Cai, R. Chen et al. , “Qwen3-VL technical report,” 2025. [Online]. Available: https://arxiv.org/abs/2511.21631 [59] E. J. Hu, Y. Shen, P. Wallis et al. , “LoRA: Low-rank adaptation of large language models,” in 10th Int. Conf. Learn. Representations (ICLR 2022), Poster , 2022, pp. 1–13. [60] W. Guo, Z. Chen, S. Wang et al. , “Logic-in-Frames: Dynamic keyframe search via visual semantic-logical verification for long video understand-ing,” in Advances in Neural Information Processing Systems 38 Main Conf. (NeurIPS 2025) , 2025, pp. 137 870–137 903. [61] H. W. Kuhn, “The hungarian method for the assignment problem,” Nav. Res. Logistics Quart. , vol. 2, no. 1-2, pp. 83–97, 1955.

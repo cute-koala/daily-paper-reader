@@ -1,0 +1,3116 @@
+DEAL: Dense Multi-Modal Alignment of Frozen Unimodal Encoders
+Krishna Sri Ipsit Mantri1,2
+Huyen Vo3,4
+Isabel Valera3,4
+Zorah L¨ahner1,2
+1University of Bonn
+2Lamarr Institute for Machine Learning and Artificial Intelligence
+3Department of Computer Science, Saarland University
+4Max Planck Institute for Software Systems
+{kmantri,laehner}@uni-bonn.de, {vo,ivalera}@cs.uni-saarland.de
+Dense Alignment
+Modality A 
+     (spatial domain)
+Modality B
+DEAL
+Dense Alignment of Tokens
+Is B in A?
+How much in 
+each token of A?
+Soft segmentation of A using B
+or nothing, if it is absent
+Image and Text
+3D Scene and Text
+3D Scene and Image
+Encoder A
+Encoder B
+“the big sofa”
+“a sleeping dog”
+“every chair 
+in the room”
+“the pink pillow 
+on the left”
+Figure 1. Dense alignment with DEAL. DEAL aligns the tokens of a spatial modality with an input of a second modality while both
+encoders stay frozen. It predicts whether the second input is present and how much of it each token contains. The same design localizes
+text in images, text in 3D scenes, and images in 3D scenes. DEAL predicts an empty map when the query is absent from the input.
+Abstract
+Self-supervised learning on spatial modalities, such as
+images and 3D point clouds, produces token features that
+capture rich spatial structure.
+However, existing cross-
+modal alignment methods typically operate on whole in-
+puts, discarding fine-grained spatial information. We pro-
+pose DEAL, a framework for dense cross-modal alignment
+that preserves spatial structure while keeping pretrained en-
+coders frozen. DEAL maps tokens from both encoders into
+a shared space and models their interactions with a trans-
+former, explicitly accounting for the absence of semantic
+overlap. Trained with dense soft-segmentation supervision,
+it predicts the degree of overlap between each spatial token
+and the content described by the other modality. We evalu-
+ate DEAL across image, text, and 3D encoders on segmen-
+tation, 3D localization, and dense feature quality. Across
+eight benchmarks, DEAL improves average mIoU from 49.5
+to 54.6 over the strongest prior method , while retaining DI-
+NOv3’s neighborhood purity. Thus, DEAL allows for dense
+cross-modal alignment and improves localization while pre-
+serving spatial structure. Our project page is available at
+ipsitmantri.github.io/deal.
+1. Introduction
+Self-supervised learning (SSL) on spatial modalities, such
+as images [53, 67] and 3D point clouds [74], produces to-
+ken representations that capture rich spatial structure with-
+out labels.
+These representations transfer effectively to
+dense tasks, including segmentation [8, 28], depth estima-
+tion [22, 77], and correspondence [21], with little or no fine-
+tuning. Existing cross-modal alignment methods typically
+align whole inputs, such as images and captions, through
+contrastive learning [24, 58, 63, 84], leveraging large-scale
+multimodal datasets [10, 64, 66, 69]. However, aligning
+modalities at the level of whole inputs overlooks differences
+in the information they capture, potentially losing the fine-
+grained spatial structure of pretrained representations.
+Dense cross-modal alignment addresses this limitation
+1
+arXiv:2612.03913v1  [cs.CV]  2 Dec 2026
+
+
+but introduces new challenges:
+spatial annotations are
+scarce and costly [39, 44], while standard contrastive learn-
+ing can incorrectly treat semantically overlapping regions as
+negatives [5, 54, 83]. To bypass these challenges, existing
+methods derive dense predictions from globally aligned rep-
+resentations [50, 62, 93]. However, they rank tokens by sim-
+ilarity, selecting the closest match even when none would be
+correct. Thus, global alignment, whether directly or adapted
+for dense prediction, fails to fully exploit the spatial struc-
+ture captured by unimodal encoders [4, 42, 50, 59, 90].
+We address the loss of spatial information through dense
+cross-modal alignment of frozen pretrained encoders. Our
+goal is to explicitly localize the content described by one
+modality within another, while distinguishing semantic
+presence from localization to avoid spurious alignments
+when no matching region exists (Figure 1) and without the
+need for expensive fine-tuning of large foundation models.
+To this end, we propose DEAL, which projects tokens from
+both encoders into a shared space and models their inter-
+actions through a transformer.
+Trained with dense soft-
+segmentation supervision, DEAL predicts the degree of se-
+mantic overlap for each spatial token, including the absence
+of a match. Our framework supports both spatial and non-
+spatial modalities, enabling text-guided segmentation of im-
+ages and 3D point clouds, as well as image localization in
+3D scenes. Our contributions are:
+• We introduce DEAL, a dense cross-modal alignment
+framework that jointly models token interactions and
+explicitly separates semantic presence from localization
+through soft-segmentation supervision.
+• We show that dense alignment can preserve spatial struc-
+ture, thus improving performance: DEAL improves av-
+erage mIoU from 49.5 to 54.6 across eight benchmarks,
+while maintaining neighborhood purity of DINOv3.
+• We demonstrate the versatility of DEAL across ten com-
+binations of frozen image, text, and 3D encoders, span-
+ning open-vocabulary segmentation, image localization
+in 3D scenes, and semantic correspondence.
+2. Related Work
+Generalizable representations. Many image SSL methods
+optimize a global image embedding via contrastive learn-
+ing (CL) [12, 29] or negative-free self-distillation from a
+momentum teacher [8, 26]. Others learn at the local patch
+level via masked image modeling [30] or joint-embedding
+predictive architectures [1].
+DINOv2 and DINOv3 [53, 67] scale iBOT [94], which
+combines both levels, on curated data, yielding all-purpose
+features that transfer to dense tasks without fine-tuning the
+encoder. These features outperform those of text-aligned
+encoders [58, 70, 85], whose objective emphasizes image-
+level semantics over spatial detail.
+In 3D, Sonata [74] applies the same self-distillation
+DINOv3
+CLIP
+“white frisbee in girl hand
+and man without shirt”
+SigLIP2
+DEAL – Shared Token Space
+DEAL – Steered Tokens
+Figure 2. PCA of patch features as RGB. CLIP and SigLIP2
+show little object structure. DINOv3 and the shared token space of
+DEAL separate the people from the background but give all three
+the same color. The steered tokens separate the man without a shirt
+from the other two people, as the text query (top left) specifies.
+recipe to a point transformer [73], whose features likewise
+transfer to dense tasks with a frozen encoder.
+Volt [80]
+replaces this specialized backbone with a vanilla Trans-
+former, and Concerto [89] additionally trains the point en-
+coder to predict the features of a frozen image encoder.
+Self-supervised encoders thus provide spatially structured
+tokens for images and point clouds, but each encoder pro-
+duces them in its own feature space, aligned neither with
+text nor with encoders of other modalities.
+Multimodal alignment.
+Language-aligned
+vision
+models
+(VLMs)
+such
+as
+CLIP [58], ALIGN [32], and SigLIP [85] contrastively train
+image and text encoders on web-scale image-text pairs.
+Region- and patch-level variants [4, 50, 90] improve fine-
+grained understanding but still derive their supervision from
+captions, which do not state which tokens a phrase refers to
+and thus admit shortcuts [5, 54, 83].
+A second line of work reuses pretrained unimodal en-
+coders: LiT [84] trains a text encoder against a locked
+image encoder, ASIF [52] and [46] relate frozen encoders
+without training, and SAIL [86] learns lightweight align-
+ment layers between them, consistent with the observation
+that representations of different modalities converge with
+scale [31].
+dino.txt [34] and Talk2DINO [3] extend
+this idea to DINOv2 for dense prediction. These methods
+align whole inputs or map each token independently into a
+space shared with a global text embedding. DEAL instead
+keeps both encoders frozen, relates all tokens of both in-
+puts jointly, and trains with dense rather than caption-level
+supervision.
+Open-vocabulary segmentation. Existing methods differ
+mainly in how they supervise the relation between dense
+features and text. Training-free methods modify the dense
+features of CLIP [27, 37, 72, 93] or combine them with lo-
+calized DINO features [2, 38]. Caption-supervised meth-
+2
+
+
+ods align text embeddings with frozen DINO features us-
+ing image-caption pairs [3, 34, 81]. Another line of work
+trains on segmentation masks, typically from COCO [43],
+and fine-tunes CLIP or adds a segmentation decoder [13,
+25, 40, 75]. Most of these methods compute a per-pixel
+similarity map for each query, which has no notion of ab-
+sence: a query is always localized somewhere, even if it
+does not appear in the image. DEAL predicts query pres-
+ence separately from localization while keeping both en-
+coders frozen. Open-vocabulary 3D scene understand-
+ing. OpenScene [56] distills 2D per-pixel features of VLMs
+into a 3D encoder. PLA [18], RegionPLC [76], OV3D [33],
+and Mosaic3D [39] instead train 3D encoders on point-text
+pairs generated by 2D captioning and segmentation mod-
+els. 3D visual grounding localizes one [11] or multiple [87]
+objects described by a sentence. These methods train task-
+specific 3D encoders, while DEAL aligns a frozen self-
+supervised 3D encoder [74] with frozen text and image en-
+coders.
+Referring and concept segmentation. Referring expres-
+sion segmentation localizes the object that a phrase de-
+scribes [82] and typically fuses language into a fine-tuned
+visual encoder [78]. GRES [44] generalizes the task to ex-
+pressions that refer to multiple instances or to none, and
+SAM 3 [7] segments all instances of a noun phrase with a
+presence head that decouples recognition from localization.
+Both train or fine-tune the visual encoder on large annotated
+datasets. SteerViT [62] keeps a ViT frozen but inserts train-
+able cross-attention layers into it, so the text can change
+the intermediate features of the encoder. DEAL adopts the
+factorization into presence and overlap from SAM 3 but op-
+erates only on the output tokens of frozen encoders, which
+lets the same design apply to many modality combinations.
+3. Problem Statement
+In this paper, we consider the problem of locally aligning
+the representations of two frozen separately pretrained en-
+coders of two different modalities A and B. We assume
+that the encoders are transformer-based models and operate
+on the data by decomposing it into smaller chunks called
+“tokens”. We further assume that modality A exhibits spa-
+tial properties, for example an image or a 3D point cloud,
+and for modality B to have a finite vocabulary, like natu-
+ral language data. Formally, let ΦA and ΦB be two frozen,
+separately pretrained encoders for modalities A and B re-
+spectively. Each encoder maps an input a ∈A and b ∈B
+to a sequence of token features, defined as
+Xa := ΦA(a) = [x1
+a, x2
+a, · · · , xLA
+a ] ∈RLA×dA
+(1)
+Yb := ΦB(b) = [y1
+b, y2
+b, · · · , yLB
+b
+] ∈RLB×dB
+(2)
+where LA and LB are the number of tokens and dA and
+dB are feature dimensions. For example, a can be an im-
+age split into patches of 16 × 16 pixels, where each patch
+is flattened and linearly projected into one token [20], and b
+can be a sentence split into subword tokens [65]. Through-
+out this paper, we use the indices i ∈{1, · · · , LA} and
+j ∈{1, · · · , LB} for individual tokens in Xa and Yb, de-
+noted by xi
+a and yj
+b, respectively.
+Prior work shows that the token features of self-
+supervised foundation models for spatial modalities encode
+rich spatial structure.
+The leading principal components
+of the patch features of DINOv3 separate objects from the
+background [67], and the point features of Sonata behave
+the same way in 3D [74]. Models trained with global image-
+text alignment, such as CLIP [58] and SigLIP 2 [70], lack
+this structure in their patch features, as Figure 2 shows. Our
+goal is to align each token of a with b while preserving the
+structure of the frozen backbone, so that the aligned tokens
+still describe where things are in a. We now define dense
+alignment formally.
+Definition 3.1 (Dense Alignment of Representations).
+Given a pair of encoders ΦA and ΦB with token representa-
+tions Xa and Yb, we define dense alignment as the output
+Za ≜T(Xa, Yb) ∈RLA×d
+(3)
+of a function T that maps every token xi
+a to a new represen-
+tation zi
+a ∈Rd using information from Yb and the spatial
+structure inherent to A.
+We define dense alignment only for the tokens of a, be-
+cause our goal is to align representations at the level of indi-
+vidual tokens, such as the patches of an image, instead of at
+the level of whole inputs, such as an image and its caption.
+We learn T with dense supervision. Below, we first iden-
+tify the properties that T should have, and then describe the
+data that provides dense supervision.
+3.1. Desiderata for good alignment
+In this section we identify three desirable properties for a
+good dense alignment function T.
+(D1) The token representations Xa and Yb must be
+mapped into a shared token space for T to learn se-
+mantic relationships.
+(D2) T should not degrade the spatial structure of the
+features of ΦA.
+Prior work on cross-modal align-
+ment reports that aligning a spatial encoder with a
+second modality improves global recognition, but de-
+grades token-level feature quality [50, 57, 95]. SSL
+shows the same tension between global and dense ob-
+jectives [16, 67]. Dense alignment depends on this
+structure, because T must localize b in a. We there-
+fore require that the shared token space preserves the
+pairwise similarities among the original tokens, and
+that steering toward b does not destroy them.
+3
+
+
+(a) image a
+1 = {sheep}
+o1
+b1 = “right sheep”
+2 = {dog, sheep}
+o2
+b2 = “leftmost sheep
+and dog”
+3 = ∅
+o3 = 0
+b3 = “giraffe with
+head”
+(b) 3D scene a
+1 = {table}
+o1
+b1 = “the brown table
+is surrounded by
+chairs.”
+2 = {chair, office chair}
+o2
+b2 = “this black
+office chair is
+available.”
+3 = ∅
+o3 = 0
+b3 = “the edge of the
+table is occupied by a
+large tv.”
+0
+0.5
+1
+or
+Figure 3. Training sample
+ a, {(br, or, Cr)}R
+r=1
+
+from (a) gRe-
+fCOCO [44] and (b) Multi3DRefer [87]. or gives the fraction of
+each token of a that belongs to the objects that br describes, and
+Cr gives their classes. If br describes no object in a, then or = 0.
+(D3) T should learn the dense relationships between the
+individual tokens tokens xi
+a and yj
+b.
+Specifically,
+each token xi
+a of a should be steered using all the
+tokens {yj
+b}LB
+j=1 of b, as well as the remaining tokens
+{xk
+a}LA
+k=1, k̸=i of a to prevent shortcuts [5, 54]. For ex-
+ample, if two cars are present in an image, and the to-
+kens are steered towards “yellow car”, the alignment
+map should not only match the image tokens of both
+cars to the word “car”, but, by relating neighboring
+tokens, also bind “yellow” to the correct instance.
+3.2. Training data
+In this paper, we use dense supervision to learn the
+alignment function T.
+We assume that we can ex-
+tract the following information for each training sample
+ a, {(br, or, Cr)}R
+r=1
+
+, where for every a ∈A and each
+br ∈B describes a spatial region of a. The soft segmenta-
+tion map or ∈[0, 1]LA gives, for each token xi
+a, the fraction
+oi
+r of its pixels (or points) that fall inside the region that br
+describes. If br describes nothing in a, then or = 0. The set
+Cr contains the classes of the objects that br describes, taken
+from a finite set of classes. The number of inputs R ≥2 can
+differ between samples. Figure 3 shows a data sample.
+4. DEAL
+In this section, we describe the design of our method DEAL
+building on top of the notations introduced in Section 3. Our
+method has one component for each of the three properties
+in Section 3.1. First in Section 4.1, we explain how we learn
+a shared token space for dense alignment to be meaningful
+(D1), while preserving the quality of the localized features
+of a (D2). Next, in Section 4.2, we explain how our steer-
+ing transformer F jointly processes the tokens xi
+a of a and
+yj
+b of b in the shared space and models dense relationships
+between them (D3).
+Finally in Section 4.3, we show how we learn the align-
+ment function T using dense supervision data. Figure 4
+shows an overview of our method DEAL.
+4.1. Shared Token Space Learning
+In this section, we show how we map the tokens Xa and Yb
+to a shared token space (D1) before aligning them. After
+normalizing the token features of each modality channel-
+wise, we use separate linear projections to obtain ˜Xa ∈
+RLA×d and ˜Yb ∈RLB×d.
+˜Xa := Proj(X; WA) = XaW⊤
+A
+(4)
+˜Yb := Proj(Y; WB) = YbW⊤
+B
+(5)
+DEAL learns these projections using a supervised con-
+trastive loss [24, 35, 47, 63]. We organize a training batch
+as n samples
+ ap, (bpr, opr, Cpr)m
+r=1
+	n
+p=1 in Section 3.2,
+where we sample m of the R inputs of B for each ap. This
+gives an effective batch size of nm triplets (ap, bpr, opr).
+To use the dense supervision, we represent the region of
+ap that bpr describes by the average of the tokens of ap
+weighted by opr, and we represent bpr by its last token,
+xpr =
+ LA
+X
+i=1
+oi
+pr ˜xi
+ap
+!  LA
+X
+i=1
+oi
+pr
+!
+,
+ypr = ˜yLB
+bpr, (6)
+and ℓ2-normalize both. If bpr is absent from ap (opr =
+0), there is no region to pool, so xpr is undefined, but ypr
+remains well-defined and is used in the loss below.
+Loss Terms.
+Supervised CL [35] takes one element of the batch as
+an anchor and compares it with the other elements, which
+we call candidates.
+It requires a label for each anchor-
+candidate pair that says whether the candidate is a positive
+or a negative for the anchor. We index an anchor by (p, r)
+and a candidate by (q, s), and we label each pair (xpr, yqs)
+by the rules in Table A.3. Intuitively, a candidate is a pos-
+itive if it describes the same region of ap as the anchor, or
+if it is the same input of B as the anchor, present in another
+input of A. A candidate is a negative if it describes objects
+of different classes, or if it is absent from ap.
+We leave all other pairs unlabeled, because their relation-
+ship is unclear. For example, two descriptions of objects of
+the same class may or may not refer to the same object.
+Let Ppr and Npr denote the sets of positive and negative
+candidates of the anchor xpr. The supervised contrastive
+loss of this anchor is
+ℓNCE(xpr) = −log
+P
+yqs∈Ppr exp(x⊤
+pryqs/τ)
+P
+yqs∈Ppr∪Npr exp(x⊤
+pryqs/τ), (7)
+where τ is the temperature. For an anchor yqs with oqs̸ = 0,
+we define ℓNCE(yqs) symmetrically, with the candidates
+4
+
+
+Linear
+Linear
+Steering
+Transformer
+Frozen
+Trainable
+Figure 4. Overview of DEAL for one input br of a training sample
+ a, {(br, or, Cr)}R
+r=1
+
+. We omit the batch index p. The frozen encoders
+ΦA and ΦB produce the tokens Xa and Ybr, which linear projections map to the shared token space as ˜Xa and ˜Ybr (Section 4.1). The
+steering transformer F takes ˜Xa + P, ˜Ybr, and the modality tokens ρA and ρB, and returns Za and the last token zbr (Section 4.2). We
+discard the outputs at the positions of the modality tokens (grey). From Za and zbr, hovl predicts the overlap logits ˆωr and hpres predicts
+the presence logit ˆπr, which give the soft segmentation ˆoi
+r = σ(ˆπr) σ(ˆωi
+r) (Section 4.3).
+xpr. Let Ax = {xpr : opr̸ = 0} and Ay = {yqs : oqs̸ =
+0} denote the sets of anchors. The alignment loss averages
+over both sets, as
+Lalign =
+P
+xpr∈Ax
+ℓNCE(xpr)
+2|Ax|
++
+P
+ypr∈Ay
+ℓNCE(ypr)
+2|Ay|
+(8)
+While Lalign drives ˜Xa for cross-modal alignment, it can
+degrade the quality of the localized features of a [5, 50, 54].
+We therefore regularize the projection of modality A with
+Gram anchoring [67], which preserves the pairwise similar-
+ity structure between tokens of a in Xa (D2).
+Let X′
+a and ˜X′
+a denote Xa and ˜Xa with each token ℓ2-
+normalized. The Gram anchoring loss of a, averaged over
+the batch, is
+Lgram =
+1
+nL2
+A
+n
+X
+p=1
+ ˜X′
+ap( ˜X′
+ap)⊤−X′
+ap(X′
+ap)⊤2
+F . (9)
+4.2. Steering Transformer
+In this section, we explain how DEAL uses a transformer
+model [71] to learn the dense relationships (D3) between the
+tokens from the shared token space ˜Xa and ˜Ybr. We use an
+encoder-only transformer F [17], which we call the steering
+transformer that maps the combined sequence of ˜Xa and
+˜Ybr to a densely aligned sequence of representations Za ∈
+RLA×d and Zbr ∈RLB×d, denoted as
+[Za; zρA; Zbr; zρB] = F([ ˜Xa + P; ρA; ˜Ybr; ρB]),
+where [ · ; · ] denotes concatenation along the sequence
+length, P ∈RLA×d are sinusoidal positional encodings on
+the spatial locations of tokens of a, and ρA, ρB ∈R1×d are
+learnable modality tokens [16, 36], and zρA, zρB ∈R1×d
+are their outputs. We use fixed positional encodings for
+modality A because of our assumption in Section 3 that do-
+main A has spatial properties like pixel grid of images or
+voxel grid of 3D point clouds. To train the steering trans-
+former F using dense supervision, we discard the outputs of
+the modality tokens zρA, zρB and use the aligned token rep-
+resentations Za = {zi
+a}LA
+i=1 and the last token zbr ≜ZLB
+br .
+As defined in Definition 3.1, we use Za for downstream
+tasks that utilize dense aligned features. In the next section,
+we explain the training procedure.
+4.3. Training Procedure
+In this section we describe training DEAL using soft seg-
+mentation as the learning task. In this task, we predict, for
+each token of a ∈A, the fraction of its pixels (or points)
+that overlap with the segmentation mask that br ∈B speci-
+fies. Following SAM 3 [7], we split this prediction into two
+quantities ˆπr ∈R and ˆωr ∈RLA respectively as follows:
+(i) whether br indicates any region in a at all, based on
+the criterion opr̸ = 0, and
+(ii) given that br is present in a, the fraction of the pix-
+els (or points) of each token xi
+a that overlap with the
+mask, indicated by ωi
+r.
+Since the overlap is zero whenever br is absent from a, by
+the law of total probability, the soft segmentation of a token
+xi
+a specified by br can be written as
+ˆoi
+r = σ(ˆπr) σ(ˆωi
+r),
+(10)
+where σ(·) is the logistic function.
+In DEAL, the presence ˆπr and overlap ˆωi
+r are predicted
+using separate MLP heads denoted for i = 1, . . . , LA as
+ˆπr = hpres
+ Za, zbr
+
+,
+ˆωi
+r = hovl
+ zi
+a, zbr
+
+.
+(11)
+We train hpres and hovl with separate objectives. Let
+gpr = 1[opr̸ = 0] indicate whether bpr specifies a non-
+empty mask in ap in a training batch. The objective for
+hpres has two components:
+(i) Presence classification. For each sample (ap, bpr, opr),
+5
+
+
+we predict gpr with the binary cross-entropy loss
+Lcls =
+1
+nm
+n
+X
+p=1
+m
+X
+r=1
+BCE
+ σ(ˆπpr), gpr
+
+(12)
+(ii) Presence ranking. To prevent the model from predict-
+ing presence from ap alone [5, 54], we require that a posi-
+tive pair has a higher presence logit than a negative pair. For
+samples (ap, bpr, opr) and (ap, bps, ops) with gpr = 1 and
+gps = 0, we use the pairwise logistic ranking loss
+ℓrank(ap) =
+m
+P
+r=1
+m
+P
+s=1
+gpr(1 −gps) softplus(ˆπps −ˆπpr)
+m
+P
+r=1
+m
+P
+s=1
+gpr(1 −gps)
+,
+Lrank = 1
+n
+n
+X
+p=1
+ℓrank(ap)
+(13)
+For hovl, we train only on positive samples (gpr = 1),
+since it models the overlap conditioned on presence. For
+each token i, we regress the fractional overlap oi
+ab with
+Lovl =
+nP
+p=1
+m
+P
+r=1
+gpr
+1
+LA
+LA
+P
+i=1
+BCE
+ σ(ˆωi
+pr), oi
+pr
+
+Pn
+p=1
+Pm
+r=1 gpr
+,
+(14)
+The total loss is
+Ltotal = λalignLalign + λgramLgram
++ λclsLcls + λrankLrank + λovlLovl,
+(15)
+where λ• are scalar weights.
+4.4. Extending DEAL to Spatial Modalities
+We now let B have spatial properties, with Sonata [74] as
+ΦA and DINOv3 [67] as ΦB, so that a is the point cloud of
+an indoor scan and b is an image. Only the training data,
+the labels of the contrastive loss, the pooled token of b, and
+the positional encodings change. Each br is an RGB frame
+of ScanNet [15], and oi
+r is the fraction of the points of xi
+a
+visible in br, computed from the camera pose, intrinsics,
+and depth map.
+A frame of another scan has or = 0.
+A training sample is therefore
+ a, {(br, or)}R
+r=1
+
+. With-
+out the classes Cr, we label a pair of frames by the IoU of
+the tokens of ap visible in each (Table C.2). Two frames
+of the same scan are positives if IoU ≥δ, negatives if
+IoU = 0, and unlabeled otherwise. A frame of another scan
+is a negative. We represent b by the [CLS] token, which
+DINOv3 trains to represent the whole image. We add 2D
+sinusoidal positional encodings PB ∈RLB×d to the image
+patch tokens but not to [CLS], so the input of F becomes
+ ˜Xa + P; ρA; ˜Ybr + PB; ρB
+
+. More in Appendix C.
+5. Experiments
+In this section, we apply DEAL to frozen image, text, and
+3D point cloud encoders. We answer the following ques-
+tions based on the desiderata (D1)-(D3):
+(D1) Can two frozen, separately pretrained encoders of dif-
+ferent modalities and without paired data, be brought
+into a common token space?
+(D2) Does dense alignment preserve the structure that
+makes the frozen spatial encoder valuable?
+(D3) Does relating all tokens jointly localize b in a more
+accurately than comparing them independently?
+Together, these questions test whether DEAL achieves the
+dense alignment of Definition 3.1. We answer them with
+open-vocabulary segmentation (OVS) (Section 5.1, 5.2),
+feature localization quality (Section 5.3), followed by ab-
+lations (Section 5.4) and qualitative results (Section 5.5).
+Common Setup. All experiments use the same design for
+DEAL and differ only in the encoders, the training data,
+and the width of the steering transformer. We keep both en-
+coders frozen and train DEAL in two stages. First, we train
+only the projections WA and WB with Lalign and Lgram,
+so that the steering transformer starts from a shared token
+space. Then, we train all components with Ltotal (Equa-
+tion (15)). More details are in Appendix A.
+5.1. Open Vocabulary Segmentation of Images
+In this task, a model assigns one class of a fixed set of
+classes to every pixel of an image. Open-vocabulary seg-
+mentation names the classes as text at test time. We report
+the mean intersection over union (mIoU) over the classes.
+Setup. We align images with text, using DINOv2 [53] and
+DINOv3 [67] as ΦA.
+As ΦB, we use RoBERTa-L [45]
+and Qwen3-Embedding [88], trained on text alone, and
+the CLIP text encoder [58], trained on image-text pairs.
+We train on gRefCOCO [44] and SA-Co/Gold [7] (Ap-
+pendix A), and we assign each pixel the class with the high-
+est soft segmentation probability ˆoi
+r. Wherever applicable, a
+pixel is assigned as background if no class reaches ˆoi
+r ≥0.5.
+Datasets.
+We evaluate on six semantic segmentation
+benchmarks, namely VOC [23], Pascal Context [49],
+COCO-Stuff [6], COCO-Object [6], Cityscapes [14] and
+ADE20K [91, 92]. VOC and Context each have two set-
+tings, one with background class (V21, C60) and one with-
+out (V20, C59). The background class is harder to predict,
+because it has no description of its own and covers every-
+thing that the class names leave out. More in Appendix A.1.
+Baselines.
+We compare against training-free CLIP meth-
+ods [27, 37, 72, 93], methods that combine DINO with
+CLIP [2, 38], and methods that train a DINO-text align-
+ment [3, 34, 81] (Appendix A.2). All methods use sliding-
+window inference (Appendix A.3) and different encoders if
+6
+
+
+Method
+Visual Encoder
+Text Encoder
+V20 V21 Object C59 C60 Stuff City ADE Avg
+MaskCLIP [93]
+CLIP
+CLIP
+29.4 23.3
+7.2
+12.4 11.7
+8.8
+11.5
+7.2
+13.9
+SCLIP [72]
+CLIP
+CLIP
+70.6 44.0
+26.9
+25.2 22.3
+17.6
+21.3
+10.9
+29.9
+ClearCLIP [37]
+CLIP
+CLIP
+80.0
+-
+-
+29.6
+-
+19.9
+27.9
+15.0
+-
+NACLIP [27]
+CLIP
+CLIP
+78.7 52.2
+29.9
+32.1 28.7
+21.4
+31.4
+17.3
+36.5
+dino.txt [34]
+DINOv2(reg)
+Custom
+62.1
+-
+-
+30.9
+-
+20.9
+32.1
+20.6
+-
+FreeDA [2]
+DINOv2
+CLIP
+71.8 44.9
+24.6
+35.4 31.1
+24.2
+32.3
+19.4
+35.5
+FreeDA [2]
+CLIP+DINOv2
+CLIP
+85.7 44.1
+33.9
+39.7 34.8
+26.3
+33.6
+21.4
+39.9
+ProxyCLIP [38]
+CLIP+DINOv2(reg)
+CLIP
+85.2 56.6
+36.7
+36.2 33.0
+24.6
+35.2
+21.6
+41.1
+ProxyCLIP [38]
+CLIP+DINOv3
+CLIP
+84.2 63.2
+39.5
+40.1 37.7
+27.0
+35.7
+20.5
+43.5
+ProxyCLIP [38]
+CLIP+DINO
+CLIP
+83.2 60.6
+39.2
+37.7 34.5
+25.6
+40.1
+22.6
+42.9
+Talk2DINO [3]
+DINOv2(reg)
+CLIP
+87.1 60.1
+37.6
+39.1 34.2
+27.0
+35.8
+21.1
+42.8
+Talk2DINO [3]
+DINOv3
+CLIP
+87.7 65.9
+48.6
+43.0 37.9
+32.6
+40.8
+24.2
+47.6
+dino.txt [34, 67]
+DINOv3
+Custom
+90.3
+-
+-
+34.1
+-
+26.0
+36.9
+24.7
+-
+DINOde [81]
+DINOv3
+OpenCLIP
+91.1 69.2
+48.0
+44.5 40.7
+31.6
+45.4
+25.4
+49.5
+DEAL
+DINOv2
+RoBERTa-L
+96.5 83.8
+62.6
+41.8 36.9
+28.9
+37.8
+17.7
+50.8
+DEAL
+DINOv3
+RoBERTa-L
+96.8 85.3
+65.1
+42.8 37.4
+30.9
+44.8
+19.7
+52.9
+DEAL
+DINOv2
+Qwen-Emb
+96.6 84.4
+63.4
+42.2 39.3
+33.1
+43.4
+21.7
+53.0
+DEAL
+DINOv3
+Qwen-Emb
+96.8 85.1
+65.6
+42.6 38.1
+33.4
+41.5
+21.0
+53.0
+DEAL
+DINOv2
+CLIP
+96.4 83.5
+63.0
+42.9 39.2
+33.4
+38.6
+21.0
+52.3
+DEAL
+DINOv3
+CLIP
+96.8 84.5
+64.8
+46.4 41.6
+35.3
+44.6
+23.2
+54.6
+Table 1. OVS of Images. mIoU with ViT-L image encoders, sliding-window inference. Best and 2nd best are highlighted.
+applicable. All baselines score each image token against
+the text embedding by similarity and keep the best match.
+There exists no prior work with frozen encoders trained on
+gRefCOCO for this task or making separate predictions, so
+this is the closest comparison.
+Results. Table 1 shows that our flexible DEAL framework
+outperforms the strongest baseline, DINOde [81], in aver-
+age mIoU (D1), even with text encoders that lack prior vi-
+sion alignment ([45, 88]). For the challenging case of back-
+ground class prediction (change from V20 to V21), DEAL
+looses significantly less performance than any other base-
+line due to the presence prediction which discards absent
+classes (Figure D.1) (D3). We report the general perfor-
+mance of our presence predictor in Table D.3. Cityscapes
+and ADE20K are especially challenging for our method due
+to thin objects that receive low soft-segmentation scores
+due to low coverage of a token (e.g. “poles”), and near-
+synonymous labels like “seat” and “chair”.
+Our results
+are competitive nevertheless, examples can be seen in Ap-
+pendix E. Overall, we observe two trends. First, for a fixed
+visual encoder, a stronger text encoder yields better dense
+alignment (Qwen-Emb over RoBERTa-L), and a text-image
+encoder (CLIP) improves it further. Second, for a fixed text
+encoder, a stronger image encoder (DINOv3) yields bet-
+ter dense alignment compared to a weaker one (DINOv2),
+which matches our goal of preserving the feature quality of
+the backbone (D2).
+5.2. Open-Vocabulary Segmentation of 3D Scenes
+This task is comparable to Section 5.1 but assigns classes to
+3D points instead of pixels. More details about the imple-
+mentation, datasets and competitors are in Appendix B.
+Setup & Baselines. We align 3D point clouds with text,
+using Sonata [74] as ΦA and the Recap-CLIP text en-
+coder [41] as ΦB. Each token is a 10 cm cube of the scene,
+and its positional encoding encodes the center of the cube.
+We train on ScanNet [15] scenes with the descriptions of
+Multi3DRefer [87], each of which refers to zero, one, or
+several objects. We compare against methods that distill
+2D vision-language features into a 3D encoder [56] and
+methods that train a 3D encoder on captions from 2D mod-
+els [18, 33, 39, 76] (Appendix B.1).
+Results. DEAL has the highest f-mIoU on three of the four
+datasets (Table 2), although its 3D encoder is frozen and
+pretrained on point clouds alone. On ScanNet200 and Mat-
+terport3D, DEAL has a higher f-mIoU but a lower f-mAcc
+than Mosaic3D [39]. The presence head causes this trade-
+off by removing every point of a class it predicts as absent.
+This reduces wrong assignments but mislabels points when-
+ever the presence is wrong. The architecture and losses are
+those of text-image alignment, so the entire pipeline gener-
+alizes to a second modality.
+5.3. Spatial Structure of Aligned Tokens
+In Table 3, we measure the spatial structure of token fea-
+tures {xi
+a}LA
+i=1 with neighborhood purity (NP@k), by com-
+puting the fraction of k-nearest neighbors of xi
+a that have
+7
+
+
+Image
+Ground Truth
+dino.txt
+DINOde
+DEAL
+2D
+Scene
+Ground Truth
+Mosaic3D
+DEAL
+DEAL, image query
+3D
+Figure 5. Qualitative comparison on images (top) and 3D scenes (bottom). On images, dino.txt [34, 67] and DINOde [81] assign the
+tracks and the overhead line structures to the train, whereas DEAL segments only the train. On ScanNet [15], Mosaic3D [39] assigns part
+of the right cabinet to a wrong class whereas DEAL labels the cabinet correctly. Points without a ScanNet20 [15] annotation keep their
+original colors in the ground truth. In the last panel, DEAL localizes in the scene (red) the region shown in the query image (inset).
+ScanNet20 [15]
+ScanNet++ [79]
+Matterport3D [9]
+ScanNet200 [61]
+Method
+mIoU
+mAcc
+mIoU
+mAcc
+mIoU
+mAcc
+mIoU
+mAcc
+OpenScene-3D† [56]
+57.5
+72.4
+8.8
+14.7
+5.7
+10.7
+6.4
+12.2
+PLA [18]
+19.1
+41.5
+-
+-
+-
+-
+1.8
+3.1
+RegionPLC♭[76]
+55.6
+76.3
+11.3
+20.1
+6.2
+13.3
+9.2
+16.4
+OV3D [33]
+64.0
+76.3
+-
+-
+-
+-
+8.7
+-
+Mosaic3D [39]
+65.0
+82.5
+16.2
+27.1
+8.6
+17.8
+13.0
+24.5
+DEAL (Sonata [74])
+74.4
+84.8
+12.6
+20.9
+10.0
+16.5
+14.7
+21.1
+Table 2. OVS of 3D scenes. All methods use ScanNet and Recap-
+CLIP. †Official checkpoint. ♭Reproduced by Mosaic3D. 1st, 2nd.
+Method
+V21
+Stuff
+Frozen SSL
+DINOv3 [67] ΦA
+0.952
+0.932
+Caption-level Supervision
+CLIP [58]
+0.814
+0.791
+SigLIP2 [70]
+0.711
+0.723
+dino.txt [34, 67]
+0.941
+0.914
+Dense Supervision
+DEAL, shared token space ˜Xa
+0.953
+0.931
+DEAL, steered tokens Za
+0.951
+0.932
+Table 3. Neighborhood purity (NP@10), measuring the spatial
+structure of token features. Best and 2nd best are highlighted.
+the same ground-truth segmentation label. We compute this
+fraction for every token of a given image, and report the av-
+erage on Pascal VOC [23] and COCO-Stuff [6]. We observe
+that the features in our shared token space ˜Xa and steered
+tokens Za of DEAL semantically and spatially agree with
+ground truth labels on each dataset similar to the frozen
+backbone ΦA (DINOv3), while methods with caption-level
+supervision degrade their spatial structure (D2).
+5.4. Ablations
+We ablate the loss terms of Equation (15) in the DINOv3
+and CLIP setting in Table 4. Without a learned shared to-
+ken space using Lalign, the steering transformer alone has
+to relate the tokens of both encoders, resulting an average
+relative performance degredation by 13.9% (D1). We fur-
+ther observe that the Gram regularizer is effective when
+Lalign is used (D2). Lrank plays a significant role when
+OVS labels have frequently co-occuring classes like “road”
+and “traffic sign” in Cityscapes dataset (D3). We notice
+that the performance drop of DEAL concentrates around
+the above categories, due to learning shortcuts from im-
+ages alone [5, 54, 83]. Appendix D further ablates the posi-
+tional encodings, the two-stage training, and dense against
+caption-level supervision, and design of presence detection.
+5.5. Qualitative Results
+Figure 5 shows one example for each of our three settings.
+On the image, dino.txt [34] and DINOde [81] assign the
+tracks and the overhead lines to the train. A train appears
+on tracks and under overhead lines in most images, and
+a caption does not state which tokens belong to the train,
+so caption-level supervision [5, 54, 83] can align the word
+“train” with all three. DEAL trains with dense supervision
+and assigns only the tokens of the train (D3). On the 3D
+scene, Mosaic3D [39] assigns parts of a cabinet to wrong
+classes, and DEAL labels the cabinet correctly. With an im-
+age as b (Section 4.4), DEAL localizes the part of the scene
+that is visible in the image. More examples in Appendix E.
+6. Conclusion
+We presented DEAL, a framework for dense cross-modal
+alignment of frozen, separately pretrained encoders. DEAL
+projects tokens of both encoders into a learned, shared
+space, where they are related with a transformer, and pre-
+dicts whether the content of the descriptive modality is even
+present in the other before predicting the localization. The
+same design can align text with images and 3D point clouds,
+8
+
+
+Objective
+C59
+C60
+Stuff
+City
+ADE
+Ltotal
+46.4
+41.6
+35.3
+44.6
+23.2
+w/o Lalign
+41.3
+37.2
+34.0
+31.9
+19.6
+w/o Lalign, Lgram
+41.1
+36.9
+34.1
+35.3
+19.7
+w/o Lgram
+44.3
+40.2
+35.1
+43.2
+22.3
+w/o Lrank
+45.7
+41.5
+35.1
+39.7
+22.4
+Table 4. Ablation of the loss terms of Equation (15), with DI-
+NOv3 and CLIP. Best and 2nd best results are highlighted.
+as well as images to 3D scenes. Relating all tokens while
+preserving their spatial structure enables DEAL to outper-
+form approaches relying solely on global text embeddings
+and accurately detect when an expression has no correspon-
+dence in the input; a case where most alignment methods
+struggle. These results show that frozen encoders can be ef-
+fectively aligned without sacrificing feature structures that
+are specific to each modality and not necessarily shared.
+Limitations.
+Our
+method
+requires
+a
+dense
+soft-
+segmentation as supervision, which is not as readily avail-
+able as image-caption pairs. Learning from weaker supervi-
+sion is a promising direction for future work, but solutions
+may depend more heavily on the chosen modalities.
+LLM Usage Statement
+The authors used LLMs like Claude Opus and ChatGPT for
+writing, grammatical, and programming assistance, arrang-
+ing figures using tikz, LATEX formatting, and assistance in
+identifying relevant literature. However, the authors did not
+use fully autonomous LLM agents to produce the research
+idea or to conduct the experiments. The authors verified ev-
+ery piece of work and take full responsibility of the content.
+Acknowledgements
+This work has been partially supported by the project
+“Society-Aware Machine Learning: The paradigm shift de-
+manded by society to trust machine learning,” funded by
+the European Union and led by Isabel Valera (ERC-2021-
+STG, SAML, 101040177). Huyen Vo also acknowledges
+her membership in the CS@Max Planck doctoral program.
+Views and opinions expressed are, however, those of the
+author(s) only and do not necessarily reflect those of the
+European Union or the European Research Council Execu-
+tive Agency. Neither the European Union nor the granting
+authority can be held responsible for them. Zorah L¨ahner
+is supported by the DFG Sachbeihilfe grant LA 5191/2-1.
+Ipsit Mantri thanks Daniele Baieri for his feedback and sug-
+gestions on the figures and qualitative results, and for dis-
+cussions on the background of 3D point cloud encoders.
+References
+[1] Mahmoud Assran, Quentin Duval, Ishan Misra, Piotr Bo-
+janowski, Pascal Vincent, Michael Rabbat, Yann LeCun, and
+Nicolas Ballas. Self-supervised learning from images with
+a joint-embedding predictive architecture. In CVPR, pages
+15619–15629. IEEE, 2023. 2, 7
+[2] Luca Barsellotti,
+Roberto Amoroso,
+Marcella Cornia,
+Lorenzo Baraldi, and Rita Cucchiara. Training-free open-
+vocabulary segmentation with offline diffusion-augmented
+prototype generation.
+In CVPR, pages 3689–3698. IEEE,
+2024. 2, 6, 7, 4
+[3] Luca Barsellotti, Lorenzo Bianchi, Nicola Messina, Fabio
+Carrara, Marcella Cornia, Lorenzo Baraldi, Fabrizio Falchi,
+and Rita Cucchiara.
+Talking to dino:
+Bridging self-
+supervised vision backbones with language for open-
+vocabulary segmentation.
+In ICCV, pages 22025–22035.
+IEEE, 2025. 2, 3, 6, 7, 4
+[4] Ioana Bica, Anastasija Ilic, Matthias Bauer, Goker Erdogan,
+Matko Boˇsnjak, Christos Kaplanis, Alexey A. Gritsenko,
+Matthias Minderer, Charles Blundell, Razvan Pascanu, and
+Jovana Mitrovic. Improving fine-grained understanding in
+image-text pre-training. In ICML, pages 3974–3995. PMLR,
+2024. 2
+[5] Maurits Bleeker, Mariya Hendriksen, Andrew Yates, and
+Maarten de Rijke. Demonstrating and reducing shortcuts in
+vision-language representation learning. TMLR, 2024. 2, 4,
+5, 6, 8, 7
+[6] Holger Caesar, Jasper Uijlings, and Vittorio Ferrari. Coco-
+stuff: Thing and stuff classes in context. In CVPR, pages
+1209–1218. IEEE, 2018. 6, 8, 2, 3
+[7] Nicolas Carion, Laura Gustafson, Yuan-Ting Hu, Shoub-
+hik Debnath, Ronghang Hu, Didac Suris Coll-Vinent, Chai-
+tanya Ryali, Kalyan Vasudev Alwala, Haitham Khedr, An-
+drew Huang, et al. Sam 3: Segment anything with concepts.
+In ICLR, 2026. 3, 5, 6, 1
+[8] Mathilde Caron, Hugo Touvron, Ishan Misra, Herv´e J´egou,
+Julien Mairal, Piotr Bojanowski, and Armand Joulin. Emerg-
+ing properties in self-supervised vision transformers.
+In
+ICCV, pages 9630–9640. IEEE, 2021. 1, 2
+[9] Angel Chang, Angela Dai, Thomas Funkhouser, Maciej Hal-
+ber, Matthias Niessner, Manolis Savva, Shuran Song, Andy
+Zeng, and Yinda Zhang. Matterport3D: Learning from RGB-
+D data in indoor environments. International Conference on
+3D Vision (3DV), 2017. 8, 6, 13
+[10] Soravit Changpinyo, Piyush Sharma, Nan Ding, and Radu
+Soricut. Conceptual 12m: Pushing web-scale image-text pre-
+training to recognize long-tail visual concepts.
+In CVPR,
+pages 3557–3567. IEEE, 2021. 1
+[11] Dave Zhenyu Chen, Angel X. Chang, and Matthias Nießner.
+ScanRefer: 3D object localization in RGB-D scans using
+natural language. In ECCV, pages 202–221. Springer, 2020.
+3
+[12] Ting Chen, Simon Kornblith, Mohammad Norouzi, and Ge-
+offrey Hinton. A simple framework for contrastive learn-
+ing of visual representations. In ICML, pages 1597–1607.
+PmLR, 2020. 2
+[13] Seokju Cho, Heeseong Shin, Sunghwan Hong, Anurag
+Arnab, Paul Hongsuck Seo, and Seungryong Kim. Cat-seg:
+Cost aggregation for open-vocabulary semantic segmenta-
+tion. In CVPR, pages 4113–4123. IEEE, 2024. 3
+9
+
+
+[14] Marius Cordts, Mohamed Omran, Sebastian Ramos, Timo
+Rehfeld,
+Markus Enzweiler,
+Rodrigo Benenson,
+Uwe
+Franke, Stefan Roth, and Bernt Schiele.
+The cityscapes
+dataset for semantic urban scene understanding. In CVPR,
+pages 3213–3223, 2016. 6, 3
+[15] Angela Dai, Angel X Chang, Manolis Savva, Maciej Hal-
+ber, Thomas Funkhouser, and Matthias Nießner. Scannet:
+Richly-annotated 3d reconstructions of indoor scenes.
+In
+CVPR, pages 2432–2443. IEEE, 2017. 6, 7, 8, 4, 13
+[16] Timoth´ee Darcet, Maxime Oquab, Julien Mairal, and Piotr
+Bojanowski. Vision transformers need registers. In ICLR,
+2024. 3, 5
+[17] Jacob Devlin, Ming-Wei Chang, Kenton Lee, and Kristina
+Toutanova. Bert: Pre-training of deep bidirectional trans-
+formers for language understanding. In NAACL-HLT, pages
+4171–4186, 2019. 5
+[18] Runyu Ding, Jihan Yang, Chuhui Xue, Wenqing Zhang,
+Song Bai, and Xiaojuan Qi.
+Pla: Language-driven open-
+vocabulary 3d scene understanding. In CVPR, pages 7010–
+7019, 2023. 3, 7, 8
+[19] Runyu Ding, Jihan Yang, Chuhui Xue, Wenqing Zhang,
+Song Bai, and Xiaojuan Qi. PLA: Language-driven open-
+vocabulary 3D scene understanding. In CVPR, pages 7010–
+7019, 2023. 5
+[20] Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov,
+Dirk Weissenborn, Xiaohua Zhai, Thomas Unterthiner,
+Mostafa Dehghani, Matthias Minderer, Georg Heigold, Syl-
+vain Gelly, Jakob Uszkoreit, and Neil Houlsby. An image is
+worth 16x16 words: Transformers for image recognition at
+scale. In ICLR, 2021. 3
+[21] Johan
+Edstedt,
+Qiyu
+Sun,
+Georg
+B¨okman,
+M˚arten
+Wadenb¨ack, and Michael Felsberg. Roma: Robust dense fea-
+ture matching. In CVPR, pages 19790–19800. IEEE, 2024.
+1
+[22] Mohamed El Banani, Amit Raj, Kevis-Kokitsi Maninis, Ab-
+hishek Kar, Yuanzhen Li, Michael Rubinstein, Deqing Sun,
+Leonidas Guibas, Justin Johnson, and Varun Jampani. Prob-
+ing the 3d awareness of visual foundation models. In CVPR,
+pages 21795–21806. IEEE, 2024. 1
+[23] Mark Everingham, SM Ali Eslami, Luc Van Gool, Christo-
+pher KI Williams, John Winn, and Andrew Zisserman. The
+pascal visual object classes challenge: A retrospective. Inter-
+national Journal of Computer Vision, 111(1):98–136, 2015.
+6, 8, 3
+[24] Nicholas Frosst, Nicolas Papernot, and Geoffrey Hinton. An-
+alyzing and improving representations with the soft nearest
+neighbor loss. In ICML, pages 2012–2020. PMLR, 2019. 1,
+4
+[25] Golnaz Ghiasi, Xiuye Gu, Yin Cui, and Tsung-Yi Lin. Scal-
+ing open-vocabulary image segmentation with image-level
+labels. In ECCV, pages 540–557. Springer, 2022. 3
+[26] Jean-Bastien Grill, Florian Strub, Florent Altch´e, Corentin
+Tallec, Pierre Richemond, Elena Buchatskaya, Carl Doersch,
+Bernardo Avila Pires, Zhaohan Guo, Mohammad Ghesh-
+laghi Azar, et al.
+Bootstrap your own latent-a new ap-
+proach to self-supervised learning.
+NeurIPS, 33:21271–
+21284, 2020. 2
+[27] Sina Hajimiri, Ismail Ben Ayed, and Jose Dolz. Pay attention
+to your neighbours: Training-free open-vocabulary semantic
+segmentation. In WACV, pages 5061–5071, 2025. 2, 6, 7, 4
+[28] Mark Hamilton, Zhoutong Zhang, Bharath Hariharan, Noah
+Snavely, and William T. Freeman. Unsupervised semantic
+segmentation by distilling feature correspondences. In ICLR,
+2022. 1
+[29] Kaiming He, Haoqi Fan, Yuxin Wu, Saining Xie, and Ross
+Girshick. Momentum contrast for unsupervised visual repre-
+sentation learning. In CVPR, pages 9726–9735. IEEE, 2020.
+2
+[30] Kaiming He, Xinlei Chen, Saining Xie, Yanghao Li, Piotr
+Doll´ar, and Ross Girshick. Masked autoencoders are scalable
+vision learners. In CVPR, pages 15979–15988. IEEE, 2022.
+2
+[31] Minyoung Huh, Brian Cheung, Tongzhou Wang, and Phillip
+Isola. Position: The platonic representation hypothesis. In
+ICML, 2024. 2
+[32] Chao Jia, Yinfei Yang, Ye Xia, Yi-Ting Chen, Zarana Parekh,
+Hieu Pham, Quoc Le, Yun-Hsuan Sung, Zhen Li, and Tom
+Duerig. Scaling up visual and vision-language representation
+learning with noisy text supervision. In ICML, pages 4904–
+4916. PMLR, 2021. 2
+[33] Li Jiang, Shaoshuai Shi, and Bernt Schiele. Open-vocabulary
+3d semantic segmentation with foundation models. In CVPR,
+pages 21284–21294, 2024. 3, 7, 8, 5
+[34] Cijo Jose, Th´eo Moutakanni, Dahyun Kang, Federico
+Baldassarre, Timoth´ee Darcet, Hu Xu, Daniel Li, Marc
+Szafraniec, Micha¨el Ramamonjisoa, Maxime Oquab, et al.
+Dinov2 meets text:
+A unified framework for image-and
+pixel-level vision-language alignment.
+In CVPR, pages
+24905–24916. IEEE, 2025. 2, 3, 6, 7, 8, 4
+[35] Prannay Khosla, Piotr Teterwak, Chen Wang, Aaron Sarna,
+Yonglong Tian, Phillip Isola, Aaron Maschinot, Ce Liu, and
+Dilip Krishnan. Supervised contrastive learning. NeurIPS,
+33:18661–18673, 2020. 4
+[36] Wonjae Kim, Bokyung Son, and Ildoo Kim. Vilt: Vision-
+and-language transformer without convolution or region su-
+pervision. In ICML, pages 5583–5594. PMLR, 2021. 5
+[37] Mengcheng Lan, Chaofeng Chen, Yiping Ke, Xinjiang
+Wang, Litong Feng, and Wayne Zhang. Clearclip: Decom-
+posing clip representations for dense vision-language infer-
+ence. In ECCV, pages 143–160. Springer, 2024. 2, 6, 7,
+3
+[38] Mengcheng Lan, Chaofeng Chen, Yiping Ke, Xinjiang
+Wang, Litong Feng, and Wayne Zhang. Proxyclip: Proxy at-
+tention improves clip for open-vocabulary segmentation. In
+ECCV, pages 70–88. Springer, 2024. 2, 6, 7, 4
+[39] Junha
+Lee,
+Chunghyun
+Park,
+Jaesung
+Choe,
+Yu-
+Chiang Frank Wang, Jan Kautz, Minsu Cho, and Chris
+Choy. Mosaic3d: Foundation dataset and model for open-
+vocabulary 3d segmentation. In CVPR, pages 14089–14101,
+2025. 2, 3, 7, 8, 5, 6, 9, 11, 12
+[40] Boyi Li, Kilian Q. Weinberger, Serge Belongie, Vladlen
+Koltun, and Ren´e Ranftl.
+Language-driven semantic seg-
+mentation. In ICLR, 2022. 3
+[41] Xianhang Li, Haoqin Tu, Mude Hui, Zeyu Wang, Bingchen
+Zhao, Junfei Xiao, Sucheng Ren, Jieru Mei, Qing Liu,
+10
+
+
+Huangjie Zheng, Yuyin Zhou, and Cihang Xie. What if we
+recaption billions of web images with LLaMA-3? In ICML,
+2025. 7, 4
+[42] Yi Li, Hualiang Wang, Yiqun Duan, Jiheng Zhang, and Xi-
+aomeng Li. A closer look at the explainability of contrastive
+language-image pre-training. PR, 162:111409, 2025. 2
+[43] Tsung-Yi Lin, Michael Maire, Serge Belongie, James Hays,
+Pietro Perona, Deva Ramanan, Piotr Doll´ar, and C. Lawrence
+Zitnick. Microsoft coco: Common objects in context. In
+ECCV, pages 740–755, Cham, 2014. Springer International
+Publishing. 3
+[44] Chang Liu, Henghui Ding, and Xudong Jiang. Gres: Gen-
+eralized referring expression segmentation. In CVPR, pages
+23592–23601. IEEE, 2023. 2, 3, 4, 6, 1, 8
+[45] Yinhan Liu, Myle Ott, Naman Goyal, Jingfei Du, Mandar
+Joshi, Danqi Chen, Omer Levy, Mike Lewis, Luke Zettle-
+moyer, and Veselin Stoyanov. Roberta: A robustly optimized
+bert pretraining approach. arXiv preprint arXiv:1907.11692,
+2019. 6, 7, 1
+[46] Mayug Maniparambil, Raiymbek Akshulakov, Yasser Ab-
+delaziz Dahou Djilali, Mohamed El Amine Seddik, Sanath
+Narayan, Karttikeya Mangalam, and Noel E. O’Connor. Do
+vision and language encoders represent the world similarly?
+In CVPR, pages 14334–14343, 2024. 2
+[47] Antoine Miech, Jean-Baptiste Alayrac, Lucas Smaira, Ivan
+Laptev, Josef Sivic, and Andrew Zisserman.
+End-to-end
+learning of visual representations from uncurated instruc-
+tional videos. In CVPR, pages 9876–9886. IEEE, 2020. 4
+[48] Juhong Min, Jongmin Lee, Jean Ponce, and Minsu Cho.
+Spair-71k: A large-scale benchmark for semantic correspon-
+dence. arXiv prepreint arXiv:1908.10543, 2019. 7
+[49] Roozbeh Mottaghi, Xianjie Chen, Xiaobai Liu, Nam-Gyu
+Cho, Seong-Whan Lee, Sanja Fidler, Raquel Urtasun, and
+Alan Yuille. The role of context for object detection and se-
+mantic segmentation in the wild. In CVPR, pages 891–898,
+2014. 6, 3
+[50] Jishnu Mukhoti, Tsung-Yu Lin, Omid Poursaeed, Rui Wang,
+Ashish Shah, Philip HS Torr, and Ser-Nam Lim.
+Open
+vocabulary semantic segmentation with patch aligned con-
+trastive learning. In CVPR, pages 19413–19423. IEEE, 2023.
+2, 3, 5
+[51] Pushmeet Kohli Nathan Silberman, Derek Hoiem and Rob
+Fergus.
+Indoor segmentation and support inference from
+rgbd images. In ECCV, 2012. 5
+[52] Antonio Norelli, Marco Fumero, Valentino Maiorca, Luca
+Moschella, Emanuele Rodol`a, and Francesco Locatello.
+ASIF: Coupled data turns unimodal models to multimodal
+without training. In NeurIPS, pages 15303–15319, 2023. 2
+[53] Maxime Oquab, Timoth´ee Darcet, Th´eo Moutakanni, Huy V.
+Vo, Marc Szafraniec, Vasil Khalidov, Pierre Fernandez,
+Daniel HAZIZA, Francisco Massa, Alaaeldin El-Nouby,
+Mido Assran, Nicolas Ballas, Wojciech Galuba, Russell
+Howes, Po-Yao Huang, Shang-Wen Li, Ishan Misra, Michael
+Rabbat, Vasu Sharma, Gabriel Synnaeve, Hu Xu, Herve Je-
+gou, Julien Mairal, Patrick Labatut, Armand Joulin, and Piotr
+Bojanowski. DINOv2: Learning robust visual features with-
+out supervision. TMLR, 2024. Featured Certification. 1, 2,
+6
+[54] Seulki Park, Daeho Um, Hajung Yoon, Sanghyuk Chun, and
+Sangdoo Yun. Rococo: Robustness benchmark of ms-coco
+to stress-test image-text matching models. In ECCV, pages
+71–91. Springer, 2024. 2, 4, 5, 6, 8, 7
+[55] Adam Paszke, Sam Gross, Francisco Massa, Adam Lerer,
+James Bradbury, Gregory Chanan, Trevor Killeen, Zeming
+Lin, Natalia Gimelshein, Luca Antiga, Alban Desmaison,
+Andreas Kopf, Edward Yang, Zachary DeVito, Martin Rai-
+son, Alykhan Tejani, Sasank Chilamkurthy, Benoit Steiner,
+Lu Fang, Junjie Bai, and Soumith Chintala. Pytorch: An
+imperative style, high-performance deep learning library. In
+Advances in Neural Information Processing Systems. Curran
+Associates, Inc., 2019. 1
+[56] Songyou Peng, Kyle Genova, Chiyu ”Max” Jiang, An-
+drea Tagliasacchi, Marc Pollefeys, and Thomas Funkhouser.
+Openscene: 3d scene understanding with open vocabularies.
+In CVPR, 2023. 3, 7, 8, 5
+[57] Congpei Qiu, Yanhao Wu, Wei Ke, Xiuxiu Bai, and Tong
+Zhang. Refining clip’s spatial awareness: A visual-centric
+perspective. In ICLR, pages 14450–14476, 2025. 3
+[58] Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya
+Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry,
+Amanda Askell, Pamela Mishkin, Jack Clark, et al. Learn-
+ing transferable visual models from natural language super-
+vision. In ICML, pages 8748–8763. PmLR, 2021. 1, 2, 3, 6,
+8, 7
+[59] Kanchana Ranasinghe, Brandon McKinzie, Sachin Ravi,
+Yinfei Yang, Alexander Toshev, and Jonathon Shlens. Per-
+ceptual grouping in contrastive vision-language models. In
+ICCV, pages 5548–5561. IEEE, 2023. 2
+[60] Nils Reimers and Iryna Gurevych. Sentence-bert: Sentence
+embeddings using siamese bert-networks. In EMNLP, pages
+3982–3992, 2019. 1
+[61] David Rozenberszki, Or Litany, and Angela Dai. Language-
+grounded indoor 3d semantic segmentation in the wild. In
+ECCV, pages 125–141. Springer, 2022. 8, 6
+[62] Jona Ruthardt, Manu Gaur, Deva Ramanan, Makarand
+Tapaswi, and Yuki M. Asano. Steerable visual representa-
+tions. In ECCV, 2026. 2, 3
+[63] Ruslan Salakhutdinov and Geoff Hinton. Learning a nonlin-
+ear embedding by preserving class neighbourhood structure.
+In AISTATS, pages 412–419, San Juan, Puerto Rico, 2007.
+PMLR. 1, 4
+[64] Christoph Schuhmann, Romain Beaumont, Richard Vencu,
+Cade Gordon,
+Ross Wightman,
+Mehdi Cherti,
+Theo
+Coombes, Aarush Katta, Clayton Mullis, Mitchell Worts-
+man, et al. Laion-5b: An open large-scale dataset for train-
+ing next generation image-text models. NeurIPS, 35:25278–
+25294, 2022. 1
+[65] Rico Sennrich, Barry Haddow, and Alexandra Birch. Neural
+machine translation of rare words with subword units. In
+ACL, pages 1715–1725, 2016. 3
+[66] Piyush Sharma, Nan Ding, Sebastian Goodman, and Radu
+Soricut. Conceptual captions: A cleaned, hypernymed, im-
+age alt-text dataset for automatic image captioning. In ACL,
+pages 2556–2565, 2018. 1
+[67] Oriane Sim´eoni, Huy V. Vo, Maximilian Seitzer, Federico
+Baldassarre, Maxime Oquab, Cijo Jose, Vasil Khalidov,
+11
+
+
+Marc Szafraniec, Seungeun Yi, Micha¨el Ramamonjisoa,
+Francisco Massa, Daniel Haziza, Luca Wehrstedt, Jianyuan
+Wang, Timoth´ee Darcet, Th´eo Moutakanni, Leonel Sentana,
+Claire Roberts, Andrea Vedaldi, Jamie Tolan, John Brandt,
+Camille Couprie, Julien Mairal, Herv´e J´egou, Patrick La-
+batut, and Piotr Bojanowski. Dinov3. TMLR, 2026. 1, 2,
+3, 5, 6, 7, 8
+[68] Julian Straub, Thomas Whelan, Lingni Ma, Yufan Chen, Erik
+Wijmans, Simon Green, Jakob J Engel, Raul Mur-Artal, Carl
+Ren, Shobhit Verma, et al. The replica dataset: A digital
+replica of indoor spaces. arXiv preprint arXiv:1906.05797,
+2019. 10, 12
+[69] Bart Thomee, David A Shamma, Gerald Friedland, Ben-
+jamin Elizalde, Karl Ni, Douglas Poland, Damian Borth, and
+Li-Jia Li. Yfcc100m: The new data in multimedia research.
+Communications of the ACM, 59(2):64–73, 2016. 1
+[70] Michael Tschannen, Alexey Gritsenko, Xiao Wang, Muham-
+mad
+Ferjad
+Naeem,
+Ibrahim
+Alabdulmohsin,
+Nikhil
+Parthasarathy, Talfan Evans, Lucas Beyer, Ye Xia, Basil
+Mustafa, et al. Siglip 2: Multilingual vision-language en-
+coders with improved semantic understanding, localization,
+and dense features. arXiv preprint arXiv:2502.14786, 2025.
+2, 3, 8, 7
+[71] Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszko-
+reit, Llion Jones, Aidan N Gomez, Łukasz Kaiser, and Illia
+Polosukhin. Attention is all you need. NeurIPS, 30, 2017. 5
+[72] Feng Wang, Jieru Mei, and Alan Yuille. Sclip: Rethinking
+self-attention for dense vision-language inference. In ECCV,
+pages 315–332. Springer, 2024. 2, 6, 7, 3
+[73] Xiaoyang Wu, Li Jiang, Peng-Shuai Wang, Zhijian Liu, Xi-
+hui Liu, Yu Qiao, Wanli Ouyang, Tong He, and Hengshuang
+Zhao. Point transformer v3: Simpler, faster, stronger. In
+CVPR, 2024. 2
+[74] Xiaoyang Wu, Daniel DeTone, Duncan Frost, Tianwei
+Shen, Chris Xie, Nan Yang, Jakob Engel, Richard New-
+combe, Hengshuang Zhao, and Julian Straub. Sonata: Self-
+supervised learning of reliable point representations.
+In
+CVPR, 2025. 1, 2, 3, 6, 7, 8, 4
+[75] Mengde Xu, Zheng Zhang, Fangyun Wei, Han Hu, and Xi-
+ang Bai. Side adapter network for open-vocabulary semantic
+segmentation. In CVPR, pages 2945–2954, 2023. 3
+[76] Jihan Yang, Runyu Ding, Weipeng Deng, Zhe Wang, and Xi-
+aojuan Qi. Regionplc: Regional point-language contrastive
+learning for open-world 3d scene understanding. In CVPR,
+2024. 3, 7, 8, 5
+[77] Lihe Yang, Bingyi Kang, Zilong Huang, Xiaogang Xu, Jiashi
+Feng, and Hengshuang Zhao. Depth anything: Unleashing
+the power of large-scale unlabeled data.
+In CVPR, pages
+10371–10381. IEEE, 2024. 1
+[78] Zhao Yang, Jiaqi Wang, Yansong Tang, Kai Chen, Heng-
+shuang Zhao, and Philip H. S. Torr.
+LAVT: Language-
+aware vision transformer for referring image segmentation.
+In CVPR, pages 18155–18165, 2022. 3
+[79] Chandan Yeshwanth, Yueh-Cheng Liu, Matthias Nießner,
+and Angela Dai. Scannet++: A high-fidelity dataset of 3d
+indoor scenes. In ICCV, pages 12–22. IEEE, 2023. 8, 6
+[80] Kadir Yilmaz, Adrian Kruse, Tristan H¨ofer, Daan de Geus,
+and Bastian Leibe. Volume Transformer: Revisiting Vanilla
+Transformers for 3D Scene Understanding. In ECCV, 2026.
+2, 4
+[81] Sung-Hoon Yoon, Hoyong Kwon, Changgyoon Oh, and
+Kuk-Jin Yoon. Dinode: Continuous vision-text alignment
+for open-vocabulary semantic segmentation. In ECCV, pages
+258–277. Springer, 2026. 3, 6, 7, 8, 4, 9
+[82] Licheng Yu, Patrick Poirson, Shan Yang, Alexander C. Berg,
+and Tamara L. Berg. Modeling context in referring expres-
+sions. In ECCV, pages 69–85. Springer, 2016. 3
+[83] Mert Yuksekgonul, Federico Bianchi, Pratyusha Kalluri,
+Dan Jurafsky, and James Zou.
+When and why vision-
+language models behave like bags-of-words, and what to do
+about it? In ICLR, 2023. 2, 8, 7
+[84] Xiaohua Zhai, Xiao Wang, Basil Mustafa, Andreas Steiner,
+Daniel Keysers, Alexander Kolesnikov, and Lucas Beyer.
+Lit: Zero-shot transfer with locked-image text tuning.
+In
+CVPR, pages 18102–18112. IEEE, 2022. 1, 2
+[85] Xiaohua Zhai, Basil Mustafa, Alexander Kolesnikov, and
+Lucas Beyer. Sigmoid loss for language image pre-training.
+In ICCV, pages 11941–11952. IEEE, 2023. 2
+[86] Le Zhang, Qian Yang, and Aishwarya Agrawal.
+Assess-
+ing and learning alignment of unimodal vision and language
+models. In CVPR, pages 14604–14614, 2025. 2
+[87] Yiming Zhang,
+ZeMing Gong,
+and Angel X Chang.
+Multi3drefer: Grounding text description to multiple 3d ob-
+jects. In ICCV, pages 15225–15236, 2023. 3, 4, 7, 5, 6
+[88] Yanzhao Zhang, Mingxin Li, Dingkun Long, Xin Zhang,
+Huan Lin, Baosong Yang, Pengjun Xie, An Yang, Dayiheng
+Liu, Junyang Lin, et al. Qwen3 embedding: Advancing text
+embedding and reranking through foundation models. arXiv
+preprint arXiv:2506.05176, 2025. 6, 7, 1
+[89] Yujia Zhang, Xiaoyang Wu, Yixing Lao, Chengyao Wang,
+Zhuotao Tian, Naiyan Wang, and Hengshuang Zhao. Con-
+certo: Joint 2d-3d self-supervised learning emerges spatial
+representations. In NeurIPS, 2025. 2
+[90] Yiwu Zhong, Jianwei Yang, Pengchuan Zhang, Chunyuan
+Li, Noel Codella, Liunian Harold Li, Luowei Zhou, Xiyang
+Dai, Lu Yuan, Yin Li, and Jianfeng Gao.
+RegionCLIP:
+Region-based language-image pretraining. In CVPR, pages
+16793–16803, 2022. 2
+[91] Bolei Zhou, Hang Zhao, Xavier Puig, Sanja Fidler, Adela
+Barriuso, and Antonio Torralba.
+Scene parsing through
+ade20k dataset. In CVPR, pages 5122–5130. IEEE, 2017.
+6, 3, 9
+[92] Bolei Zhou, Hang Zhao, Xavier Puig, Tete Xiao, Sanja Fi-
+dler, Adela Barriuso, and Antonio Torralba. Semantic under-
+standing of scenes through the ade20k dataset. International
+Journal of Computer Vision, 127(3):302–321, 2019. 6, 3, 9
+[93] Chong Zhou, Chen Change Loy, and Bo Dai. Extract free
+dense labels from clip. In ECCV, pages 696–712. Springer,
+2022. 2, 6, 7, 3
+[94] Jinghao Zhou, Chen Wei, Huiyu Wang, Wei Shen, Cihang
+Xie, Alan Yuille, and Tao Kong. Image BERT pre-training
+with online tokenizer. In ICLR, 2022. 2
+[95] Hao Zhu, Shuo Jin, Wenbin Liao, Jiayu Xiao, Yan Zhu,
+Siyue Yu, and Feng Dai. VIP: Visual-guided prompt evolu-
+tion for efficient dense vision-language inference. In ICML,
+2026. 3
+12
+
+
+DEAL: Dense Multi-Modal Alignment of Frozen Unimodal Encoders
+Supplementary Material
+We instantiate DEAL in three settings, namely images
+with text (Appendix A), 3D scenes with text (Appendix B),
+and 3D scenes with images (Appendix C). In each section,
+we describe the hyperparameters, training strategy, train-
+ing data, and description of baselines and their implemen-
+tation details. In Appendix D, we present additional results
+and ablation studies for DEAL. Finally, in Appendix E, we
+show qualitative results of DEAL in all three settings. We
+organize all our notations in Table A.1.
+A. Implementation Details for OVS of Images
+Common setup.
+ΦA and ΦB stay frozen in all settings.
+We compute their token features once and train DEAL on
+the stored features. Proj applies a LayerNorm before W
+and a second LayerNorm after it.
+hpres and hovl share
+the form MLP(v) = W2 GELU
+ W1LN(v)
+
+, where W1
+maps to width d and W2 maps to one logit.
+We pool
+Za with multi-head attention that uses zb as the query,
+u = MHA(zb, Za, Za), and compute
+hpres(Za, zb) = MLPpres
+ [u; zb; u ⊙zb; |u −zb|]
+
+,
+(16)
+hovl(zi
+a, zb) = MLPovl
+ [zi
+a; zb; zi
+a ⊙zb]
+
+.
+(17)
+In the first stage, we train WA and WB with Lalign +
+λgramLgram. In the second stage, we train all components
+with Ltotal (Equation (15)). To limit memory, we compute
+ℓgram (Equation (9)) on 64 of the LA tokens of a, which
+replaces LA by 64 in Equation (9). We take the tokens xi
+a
+with i = 1+round
+ k (LA −1)/63
+
+for k = 0, . . . , 63. For
+an image with 32 × 32 tokens, these are about two tokens
+per row of the token grid. We use AdamW without weight
+decay on biases and normalization parameters. The learning
+rate increases linearly over min(200, 0.2 T) steps, where T
+is the number of steps of the stage. It then decays with a co-
+sine schedule to 5% of its peak. We clip gradients to norm
+1 and train in bfloat16 mixed precision. After each epoch of
+the second stage, we compare the overlaps σ(ˆωi
+r) with oi
+r on
+a validation set, over all br with or̸ = 0. No validation set
+overlaps an evaluation benchmark. We train each model on
+one NVIDIA H200 GPU, using PyTorch framework [55].
+Encoders and Training Samples.
+ΦA is the ViT-L vari-
+ant of DINOv2 [53] or DINOv3 [67], both trained by self-
+distillation on images alone. ΦB is one of three text en-
+coders that differ in architecture and pretraining. RoBERTa-
+Large [45] is a bidirectional encoder pretrained with masked
+language modeling on text alone.
+Qwen3-Embedding-
+8B [88] is a decoder-only language model with causal at-
+tention. It is pretrained autoregressively and then fine-tuned
+with a contrastive objective for text embedding, also with-
+out images.
+The CLIP ViT-L/14 text encoder [58] is a
+causally masked transformer trained jointly with an image
+encoder through an image–text contrastive objective. It is
+therefore the only one of the three that is already aligned
+with images. For DINOv3 ViT-L/16, we resize each image
+to 512×512 pixels with bicubic interpolation, which yields
+32 × 32 tokens. For DINOv2 ViT-L/14, we resize each im-
+age to 518 × 518 pixels, which yields 37 × 37 tokens. We
+apply no data augmentation. For RoBERTa-L we replace
+the last token in Equation (6) and in zbr by the mean over
+all tokens of b following Sentence-BERT [60]. We train
+on 16,994 images of gRefCOCO [44] train and 14,065 im-
+ages of SA-Co/Gold [7]. We hold out the remaining 10%
+of SA-Co/Gold images (1,563 images) for validation. Each
+epoch draws 31,059 images, half from each dataset. For
+a gRefCOCO image, the R inputs are its distinct expres-
+sions and the 80 COCO classes in the form “every {class}”.
+From these we sample up to m = 6 inputs br. Two are
+expressions that describe objects in a, and two are expres-
+sions that describe nothing in a. The other two are a present
+and an absent COCO class. A class is absent only if the
+complete COCO instance annotations contain no instance
+of it in the image. We sample expressions that describe dif-
+ferent objects before several expressions of the same ob-
+jects. For an expression, we take the union of the masks
+of the objects that br describes, and Cr contains the COCO
+classes of these objects. For a class, we take the union of
+the masks of all its instances, and Cr contains this class. oi
+r
+is the fraction of the pixels of token xi
+a inside this union,
+which we compute at the original image resolution. For a
+SA-Co/Gold image, the R inputs are its noun phrases, and
+we sample up to two present and two absent noun phrases.
+We use only the phrases on which all three annotators agree
+whether the phrase is present in a. For a present phrase, we
+take the union of all masks of one annotator and compute
+oi
+r as above. SA-Co/Gold has no fixed set of classes, so we
+set Cr = ∅. The third row of Table A.3 applies only if both
+class sets are non-empty. If an image has fewer inputs of
+one kind than we sample, we use all of them.
+A.1. Datasets
+Training data for images with text.
+gRefCOCO [44] is
+a dataset for generalized referring expression segmentation.
+In this task, a model receives an image and an expression
+and predicts the mask of the objects that the expression de-
+scribes. An expression of gRefCOCO describes one ob-
+1
+
+
+Symbol
+Meaning
+Modalities, encoders and tokens (Section 3)
+A, B
+The two modalities. A is spatial (image or 3D point cloud), and B is the query modality (text or image).
+a ∈A, b ∈B
+One input of each modality.
+ΦA, ΦB
+Frozen, separately pretrained encoders of A and B.
+Xa ∈RLA×dA
+Token features ΦA(a) of a.
+Xb ∈RLB×dB
+Token features ΦB(b) of b.
+LA, LB
+Number of tokens of a and of b.
+dA, dB
+Feature dimensions of ΦA and ΦB.
+i, j
+Token indices, with i ∈{1, . . . , LA} and j ∈{1, . . . , LB}.
+xi
+a, yj
+b
+The i-th token of Xa and the j-th token of Yb.
+T
+Dense alignment function, Za = T(Xa, Yb).
+Za ∈RLA×d
+Densely aligned tokens of a, with tokens zi
+a ∈Rd.
+d
+Dimension of the shared token space.
+Training data (Section 4.3)
+R
+Number of inputs of B that come with one input a, with R ≥2.
+r, s
+Indices over the inputs of B of one sample.
+br
+The r-th input of B for a. It describes a spatial region of a or nothing.
+or ∈[0, 1]LA
+Soft segmentation map of br in a. or = 0 if br describes nothing in a.
+oi
+r
+Fraction of the pixels (or points) of token xi
+a inside the region that br describes.
+Cr
+Set of classes of the objects that br describes.
+n
+Number of samples ap in a training batch.
+m
+Number of inputs of B sampled for each ap.
+p, q
+Indices over the samples of a batch.
+ap, bpr, opr, Cpr
+The quantities above for sample p and input r of a batch.
+Shared token space (Section 4.1)
+WA, WB
+Weights of the linear projections of the two modalities.
+˜Xa ∈RLA×d
+Tokens of a in the shared token space, XaW⊤
+A.
+˜Yb ∈RLB×d
+Tokens of b in the shared token space, YbW⊤
+B.
+xpr
+Region feature. The average of the tokens of ˜Xap weighted by opr, ℓ2-normalized.
+ypr
+Feature of bpr. The last token of ˜Ybpr, ℓ2-normalized.
+Ppr, Npr
+Sets of positive and negative candidates of the anchor xpr.
+Ax, Ay
+Sets of anchors with a non-empty map, opr̸ = 0.
+τ
+Temperature of the contrastive loss.
+X′
+a, ˜X′
+a
+Xa and ˜Xa with every token ℓ2-normalized.
+Steering transformer and heads (Section 4.2 and 4.3)
+F
+Steering transformer, an encoder-only transformer.
+P ∈RLA×d
+Sinusoidal positional encodings of the tokens of a.
+PB ∈RLB×d
+Positional encodings of the tokens of b, used when B is spatial.
+ρA, ρB ∈R1×d
+Learnable modality tokens.
+zρA, zρB
+Outputs of F at the modality tokens. They are discarded.
+Zbr, zbr
+Outputs of F at the tokens of br, and the last of them.
+hpres, hovl
+MLP heads for presence and overlap.
+ˆπr
+Presence logit of br in a, hpres(Za, zbr).
+ˆωi
+r
+Overlap logit of token i for br, hovl(zi
+a, zbr).
+ˆoi
+r
+Predicted soft segmentation, σ(ˆπr) σ(ˆωi
+r).
+σ(·)
+Logistic function.
+gpr
+Presence label. It is 1 if opr̸ = 0 and 0 otherwise.
+Losses (Section 4.1 and 4.3)
+ℓNCE, Lalign
+Supervised contrastive loss of one anchor, and the alignment loss.
+Lgram
+Gram anchoring loss on the tokens of A.
+Lcls
+Presence classification loss (binary cross-entropy).
+ℓrank, Lrank
+Presence ranking loss of one sample, and its batch average.
+Lovl
+Overlap loss on the samples with gpr = 1.
+Ltotal, λ•
+Total loss, and the scalar weights of its terms.
+δ
+IoU threshold above which two frames of a scan count as positives (image queries in 3D).
+Table A.1. Notation. Symbols of Section 3 and Section 4 in the order of their first use.
+ject, several objects, or no object of the image. The dataset
+contains 278,232 expressions for 19,994 COCO images [6].
+We train on its training split and use its validation split to
+choose the training epoch. COCO is a dataset for object
+2
+
+
+Table A.2. Implementation details of DEAL for images with text.
+Where several encoders are used, the encoder a value belongs to is
+given in parentheses.
+Frozen encoders and inputs
+ΦA
+DINOv3 ViT-L/16
+DINOv2 ViT-L/14
+ΦB
+CLIP ViT-L/14 text
+Qwen3-Embedding-8B
+RoBERTa-L
+Input a
+5122 pixels (DINOv3)
+5182 pixels (DINOv2)
+Tokens of a
+322 patches (DINOv3)
+372 patches (DINOv2)
+Token representing b
+last (CLIP, Qwen)
+mean (RoBERTa)
+Positional encoding P
+2D sinusoidal
+Architecture of F
+Width d
+768
+Layers
+4
+Heads
+6
+MLP ratio
+4
+Dropout
+0.1
+Trainable parameters
+36.2M (CLIP)
+38.8M (Qwen)
+36.4M (RoBERTa)
+Training data
+Training set
+gRefCOCO train (16,994 images)
+SA-Co/Gold (14,065 images)
+Validation set
+gRefCOCO val (1,501 images)
+Inputs br per a
+gRefCOCO: 2 + 2 expressions, 1 + 1 classes
+SA-Co/Gold: 2 + 2 phrases
+First stage
+Epochs
+50
+Peak learning rate
+2 × 10−4
+Start of second stage
+last epoch
+Second stage
+Epochs
+75
+Peak learning rate
+1 × 10−4
+Optimization (both stages)
+Batch size n
+128 images (DINOv3)
+64 images (DINOv2)
+Optimizer
+AdamW, weight decay 0.01, gradient clipping
+at norm 1
+Schedule
+linear warmup over 200 steps, cosine decay to
+5% of the peak
+Temperature τ
+0.07
+Loss weights
+λalign = 0.1 (first stage: 1), λgram = 0.1,
+λcls = 1, λrank = 0.1, λovl = 1
+Compute
+Hardware
+1 NVIDIA H200 GPU
+Training time
+5 h 13 min
+detection and instance segmentation with 80 object classes.
+We use its instance masks for the inputs of the form “ev-
+Label Condition on (xpr, yqs)
+Explanation
+✓
+oqs̸ = 0, q = p, oqs = opr
+bqs and bpr describe the same
+region of ap
+✓
+oqs̸ = 0, bqs = bpr
+the same input b appears in both ap
+and aq
+✗
+oqs̸ = 0, Cqs ∩Cpr = ∅
+bqs and bpr describe objects of
+different classes
+✗
+∃t ∈[m], bqs = bpt, opt = 0
+bqs is absent from ap
+Table A.3. Labels of a pair (xpr, yqs). The first row that applies
+decides the label, and a pair that matches no row is unlabeled.
+ery {class}”. SA-Co/Gold [7] is a benchmark for prompt-
+able concept segmentation. In this task, a model receives
+an image and a noun phrase and predicts the masks of all
+instances of the phrase. Three annotators label every pair of
+image and noun phrase, and many noun phrases are absent
+from their image. SA-Co/Gold is commonly used for eval-
+uation only. We train on 90% of its images and hold out the
+remaining 10% for validation.
+Evaluation data for images with text.
+We evaluate on
+the validation splits of six datasets for semantic segmen-
+tation. In this task, a model assigns one class of a fixed
+set of classes to every pixel of an image. Open-vocabulary
+segmentation uses the same datasets but names the classes
+as text at test time. Pascal VOC 2012 [23] contains 1,449
+validation images with 20 object classes. V20 uses these
+classes, and V21 adds a background class.
+Pascal Con-
+text [49] contains 5,104 validation images with 59 classes
+of objects and scene regions. C59 uses these classes, and
+C60 adds a background class. COCO-Stuff [6] (Stuff) la-
+bels the 5,000 validation images of COCO with 171 classes,
+of which 80 are objects and 91 are scene regions. COCO-
+Object (Object) uses the same images with the 80 object
+classes and a background class. Cityscapes [14] (City) con-
+tains 500 validation images of street scenes with 19 classes
+and a resolution of 1024 × 2048 pixels. ADE20K [91, 92]
+(ADE) contains 2,000 validation images of indoor and out-
+door scenes with 150 classes. We report the mean intersec-
+tion over union (mIoU) over the classes of each setting.
+A.2. Baselines
+We compare against three groups of methods, organized by
+their training strategy.
+CLIP without training.
+These methods change the last
+block of the CLIP image encoder at inference so that the
+patch tokens keep local information. MaskCLIP [93] dis-
+cards the query-key attention and uses the value features of
+the last attention layer as patch features. SCLIP [72] re-
+places the query-key attention with query-query and key-
+key attention, so each patch attends to patches with simi-
+lar content. ClearCLIP [37] traces the noise in the patch
+features to the residual connection. It removes the residual
+3
+
+
+connection and the feed-forward network and keeps only
+the output of self attention. NACLIP [27] adds a Gaussian
+prior to the attention so that each patch attends to its spatial
+neighbours. None of these methods adds modify CLIP.
+CLIP with DINO, without training.
+These methods take
+localization from DINO and the link to text from CLIP.
+ProxyCLIP [38] computes the attention of the last CLIP
+block from the patch similarities of a frozen vision foun-
+dation model and applies it to the value features of CLIP.
+FreeDA [2] builds a bank of prototypes offline. It generates
+an image from each COCO caption with Stable Diffusion,
+extracts a weak localization mask for each concept from
+the diffusion model, and pools DINOv2 features over that
+mask. At inference, it retrieves the prototypes closest to the
+query text and compares them to DINOv2 features pooled
+over superpixels. A global CLIP similarity complements
+this local score.
+Trained alignment between DINO and text.
+These
+methods keep DINO frozen and learn the alignment from
+image–caption pairs. Talk2DINO [3] learns a mapping from
+CLIP text embeddings into the patch space of DINOv2.
+During training, it pools the patches with each attention
+head of DINOv2 and aligns the caption with the head that
+matches it best. dino.txt [34] follows locked-image tun-
+ing. It trains a text encoder from scratch against a frozen
+DINOv2 and adds two trainable transformer blocks on top
+of the image encoder. It represents the image by the [CLS]
+token concatenated with the mean patch token, so the con-
+trastive loss also reaches the patch tokens. DINOde [81]
+keeps DINOv3 and the CLIP text encoder frozen and re-
+places the one-step mapping of Talk2DINO with an ordi-
+nary differential equation. A velocity network moves each
+text embedding towards the DINOv3 feature space in ten
+Euler steps, and a projection of the velocity onto the tan-
+gent space keeps the embedding on the unit sphere. A sec-
+ond flow refines the [CLS] token of DINOv3. The training
+target concatenates this token with pooled patch features, as
+in dino.txt. At inference, DINOde compares the trans-
+ported text embeddings to the DINOv3 patch tokens. All
+three methods supervise the alignment at global level.
+Training data.
+Several baselines see COCO or web-scale
+data. FreeDA builds its prototypes from all five captions of
+every COCO Captions image, although it generates its own
+images and never sees those of COCO. Talk2DINO trains
+on the 83k images of the COCO Captions 2014 training
+split, and DINOde on the 118k images of the COCO 2017
+training split, each with their captions. dino.txt trains
+on a web pool of 2.3 billion image–text pairs and samples
+650 million of them per epoch. All methods that use CLIP
+inherit the vocabulary of its 400 million web image–text
+pairs, and the OpenCLIP text encoder of DINOde that of
+2 billion pairs. DEAL trains on 31k images, namely 17k
+from gRefCOCO, which are COCO images, and 14k from
+SA-Co/Gold. This is 3.8 times fewer images than DINOde
+and 2.7 times fewer than Talk2DINO, with dense masks in
+place of captions as supervision.
+Results for Baselines.
+For the baselines, we follow the
+inference setup of DINOde [81] on all datasets in Table 1.
+We resize each image to a shorter side of 448 pixels and
+apply a sliding window of 448 × 448 pixels with a stride
+of 224 pixels. We average the text embeddings over the
+standard prompt templates. We apply no mask refinement.
+This lets us take the numbers of the baselines directly from
+the results without mask refinement in that paper. The only
+exception is ProxyCLIP with DINOv3 ViT-L/16, which we
+run ourselves with the official code. This variant replaces
+the DINO backbone of the original paper, so that Proxy-
+CLIP reads the same visual features as DEAL. We keep
+this setup for the baselines and do not re-evaluate them un-
+der our own procedure, so each result is reported as it is.
+A.3. Inference Procedure
+For each class c of a dataset, we form the input bc = “every
+{c}”. We resize each image with bicubic interpolation so
+that its shorter side has 512 pixels and keep its aspect ratio.
+We cut windows of 448×448 pixels with a stride of 224 pix-
+els and resize each window to 512 × 512 pixels, the input
+size of training. For each window and class, we compute
+the soft segmentation ˆoi
+c = σ(ˆπc) σ(ˆωi
+c) (Equation (10)) of
+every token. We upsample these maps bilinearly to the win-
+dow and average them where windows overlap. We then
+upsample the averaged maps bilinearly to the resolution of
+the annotation and assign each pixel the class with the high-
+est ˆo. For datasets with a background class, we assign back-
+ground to every pixel whose highest ˆo is below 0.5.
+B. Implementation Details for OVS of 3D
+Scenes
+Experimental Setup.
+ΦA is Sonata [74], a point trans-
+former trained by self-distillation on point clouds alone. We
+sample 250,000 points from each ScanNet [15] scan. We
+concatenate the per-point features of the five Sonata [74]
+levels into 1,232 channels. We then average these features
+within the 10 cm tokens of Volt [80], which are cubes of
+53 voxels of 2 cm. P contains sinusoidal encodings of the
+token centers, with one step per 10 cm. During training, if
+a scene has more than 8,192 tokens, we pick a random to-
+ken and keep only the 8,192 tokens closest to it. We pad the
+scenes of a batch to the same length and mask the padding in
+attention, pooling and all losses. ΦB is the text encoder of
+Recap-CLIP ViT-L/16 [41]. We train on the 562 ScanNet
+4
+
+
+Table B.1. Implementation details for 3D scenes with text.
+Frozen encoders and inputs
+ΦA
+Sonata (5 levels, 1,232 ch.)
+ΦB
+Recap-CLIP ViT-L/16 text
+Input a
+250k points
+Tokens of a
+10 cm cubes, ≤8,192 per crop
+Token representing b
+last
+Positional encoding P
+3D sinusoidal, 10 cm per step
+Architecture of F
+Width d
+384
+Layers
+4
+Heads
+8
+MLP ratio
+4
+Dropout
+0.1
+Trainable parameters
+9.5M
+Training data
+Training set
+Multi3DRefer train (562 scenes)
+Validation set
+Multi3DRefer val (141 scenes)
+Inputs br per a
+2 + 2 descriptions, 2 + 2 labels
+First stage
+Epochs
+100
+Peak learning rate
+2 × 10−4
+Start of second stage
+last epoch
+Second stage
+Epochs
+100
+Peak learning rate
+1 × 10−4
+Optimization (both stages)
+Batch size n
+8 scenes
+Optimizer
+AdamW, weight decay 0.01, gradient clipping
+at norm 1
+Schedule
+linear warmup over 200 steps, cosine decay to
+5% of the peak
+Temperature τ
+0.07
+Loss weights
+λalign = 0.1 (first stage: 1), λgram = 0.1,
+λcls = 1, λrank = 0.1, λovl = 1
+Compute
+Hardware
+1 NVIDIA H200 GPU
+Training time
+3 h 43 min
+train scenes of Multi3DRefer [87], which contain 43,791
+descriptions. Of these descriptions, 38,929 refer to at least
+one object and 4,862 refer to no object. We add inputs of the
+form “every {label}” over the 290 raw ScanNet labels that
+occur in at least two training scenes. Such an input refers to
+every object whose label ends with the given label, so “ev-
+ery chair” includes office chairs. A label is absent from a
+scene only if no annotated object in the scene has a match-
+ing label, shares a word with it, or has the same NYU40 [51]
+class. The R inputs of a scene are its descriptions and these
+labels. From these we sample up to two descriptions of ob-
+jects in a, two descriptions of nothing in a, two present la-
+bels and two absent labels. oi
+r is the fraction of the points
+of token xi
+a that belong to the objects br describes. Cr con-
+tains the NYU40 classes of these objects. Table B.1 shows
+the hyperparameters we used.
+B.1. Baselines
+All baselines train a sparse convolutional 3D network so
+that its point features match text embeddings. They differ
+in where the supervision comes from.
+Distillation from 2D features.
+OpenScene [56] projects
+the pixel features of a language-aligned 2D segmentation
+model onto the points and trains the 3D network to regress
+them. We compare against OpenScene-3D, the variant that
+uses only this 3D network at inference and needs no images.
+Supervision from generated captions.
+The other base-
+lines caption the RGB-D frames of each scene with 2D
+models, associate each caption with a set of points, and train
+the 3D network with a contrastive loss between points and
+captions. They differ in the regions and in the captions.
+PLA [19] captions whole images and assigns each caption
+to the scene, to the points visible in the view, or to the points
+shared by overlapping views. RegionPLC [76] captions im-
+age regions given by bounding boxes, which yields denser
+supervision but coarse region boundaries. OV3D [33] asks
+a vision–language model to name and describe the enti-
+ties in each image and grounds each entity to pixels with a
+segmentation model. Mosaic3D [39] segments each frame
+with Grounded-SAM2 and SEEM, describes each mask
+with a region-aware vision-language model, and projects
+the masks onto the points. We report the Mosaic3D model
+trained on ScanNet only, which has 43.7M parameters.
+Training data.
+All rows in Table 2 train on ScanNet
+scenes, and they differ in the supervision. The baselines
+caption the frames of the 1,201 training scans with 2D mod-
+els. This yields many captions per scene, but the text is
+noisy and the regions are imprecise. DEAL instead trains
+on the referring descriptions and labels of Multi3DRefer,
+which cover 562 scenes. With fewer than half of the scenes
+and 9.5M trainable parameters, DEAL outperforms all base-
+lines on three of the four benchmarks.
+Results for Baselines.
+We take all baseline numbers from
+Mosaic3D [39]. For OpenScene-3D, its authors evaluate the
+official checkpoint. For RegionPLC, they retrain the model
+themselves, which provides results on ScanNet++ and Mat-
+terport3D. The numbers of PLA and OV3D come from
+the respective papers, which report only the two ScanNet
+benchmarks. All numbers exclude the background classes
+wall, floor and ceiling.
+5
+
+
+B.2. Datasets
+ScanNet [15] contains 1,513 RGB-D scans of indoor scenes
+with reconstructed meshes, object masks and object labels.
+It is commonly used for semantic segmentation and in-
+stance segmentation of 3D scenes. Multi3DRefer [87] is
+a dataset for 3D visual grounding on ScanNet scans. In
+this task, a model receives a scan and a description and pre-
+dicts the objects that the description refers to. A descrip-
+tion of Multi3DRefer refers to zero, one, or several objects
+of the scan. The dataset contains 61,926 descriptions for
+800 scans. We train on its training split and use its vali-
+dation split to choose the training epoch. We evaluate on
+four benchmarks for semantic segmentation of 3D scenes.
+ScanNet20 and ScanNet200 [61] label the 312 validation
+scans of ScanNet with 20 and 200 classes. ScanNet++ [79]
+contains laser scans of indoor scenes with a higher resolu-
+tion and a different set of classes than ScanNet. Matter-
+port3D [9] contains RGB-D scans of 90 buildings. Follow-
+ing Mosaic3D [39], we report foreground mIoU and fore-
+ground mean accuracy, excluding wall, floor and ceiling.
+C. Implementation Details for Image Localiza-
+tion in 3D
+Experimental Setup.
+ΦB is DINOv3 ViT-L/16, the same
+encoder as ΦA for images with text. We resize each frame
+to 512 × 512 pixels. ΦA, the tokens and P follow the set-
+ting of 3D scenes with text, with points sampled from the
+vh clean 2 meshes of ScanNet [15]. The inputs br are
+frames of the ScanNet 25k-frame subset, which contains
+every 100th frame of each scan. We resize each frame to
+512×512 pixels and encode it with DINOv3 ViT-L/16. We
+compute visibility in the color camera of each frame and
+discard frames in which less than 2% of the points of the
+scan are visible. We train on 1,201 ScanNet train scans with
+18,950 frames. For each scene we sample two frames of the
+same scan and two frames of other scans. Half of the frames
+of other scans come from rooms of the same scene type or
+from the 20 rooms with the most similar mean [CLS] to-
+ken. We set δ = 0.3 (Section 4.4). During training, we crop
+each scene to 8,192 tokens around a region visible in one of
+its frames. We leave a frame of the same scan unlabeled if
+less than half of its visible points lie inside the crop. We use
+the 312 ScanNet val scans with 5,292 frames for validation.
+After every fifth epoch of the first stage, we compute for
+each validation frame br the most similar region xps (Equa-
+tion (6)) among the regions of all other validation frames.
+The second stage starts from the weights of the epoch with
+the most frames whose most similar region is a positive.
+We evaluate the second stage on the validation set every
+five epochs. With 24 scenes per batch, we use higher peak
+learning rates than in the other two settings.
+Table C.1. Implementation details for 3D scenes with images.
+Frozen encoders and inputs
+ΦA
+Sonata (5 levels, 1,232 ch.)
+ΦB
+DINOv3 ViT-L/16
+Input a
+250k points
+Tokens of a
+10 cm cubes, ≤8,192 per crop
+Token representing b
+[CLS]
+Positional encoding P
+3D sinusoidal, 10 cm per step
+Architecture of F
+Width d
+384
+Layers
+4
+Heads
+8
+MLP ratio
+4
+Dropout
+0.1
+Trainable parameters
+9.6M
+Training data
+Training set
+ScanNet train (1,201 scans, 18,950 frames)
+Validation set
+ScanNet val (312 scans, 5,292 frames)
+Inputs br per a
+2 + 2 frames
+First stage
+Epochs
+50
+Peak learning rate
+3.5 × 10−4
+Start of second stage
+most positive regions
+Second stage
+Epochs
+100
+Peak learning rate
+1.7 × 10−4
+Optimization (both stages)
+Batch size n
+24 scenes
+Optimizer
+AdamW, weight decay 0.01, gradient clipping
+at norm 1
+Schedule
+linear warmup over 200 steps, cosine decay to
+5% of the peak
+Temperature τ
+0.07
+Loss weights
+λalign = 0.1 (first stage: 1), λgram = 0.1,
+λcls = 1, λrank = 0.1, λovl = 1
+Compute
+Hardware
+1 NVIDIA H200 GPU
+Training time
+3 h 40 min
+Label Condition on (xpr, yqs)
+Explanation
+✓
+oqs̸ = 0, q = p,
+IoU(oqs, opr) ≥δ
+bqs and bpr see mostly the same
+part of ap
+✗
+oqs̸ = 0, q = p,
+IoU(oqs, opr) = 0
+bqs and bpr see disjoint parts of ap
+✗
+oqs̸ = 0, q̸ = p
+bqs is a frame of another scan
+✗
+∃t ∈[m], bqs = bpt, opt = 0
+bqs is absent from ap
+Table C.2. Labels of a pair (xpr, yqs) when A and B both have
+spatial properties. IoU is the intersection over union of the tokens
+with non-zero overlap. The first matching row decides the label,
+and we leave a pair unlabeled if no row matches.
+Training Data.
+ScanNet also provides the RGB frames
+from which each scan is reconstructed, with the camera
+6
+
+
+Table D.1. Semantic correspondence on SPair-71k. Best and
+2nd best are highlighted.
+Method
+PCK@0.1 ↑
+CLIP ViT-L/14 [58]
+28.8
+SigLIP 2 So400m/14 [70]
+43.6
+dino.txt [34, 67]
+50.5
+DEAL + DINOv3
+56.1
+DINOv3 (frozen)
+58.7
+pose of every frame. These frames are commonly used for
+3D reconstruction and for semantic segmentation of images.
+We use the frames as inputs br and the scans as a (Sec-
+tion 4.4). We train on the 1,201 training scans and use the
+312 validation scans for validation.
+D. Additional Experiments & Ablations
+D.1. Semantic Correspondence
+We test whether aligning the tokens of a with text degrades
+the features of ΦA (D2). We measure this with semantic
+correspondence on SPair-71k [48], which contains 70,958
+image pairs of 18 classes.
+Each pair shows two differ-
+ent instances of one class, and the task is to match an-
+notated keypoints of the first image to the second image,
+which evaluates the local semantics of tokens. SPair-71k
+does not provide captions, so we evaluate the tokens ˜Xa,
+which DEAL computes from the image alone, and compare
+them with the tokens Xa of the frozen ΦA. We match key-
+points with ˜Xa and with Xa using the same procedure, so
+the difference in accuracy isolates the effect of the projec-
+tion into the shared space. We compare with CLIP [58]
+and SigLIP 2 [70], which train the image encoder jointly
+with text, with dino.txt [34, 67], which aligns the same
+frozen DINOv3 with text and therefore differs from DEAL
+only in the alignment method, and with frozen DINOv3,
+whose tokens Xa are the input of DEAL and give the accu-
+racy before alignment. Table D.1 reports the results. The to-
+kens ˜Xa of DEAL reach 56.1 PCK@0.1, the highest among
+the text-aligned methods, compared with 58.7 for frozen
+DINOv3. The tokens of DEAL therefore remain aligned
+with text and retain the correspondence accuracy of ΦA.
+D.2. Dense vs caption supervision
+We test whether DEAL needs dense supervision or whether
+captions suffice. We train two variants on the gRefCOCO
+images with the same hyperparameters, for two image en-
+coders (DINOv3 [67], I-JEPA [1]) and two text encoders
+(RoBERTa [45], CLIP [58]). The dense variant is DEAL
+as described in Section 4, where every br supervises a re-
+gion of a through or. The caption variant replaces every br
+by a COCO caption of the same image, which describes a
+as a whole and states no region. We therefore set or = 1
+Table D.2. Dense vs. caption supervision. mIoU (%) of DEAL
+trained on the gRefCOCO images with the same hyperparameters.
+Dense: every br supervises a region of a. Caption: COCO cap-
+tions of the same images supervise a as a whole, without hovl.
+Best per encoder pair is highlighted.
+Vision
+Text
+Sup.
+ADE
+VOC21
+C59
+Stuff
+DINOv3-L
+RoBERTa
+Dense
+6.96
+82.48
+23.64
+20.13
+Caption
+4.47
+25.74
+13.90
+8.75
+CLIP
+Dense
+9.52
+83.03
+27.99
+24.45
+Caption
+7.39
+26.63
+15.61
+10.79
+I-JEPA-H
+RoBERTa
+Dense
+5.03
+75.32
+21.01
+16.32
+Caption
+2.46
+4.88
+11.13
+6.54
+CLIP
+Dense
+6.28
+76.63
+24.42
+19.23
+Caption
+3.25
+8.78
+11.24
+6.91
+0
+5
+10
+15
+20
+25
+relative mIoU gain (%)
+Object Stuff
+ADE
+V21
+V20
+C60
+C59
+City
+Figure D.1. Relative mIoU gain of DEAL with DINOv3 and CLIP
+when each token takes the class with the highest soft segmentation
+ˆoi
+r, compared with the highest overlap σ(ˆωi
+r) alone. The presence
+prediction improves mIoU on all benchmarks
+in Equation (6), so that Lalign pairs the caption with the
+average of all tokens of a, train hpres to predict whether a
+caption describes a, and remove hovl and Lovl, because no
+overlap is available. The caption variant assigns classes by
+the similarity between the tokens ˜Xa and the class names in
+the shared token space, weighted by the predicted presence.
+Table D.2 shows that dense supervision yields a higher
+mIoU than caption supervision for all four encoder pairs on
+all four benchmarks. With DINOv3 and CLIP, the mIoU
+drops from 83.03 to 26.63 on VOC21 and from 24.45 to
+10.79 on COCO-Stuff when captions replace the dense su-
+pervision. A caption states which objects appear in a but not
+which tokens they cover, so a model can match a caption to
+an image without relating individual tokens [5, 54, 83]. The
+data, the encoders, and the hyperparameters are the same in
+both variants, so the difference stems from the supervision
+alone: DEAL learns the dense relationships between the to-
+kens of a and b from dense supervision, and does not learn
+them from captions (D3).
+D.3. Expressions Without a Target
+(D3) asks whether relating all tokens jointly localizes b in
+a more accurately than comparing them independently. An
+7
+
+
+val
+testA
+testB
+Method
+gIoU N-acc gIoU N-acc gIoU N-acc
+DINOde [81]
+23.6
+10.5
+34.1
+15.1
+27.3
+16.0
+dino.txt [34, 67]
+28.3
+24.3
+25.7
+23.4
+27.4
+22.3
+DEAL
+66.5
+67.9
+64.0
+60.4
+58.0
+63.1
+Table D.3. Generalized referring expression segmentation on
+gRefCOCO [44]. Best and 2nd best results are highlighted.
+Table D.4. Ablation of the two training stages and of the po-
+sitional encodings P, with DINOv3 and CLIP. mIoU (%). Best
+and 2nd best are highlighted.
+Variant
+V20 City ADE
+DEAL
+96.8 44.6
+23.2
+Single stage 96.7 42.6
+21.4
+w/o P
+96.4 39.7
+21.5
+expression that describes nothing in the image tests this di-
+rectly, since the correct mask is empty and no single token
+can show that. gRefCOCO [44] contains such expressions
+in all of its splits. We report N-acc, the fraction of them
+with an empty mask, and gIoU [44], the mean IoU over all
+expressions, in which an expression that describes nothing
+counts as one if its mask is empty and as zero otherwise.
+We compare with DINOde [81] and dino.txt [34, 67],
+run with their released weights and sliding-window infer-
+ence, and with the expression in place of the class names.
+A pixel belongs to their mask if its score for the expression
+is higher than for every background word. For DEAL, the
+mask contains the tokens with σ(ˆωi
+r) ≥0.5 if σ(ˆπr) ≥0.5,
+and is empty otherwise.
+The three splits give the same result (Table D.3). Both
+baselines return a non-empty mask for more than three quar-
+ters of the expressions that describe nothing. They compare
+each pixel with the expression independently, so a single
+pixel with a higher score for the expression than for the
+background words gives a non-empty mask. DEAL pre-
+dicts with hpres from all tokens jointly whether the expres-
+sion describes anything in the image, and its N-acc is at
+least 37 points above both baselines. Its gIoU is at least
+29 points higher, which follows in part from N-acc, since
+an expression that describes nothing has an IoU of zero un-
+less its mask is empty. Relating all tokens jointly therefore
+establishes whether b is in a at all, which comparing them
+independently does not (D3).
+D.4. Additional Ablations
+Two training stages.
+DEAL trains in two stages.
+The
+first stage trains only the projections WA and WB with
+Lalign and Lgram, and the second stage trains all compo-
+nents with Ltotal (Equation (15)). The steering transformer
+F therefore starts from tokens ˜Xa and ˜Yb that already lie in
+a shared token space. We test whether this is necessary with
+a variant that skips the first stage and trains all components
+with Ltotal from the start, for 100 epochs. In this variant,
+WA and WB start from their random initialization, so dur-
+ing the first epochs F receives tokens of two feature spaces
+that are unrelated to each other, and Lalign has to align them
+while Lcls, Lrank, and Lovl already train F to learn dense
+relationships between them. The single-stage variant trains
+with Ltotal for more epochs than the second stage of DEAL
+(100 instead of 75), so a lower accuracy does not stem from
+a shorter training of F. Table D.4 shows that the single-
+stage variant reaches an mIoU of 42.6 on Cityscapes and
+21.4 on ADE20K, compared with 44.6 and 23.2 for DEAL.
+Learning the shared token space before the steering trans-
+former therefore improves dense alignment, which agrees
+with the ablation of Lalign in Table 4: in both cases, F has
+to relate tokens that are not yet aligned (D1).
+Positional encodings.
+DEAL adds fixed 2D sinusoidal
+positional encodings P to the tokens ˜Xa before the steer-
+ing transformer, so the input of F contains ˜Xa + P. We
+train a variant without P, whose input contains ˜Xa instead,
+and keep everything else unchanged, including both train-
+ing stages. Without P, the self-attention of F is invariant
+to the order of the tokens of a, so F can infer the location
+of a token only from the information about position that the
+features of the frozen ΦA retain. Location matters in two
+places. First, the training data contains descriptions that
+refer to a location, such as “right sheep” (Figure 3), and
+F can only separate the described instance from other in-
+stances of the same class if it has access to the location of
+each token. Second, hovl predicts the overlap of each token,
+and neighboring tokens tend to have similar overlaps, which
+F can exploit only if it can identify neighbors. Table D.4
+shows that the variant without P reaches an mIoU of 39.7
+on Cityscapes and 21.5 on ADE20K, compared with 44.6
+and 23.2 for DEAL. Explicit positional encodings therefore
+help F relate neighboring tokens of a (D2). The difference
+is small on VOC, because class names do not refer to loca-
+tions, and the features of ΦA already separate objects.
+E. More Qualitative Examples
+E.1. Qualitative Results on 2D
+This section complements the discussion of Table 1 in Sec-
+tion 5.1 with three figures.
+Figure E.1 compares DEAL
+with DINOde [81] on a Cityscapes image whose query set
+leaves the road unnamed and contains two absent classes.
+DINOde takes a softmax over the queries, so it spreads the
+probability of every pixel over the listed classes. Its “car”
+map extends onto the road, and “dog” and “notebook” keep
+8
+
+
+“building”
+“car”
+“dog”
+“notebook”
+“pole”
+DINOde
+“building”
+“car”
+“dog”
+“notebook”
+“pole”
+DEAL
+Present objects
+Absent objects
+Thin objects
+Figure E.1. Comparison with DINOde [81] on a street scene, including a failure case of DEAL. Both methods localize the buildings
+and the cars, and DEAL localizes more accurately. For the “car”, DEAL identifies also the car on the bottom of the image, while DINOde
+detects it poorly. The scene contains no dog and no notebook. DINOde still spreads similarity over the road and the facades for both
+queries, whereas the map of DEAL stays empty due to separating presence detection and localization. For “pole”, DEAL responds only
+on the two nearest poles and misses the distant poles and the traffic light, which DINOde highlights. This failure on thin objects matches
+the per-class results in Table 1. Overall, DEAL predicts highly localized segmentation maps with sharp boundaries. Every heatmap is on a
+brightness level between 0 and 1, with higher brightness indicating higher soft segmentation probability.
+Image
+“wall”
+“windowpane”
+“door”
+“railing”
+“signboard”
+“floor”
+“earth”
+“building”
+“awning”
+“step”
+Figure E.2. Visible classes that the annotation omits. The ADE20K [91, 92] ground truth of this image contains four classes (dark
+tags). It labels the whole facade as “building” and the pavement as “earth”. The six queries with white tags are ADE20K classes that the
+ground truth of this image does not contain, although each of them is visible. DEAL localizes all six. It separates the wall surface from the
+windows and the doors, and it finds the balcony railings and the signboard. The benchmark counts every pixel that DEAL assigns to one
+of these classes as an error. The pavement responds to “floor” and not to “earth”, so DEAL finds the region under a different name. DEAL
+also responds to “awning” and “step” on the correct regions. All maps show independent per-query probabilities on a scale from 0 to 1.
+nonzero probability.
+DEAL scores each query indepen-
+dently and returns empty maps for the absent classes. The
+same figure shows a failure of DEAL on thin objects, where
+it misses most of the poles that DINOde finds. Figure E.2
+shows an ADE20K image whose ground truth contains four
+classes. DEAL localizes six further ADE20K classes that
+are visible in the image and absent from its annotation,
+such as the windows, the doors and the balcony railings.
+It also finds the pavement under the name “floor” and not
+under the annotated name “earth”. The benchmark counts
+such predictions as errors, which explains a part of the gap
+on ADE20K. Figure E.3 shows free-form text queries on
+COCO images. DEAL separates instances of the same class
+by position and by attribute, and it returns all instances for
+a plural query.
+E.2. Qualitative Results on 3D
+Figure E.4 compares DEAL with Mosaic3D [39] on a Scan-
+Net200 validation scene and shows both sides of the trade-
+off from Section 5.2. The scene contains 11 annotated fore-
+ground classes. Mosaic3D predicts 33 classes, and the 23
+classes that are absent from the scene cover 54% of the an-
+notated points. It labels 78% of the radiator as “vent” and
+35% of the window as “blinds” or “windowsill”. It also
+splits single objects between related classes. The desk is
+50% “desk” and 38% “dresser”, and the shelf unit is 67%
+“bookshelf” and 33% “shelf”. DEAL predicts “vent” and
+“blinds” as absent and labels 91% of the radiator, all of the
+window, 89% of the desk and 89% of the shelf unit cor-
+rectly. Overall, DEAL labels 64% of the annotated points
+9
+
+
+Image
+“every zebra”
+“zebra on the left”
+“zebra in the middle”
+“zebra on the right”
+Image
+“football”
+“man in black t-shirt”
+“man in blue t-shirt”
+“trees”
+Image
+“man white shirt”
+“umbrella”
+“every car”
+“building”
+Image
+“every book”
+“every racket”
+“mobile phone”
+“bottle”
+Image
+“aeroplane wing”
+“building”
+“every car”
+“trees”
+Image
+“sofa”
+“curtains”
+Image
+“motorcycle”
+Figure E.3. Text-query localization with DEAL. Each row shows an input image followed by the similarity map of DEAL for the text
+query in the corner tag. The last row holds two scenes. DEAL separates instances of the same class by position (“zebra on the left”) and
+by attribute (“man in black t-shirt”), and it returns all instances for a plural query (“every zebra”, “every car”). The maps stay sharp for
+objects such as the mobile phone, the racket and the tree line between the parking lots.
+correctly and Mosaic3D 37%.
+DEAL predicts 16 classes, and its 7 absent classes cover
+29% of the annotated points. Most of these points belong
+to the cabinet on the right.
+DEAL labels 93% of it as
+“wardrobe”, because the presence head scores “wardrobe”
+(0.99) above the annotated class “cabinet” (0.40).
+One
+wrong presence decision therefore costs the whole object,
+which lowers the per-class accuracy. The presence head
+also does not separate near-synonymous labels. It scores
+“chair” and “office chair” as present, and both methods la-
+bel the chair as “office chair”. Mosaic3D is more accurate
+on the dresser, which DEAL partly assigns to the bed above.
+Figure E.5 shows text queries on an apartment from
+Replica [68], a dataset that DEAL has not seen during train-
+ing. DEAL finds chairs, tables, pillows and lamps in all
+rooms where they occur, and it separates the armchairs from
+the dining chairs. For “every bathtub”, the presence head
+predicts an empty mask. The model trains on single Scan-
+Net rooms, and the apartment is several times larger, so the
+alignment transfers across both dataset and scene scale. Re-
+lations between objects do not transfer. The query “this is a
+chair. it is at the desk” responds on all chairs with similar
+probability (0.78 on the desk chair and 0.77 elsewhere). We
+attribute this to the small amount of dense supervision, since
+Multi3DRefer covers only the ScanNet training scenes.
+Figure E.6 shows a ScanNet++ scene. DEAL transfers
+to the new dataset without retraining and segments the fre-
+quent classes well, with 91% of the chairs, 90% of the tables
+and 95% of the refrigerator labeled correctly. The remain-
+ing errors concentrate on classes that the ScanNet training
+descriptions rarely contain, such as ceiling lamps. For these
+classes the presence prediction is less reliable, and DEAL
+10
+
+
+Scene
+Mosaic3D, labels
+Mosaic3D, errors
+Ground Truth
+DEAL, labels
+DEAL, errors
+bed
+window
+shelf
+desk
+cabinet
+mattress
+wardrobe
+dresser
+closet door
+bookshelf
+radiator
+closet wall
+trash bin
+door
+trash can
+recycling bin
+vent
+blinds
+windowsill
+other classes
+wrong
+correct
+Figure E.4. Open-vocabulary segmentation of a ScanNet200 scene. The top row shows the scene and the prediction of Mosaic3D [39],
+and the bottom row shows the ground truth and the prediction of DEAL. The label panels color each point by its class, and the error panels
+mark wrong points in red and correct points in gray. Both methods choose among the 197 foreground classes. Points that the benchmark
+ignores (wall, floor, unannotated) are light gray.
+assigns their points to another class, which accounts for
+most of the difference to Mosaic3D on this dataset in Ta-
+ble 2. DEAL also tends to use the class names of its train-
+ing data, for example “cabinet” for a kitchen cabinet and
+“board” for a whiteboard. Both effects stem from the lim-
+ited training data, so training on descriptions with a broader
+vocabulary is a direct way to reduce them.
+E.3. Image Queries in 3D Scenes
+In this setting, the query is a photo and DEAL predicts
+which part of a 3D scene the photo shows. Figure E.8 shows
+three frames of a ScanNet scene as queries. A close-up of
+the counter gives a small region at the counter, a wider shot
+of the same corner gives a larger region, and a photo of the
+toilet moves the region to the other end of the room. Fig-
+ure E.9 shows two photos from other scenes. DEAL pre-
+dicts a presence of 0.00 for the office and 0.08 for the other
+bathroom, and the soft segmentation is empty in both cases.
+The overlap alone is not empty. For the photo of another
+bathroom, it responds to the sink of the scene, since the
+photo shows similar sinks. The presence removes this re-
+sponse, which is why DEAL predicts presence separately
+from the overlap.
+11
+
+
+Scene
+“every chair”
+“every armchair”
+“every table”
+“every pillow”
+“every lamp”
+“every bathtub”
+“this is a chair. it is at the desk”
+Figure E.5. Text queries on a Replica [68] apartment. The first panel shows the apartment from above with the ceiling removed. Each
+other panel shows the per-point probability of DEAL for the text query in its corner tag, on a color scale from 0 to 1. DEAL trains on
+ScanNet only and has not seen Replica.
+Scene
+Mosaic3D, labels
+Mosaic3D, errors
+Ground Truth
+DEAL, labels
+DEAL, errors
+chair
+table
+kitchen cabinet
+refrigerator
+door
+ceiling lamp
+trash can
+window
+box
+kitchen counter
+cabinet
+whiteboard
+printer
+computer tower
+board
+office chair
+monitor
+suitcase
+sink
+other classes
+wrong
+correct
+Figure E.6. Open-vocabulary segmentation of a ScanNet++ scene. Both methods train on ScanNet and have not seen ScanNet++. The
+top row shows the scene and the prediction of Mosaic3D [39], and the bottom row shows the ground truth and the prediction of DEAL.
+The label panels color each point by its class, and the error panels mark wrong points in red and correct points in gray. Both methods
+choose among the 97 foreground classes of the benchmark. The ceiling is removed for visibility, and points that the benchmark ignores
+(wall, floor, unannotated) are light gray.
+12
+
+
+Scene
+“every chair”
+“every table”
+“every whiteboard”
+“every window”
+Scene
+“every bookshelf”
+“every chair”
+“every table”
+“every window”
+Scene
+“every bed”
+“every shelf”
+“every table”
+“every door”
+Scene
+“every bathtub”
+“every toilet”
+“every cabinet”
+“every sink”
+Scene
+“every bed”
+“every night stand”
+“every pillow”
+“every lamp”
+Scene
+“every bed”
+“every curtain”
+“every sofa”
+“every shelves”
+ScanNet
+Matterport3D
+Figure E.7. Text queries in 3D scenes. Each row shows one scene and the soft segmentation ˆoi
+r of DEAL for four text queries, on a color
+scale from 0 to 1. The top three scenes are from ScanNet [15] and the bottom three from Matterport3D [9]. Walls and ceilings that face
+away from the viewer are removed for visibility.
+13
+
+
+Query
+DEAL
+Figure E.8. Image queries from the same scene. The top row shows three frames of a ScanNet scene, and the bottom row shows the
+scene with the soft segmentation ˆoi
+r of DEAL for each frame, on a color scale from 0 to 1.
+Query
+Overlap σ(ˆωi
+r)
+Soft segmentation ˆoi
+r
+Figure E.9. Image queries from other scenes. Each row shows a photo from a different ScanNet scene, the overlap σ(ˆωi
+r) that DEAL
+predicts for it in the scene of Figure E.8, and the soft segmentation ˆoi
+r, which is the product of presence and overlap (Equation (10)). All
+maps use a color scale from 0 to 1.
+14

@@ -1,0 +1,704 @@
+Title: NegSplit: Learning to Match and Exclude for Negation-Aware Image-Text Matching
+
+URL Source: https://arxiv.org/pdf/2612.03892v1
+
+Published Time: Thu, 03 Dec 2026 03:25:15 GMT
+
+Number of Pages: 18
+
+Markdown Content:
+# NegSplit: Learning to Match and Exclude for Negation-Aware Image–Text Matching 
+
+## Kacper Bujak Kamil Pi˛ etak Dominik ˙ Zurek Kamil Faber Faculty of Computer Science AGH University of Krakow, Poland 
+
+{kbujak,kpietak,dzurek,kfaber}@agh.edu.pl 
+
+## Abstract 
+
+Image–text models such as CLIP recognize the general con-tent of a caption but struggle with conditions specifying what must be absent. This limitations makes it difficult to distinguish a correct match from an image that also con-tains an excluded object. Recent methods improve negation handling by adapting encoders, correcting text representa-tions, or explicitly penalizing excluded content. We investi-gate whether jointly adapting matching and exclusion rep-resentations can support effective negation-aware match-ing without predefined exclusion-embedding targets, while keeping candidate scoring efficient. To this end, we intro-duce NegSplit, a compact adapter that learns complemen-tary matching and exclusion representations from frozen CLIP features. Its score combines similarity to the com-plete caption with a gated, thresholded penalty for evidence of excluded content. Training requires no target embedding naming the excluded concept, and inference requires no ex-ternal query parser. All adapter outputs are computed once per caption and reused across images, enabling the same score to serve multiple-choice matching and retrieval with two inner products per candidate. NegSplit achieves the highest mean overall accuracy among the compared meth-ods on NegBench-COCO and NegBench-VOC. 
+
+## 1. Introduction 
+
+Image–text models such as CLIP [18] support a wide vari-ety of tasks ranging from retrieving images with natural lan-guage queries [9] to selecting captions that describe an im-age [16]. Successful matching requires attention to the con-ditions expressed in a description, including what should be absent. For example, the query “a cat without a dog” requires a cat to be present and a dog to be absent, so an im-age containing both objects is an incorrect match. However, CLIP-based models often struggle to distinguish affirmative and negated descriptions [2], making these conditions diffi-a cat without a dog  
+
+> Frozen CLIP text encoder
+> NegSplit
+> learned text embeddings
+> Matching
+> full caption
+> Exclusion
+> forbidden dog
+> once per query
+> match − gated penalty
+> Fixed image embeddings
+> CLIP
+
+# ≈  
+
+> can miss “without”
+> NegSplit
+> match penalty
+> Efficient scoring · Two dot products per candidate
+
+Figure 1. CLIP can overlook “without” and match “a cat without a dog” to an image containing both. NegSplit makes exclusion explicit, jointly learning matching and exclusion text embeddings to penalize excluded content while keeping CLIP frozen and image embeddings unchanged. 
+
+cult to enforce in caption selection and image retrieval. Recent work improves negation handling by adapting en-coders [2, 19], correcting frozen representations [12], or explicitly penalizing evidence for excluded content [21]. Among methods that keep the encoders frozen, PeakPatch learns text representation corrections from intermediate CLIP features and supplements them with a candidate-dependent score correction network (SCN) for multiple-choice matching [12]. CLIPGlasses trains an exclusion representation using embeddings of prompts naming the negated object, and predicts the penalty strength separately for each image–text pair [21]. PeakPatch’s SCN path for multiple-choice matching and CLIPGlasses require neural computation for every candidate pair. PeakPatch’s ordinary retrieval path uses its embedding correction without SCN. Such distinction motivates keeping candidate scoring inex-pensive while using the same score for matching and re-trieval. This raises a question: can matching and exclu-sion representations be learned jointly through image–text arXiv:2612.03892v1 [cs.CV] 2 Dec 2026 matching objectives, without predefined exclusion embed-ding targets, while retaining inexpensive candidate scoring? We introduce NegSplit , a compact CLIP adapter that ad-dresses both aspects through a structured learned scoring function. NegSplit jointly learns a correction to the full-query matching embedding and a separate exclusion repre-sentation through contrastive and multiple-choice matching objectives, without predefined exclusion-embedding tar-gets. A continuous query-dependent gate scales both the matching correction and a rectified exclusion penalty with a learned similarity threshold. All adapter outputs are com-puted once per query and reused across images, requiring only two inner products and scalar operations per candidate. Our experimental study examines NegSplit’s effective-ness and the role of its scoring design. We evaluate affirma-tive, negative, and hybrid multiple-choice questions (MCQ) matching on the COCO [11] and VOC [4] datasets, where NegSplit achieves the highest mean overall accuracy among the compared methods. 
+
+Contributions. In summary, we make three contribu-tions: 1. Joint learning of matching and exclusion represen-tations. NegSplit learns complementary matching and exclusion representations from frozen CLIP features. The exclusion representation is optimized through im-age–text matching objectives, without predefined target embeddings of negated concepts or inference-time con-cept parsing. 2. Query-only adapter computation. The matching cor-rection, exclusion representation, and negation gate de-pend only on the query. Reusing these outputs across candidates enables image-dependent exclusion through two inner products and scalar operations, without pair-wise neural-network evaluation. 3. Empirical evaluation of effectiveness and scoring de-sign. NegSplit achieves the highest reported mean over-all accuracy on NegBench-COCO and NegBench-VOC multiple-choice matching. Under matched training con-ditions, it achieves accuracy close to a generic pairwise neural scorer at substantially lower candidate-scoring cost. 
+
+## 2. Related Work 
+
+Problem and benchmarks. Contrastive dual encoders such as CLIP [18] capture the general meaning of captions but struggle with fine-grained semantics [22, 23]. Compo-sitionality benchmarks expose difficulties in matching im-ages to descriptions that combine the same concepts differ-ently [7, 13, 14, 20]. Negation is particularly challenging because models must distinguish mentioned objects or at-tributes from those asserted to be absent [17]. An image containing a cat and a dog satisfies “a cat with a dog” but vi-olates “a cat without a dog”. As a result, matching requires distinguishing affirmed from excluded content. Although negation can produce hard-negative captions, it poses a distinct challenge compared to compositional changes to objects, attributes, or relations that do not express nega-tion. CC-Neg evaluates this capability by pairing valid captions with incorrect negated alternatives [19], while NegBench evaluates multiple-choice matching and retrieval with negated queries [2]. In NegBench’s COCO [11] and VOC [4] multiple-choice protocols, models select the highest-scoring description from four options, exactly one of which is correct. Questions are grouped by the correct answer: affirmative descriptions specify presence, negative descriptions specify absence, and hybrid descriptions com-bine both. 
+
+Encoder adaptation. Several approaches improve nega-tion handling by adapting pretrained encoders with negation-aware objectives. CoN-CLIP introduces negated caption distractors into contrastive training [19], while NegationCLIP fine-tunes the text encoder on negation-inclusive descriptions generated using language and mul-timodal language models [15]. NegBench investigates fine-tuning baseline CLIP and NegCLIP using synthetic caption and multiple-choice data [2]. These methods demonstrate the value of explicitly supervising distinctions between cor-rect and incorrect negated descriptions. Approaches such as NEAT investigate more targeted up-dates; for example, updating normalization parameters us-ing unlabeled data at test time and evaluating the transfer of the adapted model to unseen tasks [6]. It is noteworthy that encoder adaptation encompasses different supervision requirements and deployment settings, rather than a sin-gle large-scale fine-tuning strategy. These differences must be considered when comparing accuracy and computational cost. 
+
+Frozen-encoder adaptation. Frozen-encoder adaptation modifies representations or similarity scores while preserv-ing pretrained encoder weights [24]. CLIP-Adapter learns residual feature updates for few-shot classification [5]. Learned adaptation can also operate at the representation and score levels. PeakPatch [12] extracts information from frozen intermediate text features through an Embedding Correction Network, which predicts a residual adjustment to the final text embedding. A complementary Score Cor-rection Network predicts a candidate-dependent adjustment for multiple-choice matching, while retrieval uses the cor-rected embeddings alone [12]. DCSM instead retains text-token and image-patch features, constructing dense similar-ity maps that a lightweight convolutional network converts into matching scores [10]. These approaches illustrate dif-ferent ways to allocate computation between query process-ing and candidate comparison: representation correction supports simple similarity evaluation, while learned pair-wise scorers introduce richer interactions at an additional cost for each image–text pair. 
+
+Explicit exclusion. Exclusion-based methods separate desired and undesired content when constructing repre-sentations or matching scores. The method proposed in [8] learns sparse image and text representations and uses concept-associated dimensions to answer explicit ex-clusion queries of the form “A but not B.” LCSE uses a language model to parse concepts and logical operators, combines calibrated concept evidence through explicit con-straint rules, and edits the original similarity score [3]. CLIPGlasses [21] preserves the original CLIP similarity as its base matching score and learns an exclusion representa-tion through a Lens module supervised using embeddings of prompts naming the negated object. A Frame module pre-dicts penalty strength from each image–text pair. The score subtracts a rectified exclusion-similarity penalty, activated at inference by a hard decision from a text-based negation classifier. Training includes a final stage that jointly opti-mizes Lens and Frame. These approaches implement exclusion through concept-associated dimension selection, explicit logical constraints, or a similarity penalty. 
+
+Research gap and our contribution. PeakPatch estab-lishes learned correction of the matching representation but uses pair-dependent neural scoring for multiple-choice matching [12]. CLIPGlasses learns explicit exclusion while retaining the original matching representation, using concept-embedding supervision and pair-dependent penalty scaling [21]. These approaches motivate a complemen-tary question: can both matching and exclusion representa-tions be adapted jointly through matching objectives, with-out predefined exclusion-embedding targets, while keeping all adapter computation independent of the candidate im-age? NegSplit investigates this combination. Its query-only representations and coefficients retain image-dependent ex-clusion through two similarities, enabling the same struc-tured score for matching and retrieval. 
+
+## 3. Method 
+
+NegSplit adds a compact trainable text adapter to frozen CLIP, as presented in Figure 2. The adapter combines in-termediate text features (part a) to produce complemen-tary matching and exclusion representations (part b). The matching branch refines CLIP’s text embedding for the complete query, including negation, while the exclusion branch learns a reference for content the query rules out. A learned negation gate scales both the matching correction and the exclusion penalty. For each candidate image (part c), the score com-bines similarity to the matching representation with a penalty for alignment with the exclusion representation. The penalty activates when exclusion similarity exceeds a learned threshold, with its magnitude controlled by the gate and a learned global strength. For “a cat without a dog,” this allows evidence of a dog to reduce the score, as illustrated in the figure. All adapter outputs are computed once per query and reused across candidate images. With cached image em-beddings, each comparison requires two inner products and scalar operations. We train the adapter and scoring parame-ters jointly while keeping both CLIP encoders frozen. 
+
+3.1. Problem Formulation 
+
+Given an image I and a text query T , we learn a compatibil-ity score s(I, T ) for ranking images or selecting a caption from a set of alternatives. A query may specify both desired and unwanted content. For example, “a cat without a dog” requires a cat to be present and a dog to be absent. An image containing both objects violates the query despite matching both nouns. Let fI and fT be the frozen CLIP image and text en-coders, respectively. Their normalized output embeddings are vI = norm( fI (I)) ,eCLIP (T ) = norm( fT (T )) ,
+
+where norm( x) = x 
+
+> ∥x∥2
+
+and both embeddings lie in Rd.CLIP scores the pair by the inner product v⊤ 
+
+> I
+
+eCLIP (T ),which equals cosine similarity because both embeddings are normalized. 
+
+3.2. Query Feature Extraction 
+
+To link negation to the undesired concept, the adapter needs information about how words are used together. For exam-ple, “a cat without a dog” and “a dog without a cat” mention the same objects but impose different requirements. Peak-Patch’s analysis of CLIP ViT-B/32 shows that intermediate layers distinguish affirmative and negated text more clearly than the final layers [12]. We therefore read CLIP’s inter-mediate features for each token and learn how to combine them. We use layers 6 and 8, corresponding to the earlier anchor and compositional peak identified by PeakPatch. We learn a weighted mixture of these features before pooling. 
+
+Layer mixing. Let H(ℓ)(T ) ∈ RL×m denote the token features at layer ℓ, where L is the padded sequence length and m is the hidden width. Two trainable scalars determine mixing weights shared across queries and token positions: 
+
+(w6, w 8) = softmax( a6, a 8).Each image separately       
+
+> Image embedding
+> (a) Query feature extraction (b) Matching and exclusion (c) Exclusion-aware scoring
+> “a cat without a dog”
+> Frozen CLIP
+> text encoder Original CLIP embedding
+> Layer mixing Attention pooling
+> Learn which contextual features to emphasize
+> Sentence summary Pooled
+> Shared context
+
+Matching 
+
+> Represent the whole query
+> Gated correction to CLIP
+> Negation gate
+> Scale correction and penalty
+
+Exclusion  
+
+> Represent what should be absent
+> Learned exclusion reference
+> Satisfies query Violates query
+> Full-query match
+
+− Gated exclusion penalty 
+
+Final score 
+
+> Penalty starts above a learned similarity threshold
+
+Figure 2. NegSplit separates full-query matching from exclusion of unwanted content. (a) The adapter mixes intermediate features from frozen CLIP and pools contextual token features with learned attention, complementing a separate sentence summary. (b) The joined summaries inform matching and negation gating, while the pooled summary alone produces the exclusion reference. The gate scales both the correction to CLIP’s text embedding and the exclusion penalty. (a–b) Query representations and the gate are computed once per query. (c) Each candidate image embedding is compared with the matching and exclusion representations; scoring subtracts a gated penalty when exclusion similarity exceeds a learned threshold. 
+
+We take a weighted average of corresponding token features and normalize it: 
+
+X(T ) = LN a
+
+
+
+w6H(6) (T ) + w8H(8) (T )
+
+
+
+. (1) The resulting matrix X(T ) ∈ RL×m contains one mixed feature vector per token. We normalize each token us-ing a trainable LayerNorm normalization LN a warm-started from CLIP’s final LayerNorm. 
+
+Attention pooling. We summarize the query using a learned weighted average of the mixed token features. Each feature captures contextual information, and the attention weights determine how strongly it contributes to the pooled summary. First, we assign an attention score to each mixed token feature Xj (T ) ∈ Rm:
+
+uj (T ) = q⊤KX j (T )
+
+√m ,
+
+where K ∈ Rm×m and q ∈ Rm are trainable parameters shared across queries. We obtain attention weights αj (T ) by applying softmax to the scores uj (T ) over V(T ), the positions from the start-of-text token through the end-of-text (EOT) token. Finally, we combine the token features using these weights: 
+
+hneg (T ) = X 
+
+> j∈V (T)
+
+αj (T )Xj (T ) ∈ Rm. (2) The matching and gate-supervision losses in Section 3.5 jointly train q and K, allowing the model to learn which contextual features to emphasize without token-level atten-tion supervision. 
+
+Shared context. We concatenate the mixed EOT fea-ture XEOT (T ), which summarizes the sentence, with the attention-pooled feature hneg (T ) to form a shared context: 
+
+c(T ) = [ XEOT (T ); hneg (T )] ∈ R2m.
+
+The matching and gate branches use c(T ), while the exclu-sion branch uses hneg (T ) directly. The next subsection de-scribes how these features produce the gate and embeddings used for scoring. 
+
+3.3. Matching, Exclusion, and Negation Gate 
+
+From the features defined above, the adapter predicts a negation gate, a matching correction branch, and an exclu-sion embedding branch. These branches determine how to adjust the query representation and penalize visual content denied by the query. 
+
+Negation gate. A multilayer perceptron (MLP) gp reads the shared context and predicts whether the query contains negation: 
+
+p(T ) = σ(gp(c(T ))) , (3) where σ is the sigmoid function. Training encourages high gate values for queries containing negation and low values for affirmative queries (see Section 3.5). The gate scales both the matching correction and the exclusion penalty. Matching. The matching branch learns to adjust CLIP’s original text embedding so that image comparison better ac-counts for the complete query, including negation. An MLP 
+
+g∆ reads the shared context and predicts a correction vector: 
+
+∆( T ) = g∆(c(T )) ∈ Rd. (4) We scale this correction by the gate, add it to the original embedding, and normalize: 
+
+ematch (T ) = norm  eCLIP (T ) + p(T )∆( T ). (5) For “a cat without a dog,” this embedding is trained to rep-resent the complete requirement of a cat’s presence and a dog’s absence. 
+
+Exclusion. The exclusion branch learns a reference em-bedding for visual content ruled out by the query. For “a cat without a dog,” its intended role is to identify evidence of a dog so that dog-containing images can receive a penalty. We obtain this embedding by projecting and normalizing the pooled summary: 
+
+eneg (T ) = norm( Pneg hneg (T )) , (6) where Pneg ∈ Rd×m is a trainable projection warm-started from CLIP’s text projection. The scoring rule in Section 3.4 compares each image embedding with eneg (T ) and penal-izes sufficiently high similarity. Unlike direct supervision with embeddings of negated concepts, the exclusion branch receives no concept-level embedding targets. Its representation is shaped by the joint matching objectives through the final score, providing a learned exclusion signal. 
+
+3.4. Exclusion-Aware Scoring 
+
+Consider the queries “a cat” and “a cat without a dog.” An image containing both a cat and a dog satisfies the first query but violates the second. Therefore, the presence of a dog should count against the image only when the query explicitly rules it out. NegSplit captures this distinction by combining a match-ing score for the complete query with a penalty for similar-ity to its exclusion embedding. The textual negation gate controls how strongly this penalty is applied: for “a cat,” the gate is trained to suppress exclusion, whereas for “a cat without a dog,” it allows evidence of a dog to reduce the score. The resulting score is 
+
+s(I, T ) = v⊤ 
+
+> I
+
+ematch (T )
+
+− βp (T ) max  0, v ⊤ 
+
+> I
+
+eneg (T ) − τ  . (7) The first inner product measures compatibility with the complete query. The exclusion penalty is zero when 
+
+v⊤ 
+
+> I
+
+eneg (T ) ≤ τ and increases linearly above this threshold. Its magnitude is scaled by the query’s negation gate p(T )
+
+and the positive strength β = exp( b). Both b and τ are trainable scalars shared across all queries and images. Al-though the gate depends only on the query, exclusion sim-ilarity depends on the candidate image, allowing the same query to produce different penalties for different candidates. Rectification and the positive strength ensure that exclusion can only lower the matching score. Exclusion similarity is a learned scoring signal, not a calibrated probability of object presence. As p(T ) approaches zero, both the matching cor-rection and the exclusion penalty vanish, recovering frozen CLIP scoring in the limit. 
+
+Computation across candidates. The adapter computes 
+
+ematch (T ), eneg (T ), and p(T ) once per query. Each can-didate then requires two d-dimensional inner products and scalar operations, giving O(N d ) scoring cost for a gallery of N cached images. No learned neural network is evalu-ated separately for each image–text pair. 
+
+3.5. Training Data and Objectives 
+
+We train the adapter and scoring parameters jointly with contrastive and multiple-choice matching losses, together with a loss for detecting textual negation. Both CLIP en-coders remain frozen. 
+
+Training examples. Each training row contains an image and seven descriptions: an original caption T oi , a caption with a true negation T ti , a caption with a false negation T fi ,and four multiple-choice options. The contrastive captions 
+
+T ti and T fi combine the original caption with a negation clause. The MCQ options can instead be short descriptions of presence or absence. Object negations are designated true when they deny a category absent from COCO annota-tions [11], and false when they deny an annotated category. For example, for an image annotated with a cat and no dog, “no dog” is designated true and “no cat” false. Absent object categories are sampled from categories that frequently co-occur with annotated objects in the im-age, excluding categories annotated as present. The gener-ated descriptions also include action negations. Validation uses separate images and sentence templates not used dur-ing training. Full dataset construction details are provided in the supplementary material. 
+
+Contrastive matching. Each of the B training rows con-tributes three captions: original T oi , true-negation T ti , and false-negation T fi . We score each image against all 3B
+
+captions. Then, we scale scores by a fixed factor of 100 before softmax, corresponding to a temperature of 0.01, to sharpen the distribution over candidate matches, allowing small score differences to produce more distinct training probabilities. We average three cross-entropy terms: 
+
+LNCE = 13 (LI→o + LI→t + LT →I ) . (8) The first two terms retrieve each image’s original and true-negation captions, respectively. Since both are valid, we exclude the paired true-negation caption when the origi-nal is the target, and vice versa. False-negation captions remain distractors, although their invalidity is established only for their source image. The third term averages text-to-image cross-entropy over original and true-negation cap-tions, each retrieving its paired image among the B images; false-negation captions are not used as text queries. Each query has a single assigned target, so other seman-tically valid matches in the batch can act as negatives. Sup-plementary material discusses this ambiguity and the unre-solved sampling details. 
+
+Multiple-choice matching. For each image Ii, we train the model to select the correct description from four op-tions Qi1, . . . , Q i4. Let ki denote the correct option and 
+
+zik = 100 s(Ii, Q ik ) its scaled matching logits (following the scaling logic from above). We minimize the cross-entropy: 
+
+LMCQ = − 1
+
+B
+
+> B
+
+X
+
+> i=1
+
+log exp( zik i )
+
+P4 
+
+> k=1
+
+exp( zik ) . (9) The distractors encourage the model to distinguish descrip-tions that differ in their presence or absence claims. Both matching losses use the complete score in Eq. (7), training matching and exclusion jointly. 
+
+Gate supervision. We train the gate to detect whether a description contains negation, independently of whether it matches the image. Let Tir denote the r-th description in training row i. The data generator assigns yir = 1 for descriptions containing negation and 0 otherwise. With 
+
+pir = p(Tir ), we average binary cross-entropy over all seven descriptions in each of the B rows: 
+
+Lp = − 17B
+
+> B
+
+X
+
+> i=1 7
+
+X
+
+> r=1
+
+yir log pir + (1 − yir ) log(1 − pir )
+
+(10) This encourages high gate values for negated descriptions and low values for affirmative ones. Image-dependent scor-ing then determines whether the negated content warrants a penalty. 
+
+Joint optimization. We optimize all trainable compo-nents together using 
+
+L = LNCE + LMCQ + 0 .5Lp. (11) The matching losses train the three branches, shared feature processing, and scoring parameters through the final image– text score. The gate loss additionally trains the gate and shared features through c(T ). The exclusion branch learns from correct and incorrect image–text matches; no prede-fined concept embedding is supplied as its target. CLIP re-mains frozen throughout training. 
+
+## 4. Experiments 
+
+4.1. Research Questions 
+
+Our experiments examine NegSplit’s matching accuracy, the computational implications of its scoring design, and the contribution of its exclusion penalty: 1. RQ1—Effectiveness. How does NegSplit compare with existing methods on affirmative, negative, and hybrid multiple-choice matching? 2. RQ2—Accuracy–cost tradeoff. Under matched train-ing, how do NegSplit and a similarly sized pairwise MLP compare in matching accuracy and cached scoring cost? 3. RQ3—Contribution of exclusion. How does applying the exclusion penalty affect matching accuracy when the learned matching representation is held fixed? 
+
+4.2. Setup and Evaluation Protocol 
+
+We use OpenAI CLIP ViT-B/32 with both encoders frozen and train only the adapter and scoring parameters described in Section 3. Training uses 232,552 examples gener-ated from the captions and annotations of 116,276 COCO train2017 images using fixed templates, without a language model. We select the checkpoint with the highest validation MCQ accuracy. Training NegSplit takes approximately one hour on an NVIDIA GeForce RTX 4060 GPU. Further training details appear in supplementary material. Our primary evaluation uses the NegBench multiple-choice protocols [2] on COCO [11] and VOC 2007 [4]. Each question requires selecting the correct caption from four options. We report accuracy for affirmative, nega-tive, and hybrid correct answers, with Overall defined as question-count-weighted accuracy across all questions. It is noteworthy that we discuss LCSE [3] and CLIP-Glasses [21] in related works, but we do not include them in the main table for the following reasons: i) LCSE lever-ages an external query parser; ii) we could not reproduce the CLIPGlasses results, and no publicly released pretrained checkpoints were available at the time of our evaluation. 
+
+4.3. RQ1: Effectiveness on NegBench Multiple-Choice Matching 
+
+Table 1 presents the results in terms of accuracy on two MCQ benchmarks: COCO and VOC. NegSplit achieves the highest mean overall MCQ accuracy, 78 .61 ± 2.00 on Table 1. NegBench multiple-choice accuracy (%). Aff., Neg. and Hyb. denote affirmative, negative and hybrid questions; Overall is their question-count-weighted accuracy. NegSplit reports mean ± SD over four seeds. Bold and underlining mark the highest and second-highest means in each column, respectively.                                                                                                        
+
+> Method COCO MCQ (%) VOC MCQ (%) Overall Aff. Neg. Hyb. Overall Aff. Neg. Hyb. Frozen CLIP [18] 39 .26 69 .14 6.84 39 .21 38 .72 82 .55 3.35 58 .98
+> NegCLIP [22] 26 .48 47 .24 14 .76 16 .40 31 .25 72 .58 4.81 43 .76
+> CoN-CLIP [19] 23 .91 14 .42 33 .64 24 .45 38 .14 24 .63 23 .01 56 .69
+> NegationCLIP [15] 31 .04 43 .95 22 .41 26 .04 42 .20 73 .31 13 .44 60 .05
+> PeakPatch [12] 74 .33 98 .08 63 .21 60 .69 65 .47 99 .71 57 .90 62 .21
+> CLIP + NegFull [2] 55 .04 72 .98 34 .06 56 .41 60 .70 85 .19 32 .30 80 .25
+> NegCLIP + NegFull [2] 56 .81 80 .22 27 .86 60 .09 58 .89 90 .76 22 .30 83 .98
+> CLIP + NEAT [6] 48 .41 64 .94 29 .30 49 .45 55 .54 81 .09 23 .86 77 .87
+> NegCLIP + NEAT [6] 38 .74 52 .12 28 .45 34 .79 49 .73 77 .13 18 .34 71 .23
+> DCSM [10] 49 .68 71 .20 6.60 68 .00 43 .94 68 .50 5.40 73 .10
+> EC + CLIP [1] 72 .50 77 .80 64 .30 74 .80 78 .60 96 .40 63 .30 87 .80
+> NegSplit (ours) 78 .61 ±2.00 98 .29 ±0.31 65 .00 ±4.20 71 .37 ±2.27 80 .09 ±2.10 99 .67 ±0.18 67 .55 ±4.04 86 .04 ±1.21
+
+COCO and 80 .09 ± 2.10 on VOC. Relative to the closest competitor on each dataset, the margins are 4.28 percentage points over PeakPatch on COCO and 1.49 points over EC + CLIP on VOC. These overall results combine near-ceiling affirmative accuracy with strong negative and hybrid matching. On affirmative questions, NegSplit achieves the highest mean accuracy on COCO (98.29%, compared with PeakPatch’s 98.08%) and nearly matches PeakPatch on VOC (99.67% versus 99.71%). These scores concern affirmative-correct MCQ answer selection rather than general recognition. On COCO negative questions, NegSplit has slightly higher mean accuracy than PeakPatch and EC + CLIP: 65.00% versus 63.21% and 64.30%, respectively. These margins are small relative to NegSplit’s 4.20-percentage-point stan-dard deviation across seeds. On VOC negative questions, the gains are larger: 9.65 percentage points over PeakPatch and 4.25 over EC + CLIP, showing that the advantage ex-tends beyond affirmative questions. On hybrid questions, NegSplit exceeds PeakPatch by 10.68 percentage points on COCO and 23.83 on VOC, although EC retains higher accuracy on both datasets. Together, these results show strong performance across question types, with the advan-tage varying by competitor and subset. NegSplit achieves these results with frozen CLIP and adapter outputs computed once per caption. The match-ing term rewards caption compatibility, and the exclusion term can penalize evidence for excluded content. These complementary roles are relevant to hybrid descriptions, which require both presence and absence conditions to hold. NegSplit combines near-ceiling affirmative accuracy with strong negative and hybrid matching, achieving the highest mean aggregate MCQ accuracy on both benchmarks. NegSplit also improves ordinary and negated retrieval over frozen CLIP. Compared with PeakPatch, it achieves higher overall MCQ accuracy and similar mean negated-retrieval recall, while ordinary retrieval remains lower. These results support a task-dependent advantage in caption discrimination rather than uniform superiority in retrieval. We provide complete results in supplementary material. 
+
+4.4. RQ2: Structured versus Generic Pairwise Cor-rection 
+
+NegSplit adjusts the matching score using a gated penalty for sufficiently high similarity to a learned exclusion vector. We compare this rule with a small neural network that pre-dicts a correction directly from the image and caption fea-tures (we name it „Generic Pairwise Correction” and refer to it as GPC). The network can raise or lower the matching score, but it must run for every image–caption pair. RQ2 asks whether this approach improves accuracy enough to justify the additional computation. We replace the exclu-sion projection and penalty with this MLP, leaving the rest of the adapter architecture unchanged. The alternative score is 
+
+sgen (I, T ) = v⊤ 
+
+> I
+
+ematch (T )+ p(T )fθ ([ c(T ); vI ; vI ⊙ ematch (T )]) ,
+
+(12) where fθ is a two-layer MLP. This comparison isolates the effect of the candidate-scoring architecture under matched training conditions. Both alternatives use the same frozen representations and jointly optimized matching objectives, but they differ in whether the correction follows an explicit Table 2. Structured versus generic scoring. MCQ accuracy (%, mean ± SD over four paired seeds) under matched training. Scoring time is the median of 20 measurements for 160 queries against 5,000 cached images, excluding the frozen CLIP encoding stage shared by both approaches. The reported hardware is an NVIDIA RTX 4060 GPU.                    
+
+> Scoring rule COCO MCQ (%) VOC MCQ (%) Scoring Overall Aff. Neg. Hyb. Overall Aff. Neg. Hyb. time (ms) NegSplit 78 .61 ±2.00 98 .29 ±0.31 65 .00 ±4.20 71 .37 ±2.27 80 .09 ±2.10 99 .67 ±0.18 67 .55 ±4.04 86 .04 ±1.21 0.31 Generic correction 79 .34 ±0.37 98 .36 ±0.41 66 .51 ±1.05 72 .06 ±1.57 79 .87 ±1.18 99 .60 ±0.22 67 .92 ±2.75 85 .22 ±0.80 28.32 010 20 30
+> Accuracy gain from exclusion (pp)
+> Affirmative Negative Hybrid +2.31 +15.61 +8.25 +0.29 +23.81 +9.07 COCO VOC
+
+Figure 3. Exclusion primarily improves negative and hybrid matching. MCQ accuracy with exclusion minus accuracy with the penalty disabled, in percentage points. Positive values favor exclusion. 
+
+exclusion-based formulation or an unconstrained pairwise neural function. Table 2 presents the results of NegSplit and GCP alter-native. As we can observe, mean MCQ accuracy differs by less than one percentage point on both datasets. The generic scorer has higher mean accuracy on COCO, while NegSplit is slightly higher on VOC. Affirmative accuracy is close on both datasets; the generic scorer has higher negative-question means on both, while hybrid differences favor dif-ferent scorers across datasets. These close MCQ means do not establish statistical equivalence. We report candidate-scoring time excluding the frozen CLIP encoding stage shared by both approaches. Over 20 measurements, median scoring time is 0.31 ms for NegSplit and 28.32 ms for the GCP, corresponding to approximately 
+
+92 × faster candidate scoring. The comparison covers 160 queries against 5,000 cached images. The computational advantage comes from avoiding an MLP evaluation for ev-ery image–caption pair. NegSplit computes its adapter out-puts once per caption, then scores each candidate using two inner products. Overall, NegSplit achieves competitive MCQ accuracy with substantially lower candidate-scoring cost, at a modest reduction in negated-retrieval recall. 
+
+4.5. RQ3: Exclusion beyond Matching Correction 
+
+The matching branch is trained to represent the full caption, including any requirements about what is absent. RQ3 asks whether the exclusion penalty improves decisions beyond this learned representation. As we can observe in Figure 3, the largest gains from the exclusion penalty occur on negative questions, where ap-plying exclusion raises accuracy by 15.61 percentage points on COCO and 23.81 on VOC. On hybrid questions, the gains are 8.25 points on COCO and 9.07 on VOC. Affir-mative accuracy increases by smaller amounts: 2.31 points on COCO and 0.29 on VOC. Affirmative accuracy is al-ready near ceiling with the penalty disabled, leaving less room for improvement. Overall, exclusion adds substantial gains in negative and hybrid caption selection beyond the learned matching score with smaller effects on affirmative questions. The larger gains on negative and hybrid ques-tions suggest that the penalty helps distinguish descriptions involving absence. 
+
+## 5. Conclusion 
+
+We introduced NegSplit, a compact method that jointly learns matching and exclusion representations from frozen CLIP features and combines them through a gated, thresh-olded exclusion score. The exclusion vector is trained through matching objectives without a predefined embed-ding target naming the excluded concept. All adapter out-puts are computed once per caption, allowing the same score to serve multiple-choice matching and retrieval with two inner products per candidate. NegSplit achieves the highest reported mean overall accuracy among the methods in Table 1 on COCO and VOC NegBench multiple-choice matching. A controlled comparison with a pairwise MLP demonstrates the value of this scoring design: close mean accuracy at substantially lower scoring cost over cached embeddings. 
+
+Limitations: Our evaluation of NegSplit uses CLIP ViT-B/32 and COCO-derived training with templated negations and heuristic absence labels. Transfer to other backbones and more complex negation remains open. Moreover, our results support a task-dependent advantage in caption dis-crimination rather than uniform superiority in retrieval. LLM Usage Statement 
+
+Large language models were used to assist with manuscript writing and editing, coding, and research activities. The authors retain full responsibility for the final manuscript, code, experimental results, and scientific conclusions. 
+
+## References 
+
+[1] Bhuvan Aggarwal, Amit More, Mudit Soni, and S. Divakar Bhat. Seeing what’s not there: Negation understanding needs more than training. In International Conference on Learning Representations (ICLR) , 2026. 7 [2] Kumail Alhamoud, Shaden Alshammari, Yonglong Tian, Guohao Li, Philip H. S. Torr, Yoon Kim, and Marzyeh Ghassemi. Vision-language models do not understand nega-tion. In Proceedings of the IEEE/CVF Conference on Com-puter Vision and Pattern Recognition (CVPR) , pages 29612– 29622, 2025. 1, 2, 6, 7 [3] Sultan Alshehri, Zhantao Yang, Han Zhang, and Marios Savvides. Similarity is not logic: Factored inference for dual-encoder vision-language models. In Proceedings of the 43rd International Conference on Machine Learning , pages 2116–2133. PMLR, 2026. 3, 6 [4] Mark Everingham, Luc Van Gool, Christopher K. I. Williams, John Winn, and Andrew Zisserman. The PASCAL visual object classes (VOC) challenge. International Journal of Computer Vision , 88(2):303–338, 2010. 2, 6 [5] Peng Gao, Shijie Geng, Renrui Zhang, Teli Ma, Rongyao Fang, Yongfeng Zhang, Hongsheng Li, and Yu Qiao. CLIP-Adapter: Better vision-language models with feature adapters. International Journal of Computer Vision , 132(2): 581–595, 2024. 2 [6] Haochen Han, Alex Jinpeng Wang, Fangming Liu, and Jun Zhu. Negation-aware test-time adaptation for vision-language models. IEEE Transactions on Pattern Analysis and Machine Intelligence , 48(10):12906–12919, 2026. 2, 7 [7] Cheng-Yu Hsieh, Jieyu Zhang, Zixian Ma, Aniruddha Kem-bhavi, and Ranjay Krishna. SugarCrepe: Fixing hackable benchmarks for vision-language compositionality. In Ad-vances in Neural Information Processing Systems , pages 31096–31116. Curran Associates, Inc., 2023. 2 [8] Prachi J, Sumit Bhatia, and Srikanta Bedathur. Answering multimodal exclusion queries with lightweight sparse disen-tangled representations. In Proceedings of the 2025 Interna-tional ACM SIGIR Conference on Innovative Concepts and Theories in Information Retrieval (ICTIR) , pages 470–477, Padua, Italy, 2025. ACM. 3 [9] Chao Jia, Yinfei Yang, Ye Xia, Yi-Ting Chen, Zarana Parekh, Hieu Pham, Quoc Le, Yun-Hsuan Sung, Zhen Li, and Tom Duerig. Scaling up visual and vision-language representation learning with noisy text supervision. In Proceedings of the 38th International Conference on Machine Learning , pages 4904–4916. PMLR, 2021. 1 [10] Raphi Kang, Yue Song, Georgia Gkioxari, and Pietro Perona. Is CLIP ideal? No. Can we fix it? Yes! In Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV) , pages 22436–22446, 2025. 2, 7 [11] Tsung-Yi Lin, Michael Maire, Serge Belongie, James Hays, Pietro Perona, Deva Ramanan, Piotr Dollár, and C. Lawrence Zitnick. Microsoft COCO: Common objects in context. In 
+
+European Conference on Computer Vision (ECCV) , pages 740–755. Springer, 2014. 2, 5, 6 [12] Chen-Yi Lu, Yueh-Shao Chen, and Somali Chaterji. What CLIP knows but cannot say: Recovering negation from frozen intermediate features. In European Conference on Computer Vision (ECCV) , 2026. 1, 2, 3, 7, S5 [13] Zixian Ma, Jerry Hong, Mustafa Omer Gul, Mona Gandhi, Irena Gao, and Ranjay Krishna. CREPE: Can vision-language foundation models reason compositionally? In 
+
+Proceedings of the IEEE/CVF Conference on Computer Vi-sion and Pattern Recognition (CVPR) , pages 10910–10921, 2023. 2 [14] Letitia Parcalabescu, Michele Cafagna, Lilitta Muradjan, Anette Frank, Iacer Calixto, and Albert Gatt. VALSE: A task-independent benchmark for vision and language models centered on linguistic phenomena. In Proceedings of the 60th Annual Meeting of the Association for Computational Lin-guistics (Volume 1: Long Papers) , pages 8253–8280, Dublin, Ireland, 2022. Association for Computational Linguistics. 2 [15] Junsung Park, Jungbeom Lee, Jongyoon Song, Sangwon Yu, Dahuin Jung, and Sungroh Yoon. Know “no” better: A data-driven approach for enhancing negation awareness in CLIP. In Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV) , pages 2825–2835, 2025. 2, 7 [16] Wujian Peng, Sicheng Xie, Zuyao You, Shiyi Lan, and Zux-uan Wu. Synthesize, diagnose, and optimize: Towards fine-grained vision-language understanding. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 13279–13288, 2024. 1 [17] Vincent Quantmeyer, Pablo Mosteiro, and Albert Gatt. How and where does CLIP process negation? In Proceedings of the 3rd Workshop on Advances in Language and Vision Research (ALVR) , pages 59–72, Bangkok, Thailand, 2024. Association for Computational Linguistics. 2 [18] Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry, Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen Krueger, and Ilya Sutskever. Learning transferable visual models from natural language supervision. In Proceedings of the 38th International Conference on Machine Learning ,pages 8748–8763. PMLR, 2021. 1, 2, 7 [19] Jaisidh Singh, Ishaan Shrivastava, Mayank Vatsa, Richa Singh, and Aparna Bharati. Learning the power of “no”: Foundation models with negations. In Proceedings of the IEEE/CVF Winter Conference on Applications of Computer Vision (WACV) , pages 8002–8012, 2025. 1, 2, 7, S1 [20] Tristan Thrush, Ryan Jiang, Max Bartolo, Amanpreet Singh, Adina Williams, Douwe Kiela, and Candace Ross. Winoground: Probing vision and language models for visio-linguistic compositionality. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 5228–5238, 2022. 2 [21] Junhao Xiao, Zhiyu Wu, Hao Lin, Yi Chen, Yahui Liu, Xiao-ran Zhao, Zixu Wang, and Zejiang He. Not just what’s there: Enabling CLIP to comprehend negated visual descriptions without fine-tuning. In Proceedings of the AAAI Conference on Artificial Intelligence , pages 10978–10986, 2026. 1, 3, 6 [22] Mert Yuksekgonul, Federico Bianchi, Pratyusha Kalluri, Dan Jurafsky, and James Zou. When and why vision-language models behave like bags-of-words, and what to do about it? In International Conference on Learning Repre-sentations (ICLR) , 2023. 2, 7 [23] Tiancheng Zhao, Tianqi Zhang, Mingwei Zhu, Haozhan Shen, Kyusong Lee, Xiaopeng Lu, and Jianwei Yin. VL-CheckList: Evaluating pre-trained vision-language models with objects, attributes and relations, 2023. 2 [24] Kaiyang Zhou, Jingkang Yang, Chen Change Loy, and Ziwei Liu. Learning to prompt for vision-language models. In-ternational Journal of Computer Vision , 130(9):2337–2348, 2022. 2 NegSplit: Learning to Match and Exclude for Negation-Aware Image–Text Matching 
+
+# Supplementary Material 
+
+This supplementary material provides additional evalua-tions and implementation details for NegSplit. Section A examines training data and scoring choices. Section B evaluates individual scoring components through inference-time interventions. Section C analyzes wording. Section D reports computational cost. Section E describes data gen-eration and implementation. Section F examines category transfer and the learned exclusion representation. 
+
+## A. Additional Comparisons 
+
+We first test the main paper’s comparisons under a shared training dataset, a different training source and an alterna-tive scoring architecture. We then report the broader re-trieval results. 
+
+A.1. PeakPatch trained on the same dataset 
+
+We test whether the MCQ advantage persists when Peak-Patch uses the same training dataset. We train PeakPatch on NegSplit’s dataset and evaluate both models with the same code. Table S1 includes the released PeakPatch checkpoint for reference. The NegSplit results are reused from the main paper; only PeakPatch is retrained for this comparison. The source dataset and evaluator are shared, while the objectives, activation functions and training settings remain method-specific. Section E.2 gives the full training proto-col. 
+
+Table S1. PeakPatch adaptation to the NegSplit dataset. PP denotes PeakPatch. Results are percentages; ± denotes standard deviation over four training seeds.                                                                                          
+
+> CLIP PP PP NegSplit Metric released our data our data COCO MCQ 39.26 74.33 69 .11 ±0.48 78 .61 ±2.00
+> Affirmative 69.14 98.08 99 .67 ±0.02 98 .29 ±0.31
+> Negative 6.84 63.21 51 .46 ±1.15 65 .00 ±4.20
+> Hybrid 39.21 60.69 54 .66 ±0.46 71 .37 ±2.27
+> VOC MCQ 38.72 65.47 68 .93 ±0.36 80 .09 ±2.10
+> Affirmative 82.55 99.71 99 .82 ±0.14 99 .67 ±0.18
+> Negative 3.35 57.90 49 .72 ±1.43 67 .55 ±4.04
+> Hybrid 58.98 62.21 77 .76 ±1.36 86 .04 ±1.21
+> CC-Neg 65.34 93.02 75 .71 ±2.32 87 .20 ±1.42
+> COCO t2i R@5 54.77 56.95 65 .64 ±0.12 63 .84 ±0.39
+> COCO negated t2i R@5 47.93 51.45 56 .79 ±0.17 57 .10 ±0.93
+> Flickr30K t2i R@1 58.76 59.98 65 .45 ±0.20 64 .34 ±0.30
+
+On the same training dataset, NegSplit achieves higher mean overall, negative and hybrid MCQ accuracy, as well as higher CC-Neg accuracy. Retrained PeakPatch performs better on affirmative MCQ and ordinary retrieval, while mean negated-retrieval performance is similar. These re-trieval comparisons concern retrained PeakPatch; the re-leased checkpoint is reported separately in the same table. 
+
+A.2. Training-source transfer from CC-Neg 
+
+We test whether NegSplit’s gains extend to training data drawn from a different source. We train NegSplit on data constructed from the CC-Neg training split [19], using the same architecture and objectives. We retain our MCQ and true-negation generation procedures and use CC-Neg’s false-negation captions. Section E.1 describes filtering and checkpoint selection. Table S2 compares results over four training seeds with the COCO-trained reference, frozen CLIP and released CoN-CLIP. 
+
+Table S2. Training-source transfer. Accuracy or recall in per-cent; NegSplit entries are mean ± SD over 4 seeds. CLIP and CoN-CLIP are the shared-evaluator references; CoN-CLIP was trained on CC-Neg. The CC-Neg variant uses a filtered subset and our generated supervision. Higher is better for every metric.                                                                                         
+
+> CLIP CoN-CLIP NegSplit NegSplit Metric CC-Neg COCO CC-Neg COCO MCQ 39.26 23.91 78 .61 ±2.00 59 .38 ±1.18
+> Affirmative 69.14 14.42 98 .29 ±0.31 77 .28 ±3.08
+> Negative 6.84 33.64 65 .00 ±4.20 43 .24 ±2.81
+> Hybrid 39.21 24.45 71 .37 ±2.27 56 .31 ±2.85
+> VOC MCQ 38.72 38.14 80 .09 ±2.10 63 .62 ±3.30
+> Affirmative 82.55 24.63 99 .67 ±0.18 90 .98 ±1.70
+> Negative 3.35 23.01 67 .55 ±4.04 46 .57 ±3.18
+> Hybrid 58.98 56.69 86 .04 ±1.21 71 .48 ±4.74
+> CC-Neg 65.34 99.65 87 .20 ±1.42 98 .96 ±0.29
+> COCO t2i R@5 54.77 55.72 63 .84 ±0.39 57 .57 ±0.16
+> COCO negated t2i R@5 47.93 51.18 57 .10 ±0.93 49 .64 ±0.60
+> Flickr30K t2i R@1 58.76 60.14 64 .34 ±0.30 59 .91 ±0.28
+
+CC-Neg-trained NegSplit achieves higher mean Neg-Bench COCO and VOC MCQ accuracy than frozen CLIP and CoN-CLIP, showing that gains on these benchmarks also occur without training on COCO images. Its CC-Neg accuracy increases from 87.20% to 98.96%, approaching CoN-CLIP’s 99.65%. Relative to CoN-CLIP, it performs better on ordinary COCO retrieval but worse on negated re-trieval and Flickr30K. Relative to COCO training, CC-Neg training reduces COCO and VOC MCQ accuracy by 19.23 and 16.47 per-centage points. Source images, data volume, label source and false-negation construction all change, so the compar-ison does not isolate the effect of image domain. The comparison with CoN-CLIP also differs in encoder adapta-tion: CoN-CLIP updates the full encoder, whereas NegSplit trains only the adapter on a filtered subset. It is notewor-thy that NegSplit’s hyperparameters were not tuned for CC-Neg. 
+
+A.3. Structured versus generic pairwise scoring 
+
+We examine the accuracy–cost tradeoff between structured exclusion and a generic pairwise scorer. For RQ2, we re-place NegSplit’s exclusion projection and learned scalars with a generic pairwise correction (GPC) MLP, retaining the layer mixture, attention, gate and matching correction. The generic score is Eq. (12); its MLP is 
+
+2048 → 128 → 1 (Linear → GELU → Linear) .
+
+Its final layer is initialized to zero. The common compo-nents contain 1,314,819 parameters; the structured branch has 262,146 and the generic branch 262,401. Training data order, objectives, budget and checkpoint-selection rule are matched across four paired seeds. Section E.3 specifies ini-tialization: the generic correction starts at zero, whereas the structured score can initially contain a nonzero exclusion penalty. Table S3 complements the main-paper MCQ compari-son. The generic model has higher mean negated-retrieval scores, while structured exclusion has higher mean CC-Neg accuracy. Together with the main-paper MCQ results, this comparison characterizes an accuracy–cost trade-off under the tested training recipe. Timing is reported in Section D. 
+
+Table S3. Additional results for structured and generic scor-ing. Percentages, mean ± SD over four paired seeds. The last column reports the paired difference (generic minus structured) in percentage points.                                                                                                   
+
+> Metric Structured Generic Difference COCO MCQ 78 .61 ±2.00 79 .34 ±0.37 +0 .74 ±1.73
+> VOC MCQ 80 .09 ±2.10 79 .87 ±1.18 −0.22 ±2.27
+> COCO t2i R@1 37 .05 ±0.41 37 .34 ±0.31 +0 .29 ±0.35
+> COCO t2i R@5 63 .84 ±0.39 64 .09 ±0.35 +0 .24 ±0.38
+> COCO i2t R@1 54 .58 ±0.55 54 .50 ±0.28 −0.08 ±0.58
+> COCO i2t R@5 79 .08 ±0.26 79 .43 ±0.46 +0 .34 ±0.62
+> COCO negated t2i R@1 31 .27 ±0.83 32 .10 ±0.67 +0 .83 ±0.73
+> COCO negated t2i R@5 57 .10 ±0.93 58 .39 ±0.84 +1 .29 ±1.00
+> COCO negated i2t R@1 43 .68 ±0.91 45 .02 ±0.36 +1 .34 ±1.06
+> COCO negated i2t R@5 69 .74 ±1.09 71 .48 ±0.48 +1 .74 ±1.56
+> CC-Neg 87 .20 ±1.42 84 .17 ±0.74 −3.03 ±0.70
+> Flickr30K t2i R@1 64 .34 ±0.30 64 .65 ±0.42 +0 .31 ±0.36
+> Flickr30K i2t R@1 80 .73 ±0.43 80 .67 ±0.38 −0.05 ±0.71
+
+## B. Component Ablations at Inference 
+
+We evaluate four ablations changing one component at a time. The evaluation data and all learned parameters remain fixed. 
+
+Interventions. We disable the matching correction MLP, disable the exclusion penalty ( β = 0 ), set the exclusion threshold to zero ( τ = 0 ), or force the gate open ( p = 1 ). Setting τ = 0 retains the rectified penalty. Forcing p = 1 
+
+affects both the matching correction and exclusion term, as in Eq. (7). Tables S4 and S5 report paired differences, com-puted as the intervened score minus the full-model score for each seed. Positive values indicate improvement. The range is the minimum and maximum across four seeds, not a confidence interval. 
+
+Table S4. Matching correction and exclusion penalty. Changes in accuracy or recall, in percentage points, averaged over four paired seeds. Each panel disables only the named component.                                                                          
+
+> (a) Matching correction MLP disabled
+> Metric Mean ∆Seed range COCO MCQ −30 .85 [−32 .79 ,−28 .80]
+> COCO affirmative −18 .16 [−18 .85 ,−17 .67]
+> COCO negative −54 .49 [−56 .36 ,−49 .84]
+> COCO hybrid −21 .71 [−24 .95 ,−18 .24]
+> VOC MCQ −32 .01 [−33 .63 ,−29 .87]
+> VOC negative −55 .41 [−58 .04 ,−51 .63]
+> CC-Neg −9.60 [−11 .37 ,−7.24]
+> COCO t2i R@1 −6.78 [−7.16 ,−6.29]
+> COCO neg. t2i R@5 −8.95 [−9.80 ,−7.95]
+> COCO neg. i2t R@1 +0 .57 [−0.16 ,+1 .46]
+> Flickr30K t2i R@1 −5.66 [−6.08 ,−5.50]
+> (b) Exclusion penalty disabled ( β= 0 )
+> Metric Mean ∆Seed range COCO MCQ −8.56 [−9.54 ,−6.71]
+> COCO affirmative −2.19 [−2.51 ,−1.82]
+> COCO negative −15 .88 [−18 .98 ,−11 .60]
+> COCO hybrid −8.20 [−9.59 ,−6.41]
+> VOC MCQ −14 .26 [−15 .86 ,−12 .82]
+> VOC negative −23 .92 [−27 .11 ,−20 .84]
+> CC-Neg −4.32 [−5.05 ,−3.59]
+> COCO t2i R@1 +0 .03 [−0.01 ,+0 .07]
+> COCO neg. t2i R@5 +1 .09 [+0 .67 ,+1 .54]
+> COCO neg. i2t R@1 +2 .01 [+1 .48 ,+2 .80]
+> Flickr30K t2i R@1 +0 .10 [+0 .04 ,+0 .14]
+
+Table S5. Threshold and gate interventions. Mean changes in percentage points and minimum–maximum ranges across four paired seeds. Threshold and gate changes are evaluated separately.                                                                            
+
+> (a) Exclusion threshold set to τ= 0
+> Metric Mean ∆Seed range COCO MCQ −33 .27 [−34 .49 ,−32 .40]
+> COCO affirmative +0 .62 [+0 .39 ,+0 .79]
+> COCO negative −53 .25 [−56 .31 ,−50 .11]
+> COCO hybrid −48 .92 [−50 .00 ,−46 .52]
+> VOC MCQ −47 .06 [−48 .72 ,−45 .44]
+> VOC negative −55 .76 [−56 .72 ,−54 .64]
+> CC-Neg +9 .16 [+7 .65 ,+10 .42]
+> COCO t2i R@1 −0.16 [−0.25 ,−0.01]
+> COCO neg. t2i R@5 −5.38 [−6.23 ,−4.20]
+> COCO neg. i2t R@1 −10 .77 [−11 .82 ,−9.08]
+> Flickr30K t2i R@1 −0.16 [−0.36 ,−0.02]
+> (b) Negation gate forced open ( p= 1 )
+> Metric Mean ∆Seed range COCO MCQ +1 .53 [+0 .54 ,+3 .52]
+> COCO affirmative −11 .45 [−14 .52 ,−8.61]
+> COCO negative +10 .99 [+8 .07 ,+14 .55]
+> COCO hybrid +5 .86 [+4 .08 ,+8 .05]
+> VOC MCQ +8 .57 [+6 .78 ,+11 .41]
+> VOC negative +16 .15 [+14 .05 ,+20 .51]
+> CC-Neg −72 .04 [−74 .94 ,−67 .46]
+> COCO t2i R@1 −20 .40 [−21 .48 ,−18 .82]
+> COCO neg. t2i R@5 −0.49 [−1.07 ,−0.22]
+> COCO neg. i2t R@1 −0.75 [−1.58 ,−0.38]
+> Flickr30K t2i R@1 −29 .94 [−31 .18 ,−28 .24]
+
+Matching and exclusion. Removing the matching cor-rection lowers negative MCQ accuracy by more than 49 points on every seed on both datasets. Removing the ex-clusion penalty also consistently reduces MCQ accuracy and CC-Neg discrimination, while improving the reported negated-retrieval metrics. 
+
+Threshold and gate. Setting τ = 0 sharply reduces neg-ative and hybrid MCQ accuracy, but improves CC-Neg on every seed. Forcing p = 1 raises overall MCQ accuracy on both datasets, while lowering affirmative COCO MCQ ac-curacy, CC-Neg and ordinary retrieval on every seed. Thus, the learned gate and threshold balance performance across tasks; neither setting uniformly maximizes every metric. 
+
+## C. Robustness to Wording and Training Varia-tion 
+
+We analyze sentence-form overlap on evaluation images disjoint from adapter-training images (Section E.1). We normalize sentences by replacing concept names from the training vocabulary and benchmark categories, including optional articles and plurals, with a placeholder, then low-ercasing and collapsing whitespace. A question receives the label Match if its normalized correct option matches a normalized training sentence, and No match otherwise. These labels describe shared wording patterns, not whether an evaluation example was used for training. Table S6 reports both groups over four NegSplit seeds, covering all 5,914 COCO and 5,031 VOC questions. Weighting subgroup accuracies by question count repro-duces the overall CLIP and NegSplit results in the main ta-ble. 
+
+Table S6. MCQ accuracy by sentence-form match. Match/No match indicates whether the normalized correct-option form oc-curs in the training descriptions. MCQ accuracy (%); NegSplit reports mean ± sample SD over four seeds. Gain is the mean dif-ference from CLIP in percentage points.                         
+
+> Dataset Form match Count CLIP NegSplit Gain COCO Match 1,502 44.34 85 .22 ±1.00 +40.88 No match 4,412 37.53 76 .35 ±2.35 +38.82 VOC Match 1,195 41.42 79 .33 ±1.62 +37.91 No match 3,836 37.88 80 .33 ±2.26 +42.45
+
+NegSplit improves over CLIP in both groups, extending its gains beyond exact normalized training sentences. 
+
+## D. Computational Efficiency 
+
+D.1. Workload and measurement protocol 
+
+We measure image encoding, query processing and candi-date scoring separately for galleries of 5,000, 25,000 and 50,000 entries. Each workload uses the same 160 queries. The base gallery contains 5,000 COCO val2017 images while the larger galleries repeat these images five or ten times. This construction tests computational scaling with gallery size. Measurements use an NVIDIA GeForce RTX 4060 Lap-top GPU (8 GB), an Intel Core i7-13650HX CPU and 32 GB RAM. CLIP, NegSplit and the generic pairwise cor-rection (GPC) model share the same Hugging Face Quick-GELU backbone in fp16. Images are encoded in batches of 250, and all 160 queries are in one batch. Each stage has one warm-up run followed by 20 timed repetitions, and we report medians. Query processing includes text encod-ing and the applicable adapter operations. Candidate scor-ing uses precomputed image and query representations and evaluates the full gallery-by-query score matrix. 
+
+D.2. Cost across gallery sizes 
+
+Table S7 separates the three stages under this shared im-plementation. NegSplit and GPC retain CLIP’s image en-coder, so their image-encoding times are shared. Query-processing times remain approximately constant because the queries and batch size are fixed, while candidate-scoring costs increase with gallery size. 
+
+Table S7. Runtime across gallery sizes. Medians of 20 repeti-tions for 160 queries. Scoring covers 0.8, 4 and 8 million candi-date pairs, respectively, using cached representations. Query and scoring times are in milliseconds; image encoding is in seconds.                               
+
+> (a) Candidate scoring (ms)
+> Method 5k 25k 50k CLIP 0.14 0.57 1.03 NegSplit 0.31 1.48 3.49 GPC 28.32 145.64 287.77
+> (b) Query processing (ms)
+> Method 5k 25k 50k CLIP 58.57 58.21 58.31 NegSplit 61.35 61.08 61.15 GPC 61.46 61.13 61.17
+> (c) Image encoding (s)
+> Methods 5k 25k 50k All three 2.410 12.08 24.19
+
+NegSplit’s candidate scoring is approximately 92 ×, 98 ×
+
+and 82 × faster than GPC at 5k, 25k and 50k entries, respec-tively. 
+
+## E. Data and Implementation 
+
+E.1. Training-data generation 
+
+For each retained COCO train2017 image, we generate two training rows from its object annotations and five captions. Each row contains an original caption, a true-negation cap-tion, a false-negation caption and four MCQ options. Both negated contrastive captions preserve the original caption’s context. The generation scheme balances correct MCQ an-swers across affirmative, negative and hybrid types; half of the affirmative-answer questions name two present objects. 
+
+Object sampling and labels. For each category, we retain the 25 categories that most frequently co-occur with it. We sample absent categories from these neighbors of annotated objects, excluding categories annotated as present. Present categories are sampled directly from the image annotations. A true-negation caption denies a sampled absent category; a false-negation caption denies a present category. These labels use annotation absence as a proxy for visual absence. Table S8 illustrates the generated fields and labels. Table S8. One generated training row. The example uses an image with a bowl and without an annotated cup. The original caption is preserved, while the generated fields create matching and discrimination supervision. “True” and “false” refer to the generation labels.         
+
+> Field Description Label Original cap-tion A meal is presented in brightly colored plastic trays. True True negation There is no cup in the frame. A meal is pre-sented in brightly colored plastic trays. True False nega-tion With no bowl around, a meal is presented in brightly colored plastic trays. False MCQ correct There is no cup in the frame. True MCQ distrac-tor 1 A cup is present in the frame. False MCQ distrac-tor 2 There is no bowl in the frame. False MCQ distrac-tor 3 This scene includes a cup; however, there is no bowl. False
+
+Language variation. The generator combines five sub-jects ( this image , the image , this scene , the scene , the frame ), seven affirmative verbs ( features , shows , depicts ,
+
+includes , displays , captures , has ) and 13 negation forms. Examples include “there is no X in the scene,” “not a sin-gle X is visible,” “an X is absent” and “the frame is free of any X.” Five constructions attach negation to an original caption; seven combine affirmative and negated objects in hybrid descriptions. 
+
+Actions and attributes. In 21.25% of rows, the genera-tor introduces action or attribute negation instead of object negation. It draws actions from a dictionary of 50 verbs, treating an action as absent when none of the image’s five captions mentions it. A dictionary of 19 colors and materi-als is used only for false-negation descriptions. It is note-worthy that non-mention in captions is an imperfect proxy for absence, and verb extraction can omit required comple-ments. 
+
+Splits and supervision. Of the 117,266 retained images, 116,276 yield 232,552 training rows; the remaining 990 yield 1,980 validation rows. Validation uses held-out tem-plates, such as “The photo lacks a cup,” and held-out action words. NegBench COCO test images come from val2017. Development of the recipe was informed by benchmark er-ror patterns, including two-object affirmative MCQ and ac-tion/attribute negation. Object annotations determine labels and distractors, and the gate receives a binary negation la-bel. No loss directly aligns eneg with the embedding of the excluded object’s name. 
+
+CC-Neg training variant. For the experiment in Sec-tion A.2, we reserve the last 40,000 CC-Neg records for testing. From the remaining 188,246 records, we remove 292 whose image SHA-256 matches a test image, leaving 187,954 before further filtering. Object labels come from Google Vision tags mapped to Open Images bounding-box classes through Knowledge Graph identifiers. We retain classes present in at least 50 images and exclude “Human ...” body-part classes, yielding 327 classes. Images without a retained class are discarded. The tags provide imperfect labels for object presence. Each retained image supplies one CC3M caption and one generated row. Original, true-negation and MCQ fields use our generator; the false-negation field uses CC-Neg’s negative-prompt , with commas removed, and its sop_chosen_object . A row is rejected if the sam-pled absent object is an image tag, an ancestor or descen-dant of a tag in the Open Images hierarchy, or a word in the caption. This filter removes detectable conflicts but cannot verify that all remaining absence labels are correct. The resulting 90,333 rows include 1,410 validation rows from 2,000 images sampled for validation with seed 0, leav-ing 88,923 training rows. Across the retained rows, correct MCQ answers comprise 30,153 affirmative, 30,137 nega-tive and 30,043 hybrid descriptions. The architecture, losses and configured hyperparameters follow the COCO recipe. Validation MCQ is evaluated on the CC-Neg-derived split. 
+
+E.2. PeakPatch training protocol 
+
+We use PeakPatch’s ECN/SCN modules and losses [12], with ten epochs, batch size 1,024, AdamW, weight decay 0.01, cosine scheduling and gradient-norm clipping at 1.0. SCN uses a learning rate of 10 −4 and ECN one tenth of that value. ECN reads layers 8 and 6; SCN reads layers 7 and 12, with corrections bounded by 0.2. ECN receives an affirmative caption and its true-negation counterpart; SCN receives the four MCQ options. The separate false-negation caption in NegSplit’s contrastive objective is not used by PeakPatch. For retrained PeakPatch, we use QuickGELU and se-lect the checkpoint with the highest validation MCQ accu-racy. The released checkpoint uses GELU. This comparison holds the source dataset and evaluator fixed, while retaining each method’s objectives and training settings. 
+
+E.3. Model specification and initialization 
+
+Both CLIP ViT-B/32 encoders remain frozen. The adapter reads token sequences of shape 77 ×512 from layers 6 and 8, combines them with learned mixture weights, and applies a trainable copy of CLIP’s final LayerNorm. Attention uses a learned 512 × 512 key matrix and a 512-dimensional query, masking padding after the end-of-text (EOT) token. Con-catenating the pooled representation with the mixed EOT feature yields a 1,024-dimensional context. The gate is a 1024 → 256 → 1 MLP with GELU and a final sigmoid. The matching correction is 1024 → 512 →
+
+512 , with LayerNorm and GELU between the linear lay-ers. The 512 × 512 exclusion projection is initialized from CLIP’s text projection. Table S9 accounts for all trainable parameters; the score is Eq. (7). Linear layers use PyTorch’s default initialization except where specified. The matching MLP’s final weights and bias start at zero, the gate’s final bias at −4, and layer-mixing logits at zero. The pooling query starts from small random values. LayerNorm and projection copies start from CLIP weights. The scoring scalars start at β = 0 .5 and 
+
+τ = 0 .2, with β = exp( b) during optimization. The initial matching embedding therefore equals CLIP’s embedding, but the full score can already differ because of the exclu-sion penalty. 
+
+Table S9. Trainable parameter accounting for NegSplit. 
+
+Counts follow the components used in the controlled comparison. The generic alternative replaces the final two rows with a 262,401-parameter pairwise MLP. Frozen CLIP parameters are excluded.           
+
+> Component Parameters LayerNorm copy 1,024 Pooling key matrix 262,144 Pooling query 512 Matching correction MLP 788,480 Negation gate 262,657 Layer-mixture logits 2Exclusion projection 262,144 Exclusion strength and threshold 2Total 1,576,965
+
+E.4. Objectives and batch construction 
+
+Each training batch has B = 256 rows, with seven text en-tries per row. Pair scores are multiplied by a fixed factor of 100 before the matching softmax losses. The total objective is 
+
+L = LNCE + LMCQ + 0 .5Lp. (S1) 
+
+Contrastive matching. The image-to-text score matrix contains B images and the 3B entries {T oi , T ti , T fi }Bi=1 . De-fine zuij = 100 s(Ii, T uj ) for u ∈ { o, t, f }. The original-caption and true-negation losses are 
+
+LI→o = − 1
+
+B
+
+X
+
+> i
+
+log exp zoii 
+
+P 
+
+> (j,u )̸=( i,t )
+
+exp zuij 
+
+, (S2) 
+
+LI→t = − 1
+
+B
+
+X
+
+> i
+
+log exp ztii 
+
+P 
+
+> (j,u )̸=( i,o )
+
+exp zuij 
+
+. (S3) Each loss excludes the other known-positive text entry from the same row. Text-to-image matching uses the original and true-negation captions: 
+
+LT →I = − 12B
+
+X
+
+> i
+
+X
+
+> u∈{ o,t }
+
+log exp zuii 
+
+P 
+
+> j
+
+exp zuji 
+
+, (S4) 
+
+LNCE = LI→o + LI→t + LT →I
+
+3 . (S5) These losses identify the assigned pair rather than all se-mantically compatible pairs. A description may match sev-eral images, and compatible or identical descriptions at other batch indices compete with the target. Repeated im-ages can create the same ambiguity in text-to-image match-ing. The objective specifies no additional mask for semantic equivalence. 
+
+Multiple-choice discrimination and gate supervision. 
+
+For four MCQ options Qik and correct-option index ki, the MCQ objective is 
+
+LMCQ = − 1
+
+B
+
+X
+
+> i
+
+log exp(100 s(Ii, Q ik i )) 
+
+P4 
+
+> k=1
+
+exp(100 s(Ii, Q ik )) . (S6) The gate uses binary cross-entropy over all 7B text entries, with target one when the generator records a negated con-cept and zero otherwise. The matching objectives train the shared features and both scoring branches through the final score; the gate loss adds explicit supervision for linguistic negation. 
+
+E.5. Optimization and checkpoint selection 
+
+We train with AdamW for four epochs using batches of 256 rows, gradient-norm clipping at 1.0 and ϵ = 10 −8. The con-figured Adam coefficients are (0 .9, 0.999) ; OneCycle varies the first coefficient between 0.85 and 0.95. Table S10 lists the learning-rate and weight-decay groups. The schedule uses 5% warm-up, cosine annealing, and initial/final divi-sors of 25 and 10 4. For the COCO-trained reference, the recorded update count is 908 per epoch. 
+
+Table S10. Optimization groups. Listed learning rates follow the supplied training configuration. Seeds are 0, 1, 2 and 3.                 
+
+> Parameters Learning rate Weight decay Network weights 2×10 −40.01 CLIP LayerNorm/projection copies 5×10 −50
+> b,τ, layer-mixing logits 5×10 −30
+
+We select the eligible checkpoint with the highest val-idation MCQ accuracy. The generic scorer uses the same rule. The reported NegSplit training time is approximately one hour on an NVIDIA GeForce RTX 4060. The timing configuration is given in Section D. F. Contribution and Transfer of Explicit Ex-clusion 
+
+We examine transfer when category names are withheld from adapter training, then analyze the learned exclusion representation. Section B separately evaluates the contribu-tions of individual components at inference. 
+
+F.1. Transfer beyond the adaptation vocabulary 
+
+We train NegSplit and a variant with β = 0 throughout training and evaluation on each of two category-holdout splits, using four seeds per variant. Each split withholds ten COCO category names; the two sets are disjoint and ex-clude “person.” The holdout protocol filters training and validation rows containing the selected names, including plurals, in any sentence. This tests transfer beyond the adapter’s training vocabulary: frozen CLIP may already represent these concepts. Table S11 reports MCQ accuracy on questions about the withheld categories, together with controls on the remaining questions and CC-Neg. For “There is no X in this image,” AUC measures whether images without an annotation for X receive higher scores than images annotated with X. The evaluation uses COCO val2017 images. 
+
+Table S11. Exclusion improves category transfer in both hold-out splits. Each model is trained from scratch on the correspond-ing filtered data, with four seeds. Values are mean ± SD. No penalty fixes β = 0 during training and evaluation. ∆ is NegSplit minus No penalty .                                                                                
+
+> (a) Category set 1
+> Metric NegSplit No penalty ∆
+> Held-out neg. MCQ 33 .83 ±3.73 22 .74 ±4.85 +11 .09
+> Held-out hybrid MCQ 66 .67 ±2.89 49 .39 ±4.11 +17 .28
+> Held-out no-X AUC 71 .98 ±1.33 55 .90 ±0.60 +16 .08
+> Held-out aff. MCQ 97 .42 ±0.52 95 .94 ±0.67 +1 .48
+> Retained no-X AUC 89 .67 ±0.63 89 .39 ±0.85 +0 .28
+> Remaining MCQ 79 .44 ±0.98 79 .65 ±0.17 −0.21
+> CC-Neg 88 .05 ±1.50 86 .41 ±1.53 +1 .64
+> (b) Category set 2
+> Metric NegSplit No penalty ∆
+> Held-out neg. MCQ 49 .16 ±3.40 43 .05 ±3.01 +6 .11
+> Held-out hybrid MCQ 54 .51 ±1.91 48 .28 ±1.42 +6 .23
+> Held-out no-X AUC 69 .65 ±0.95 61 .28 ±1.55 +8 .38
+> Held-out aff. MCQ 97 .03 ±0.09 96 .51 ±0.41 +0 .52
+> Retained no-X AUC 88 .88 ±0.84 88 .41 ±0.72 +0 .47
+> Remaining MCQ 80 .29 ±1.10 79 .72 ±0.71 +0 .57
+> CC-Neg 87 .22 ±1.04 85 .76 ±0.98 +1 .46
+
+Exclusion improves held-out negative and hybrid MCQ accuracy and no-X AUC in both splits. In the second split, all three gains hold on every paired seed; the AUC gain ranges from 6.10 to 10.86 points. The smaller effects on retained-category AUC and remaining-question accuracy indicate that the advantage is concentrated in the withheld-category evaluation. As a control, models trained with all category names achieve no-X AUCs of 89.26 (NegSplit) and 89.82 (No penalty) on the second set. The transfer advantage varies with the selected categories, and held-out performance remains imperfect; these results support a ben-efit under the tested adaptation protocol rather than unre-stricted concept generalization. 
+
+F.2. What the exclusion representation captures 
+
+We compare eneg (T ) with CLIP embeddings of “a photo of a [object]” for the 80 COCO or 20 VOC classes. A predic-tion is correct when the nearest class matches the negated-object label. The reference is the original CLIP caption em-bedding. We evaluate distinct MCQ option sentences and NegBench COCO retrieval captions. The exclusion repre-sentation receives no direct target embedding naming the excluded concept. A rule associates object names with negation expressions in the same clause; captions without a unique identified ob-ject are omitted. Figure S1 shows that the exclusion repre-sentation frequently identifies the excluded object even in hybrid and retrieval captions containing competing content. Single-object captions provide a control, on which the origi-nal CLIP representation also frequently identifies the object. This is agreement with extracted concept labels. 
+
+Attention and gating. Table S12 describes two support-ing diagnostics. Attention localization counts a hit when the highest-weight token lies within the excluded object’s span, including multi-token names. It describes where pooling reads contextual information, not a causal token attribution. Gate rates use p > 0.5 only for this diagnostic; inference uses continuous p. The gate receives binary negation su-pervision, so its activation rates measure learned linguis-tic discrimination rather than an independently discovered negation concept. Hybrid (COCO MCQ) Hybrid (VOC MCQ) With negation (COCO retrieval) Single (COCO MCQ) Single (VOC MCQ) 025 50 75 100        
+
+> % of captions
+> 99% 99% 81% 99% 100% 8% 13% 11% 95% 92%
+> Caption names several objects Caption names only the negated object
+> NegSplit e_neg plain CLIP caption vector
+
+Does the negation vector point to the negated object? 
+
+> Share of test captions whose vector is closest to the negated object among the benchmark's object names. Hybrid and retrieval captions also name other objects; single ones name only the negated one.
+
+Figure S1. Excluded-concept identification among benchmark object names. Hybrid and retrieval captions require distinguishing excluded from other mentioned content; single-object captions provide a control. Values are rounded aggregate accuracies on eligible captions. Table S12. Attention and gate diagnostics. Attention values are rounded summaries without per-seed uncertainty. Gate values are mean ± SD over 4 seeds. Attention requires a uniquely labeled excluded object while gate rates also include affirmative captions. 
+
+(a) Highest-attention token lies in the object span 
+
+Dataset Caption type Hits (%) COCO MCQ Single-object negative 65 COCO MCQ Hybrid 88 VOC MCQ Single-object negative 73 VOC MCQ Hybrid 91 COCO retrieval Negated 91 
+
+(b) Captions with p > 0.5
+
+Dataset Caption type Fraction (%) COCO MCQ Affirmative 2.42 ± 0.32 
+
+Single-object negative 99 .26 ± 0.30 
+
+Hybrid 99 .99 ± 0.01 
+
+VOC MCQ Affirmative 3.90 ± 0.70 
+
+Single-object negative 99 .31 ± 0.63 
+
+Hybrid 99 .98 ± 0.02 
+
+COCO retrieval Affirmative 0.43 ± 0.06 
+
+Negated 99 .88 ± 0.03

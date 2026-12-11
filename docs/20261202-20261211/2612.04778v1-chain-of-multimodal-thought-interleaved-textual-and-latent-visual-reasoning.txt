@@ -1,0 +1,2652 @@
+Chain-of-Multimodal-Thought:
+Interleaved Textual and Latent Visual Reasoning
+Bomin Wei1
+Junwei Yu2
+Yiming Qin3
+Konstantinos Kallidromitis4
+Jiaxin Ge2
+Trevor Darrell2
+XuDong Wang3,2,*
+1University of California, Los Angeles
+2University of California, Berkeley
+3Duke University
+4Panasonic
+*Corresponding author.
+Order the teddy bear, keyboard 
+and mouse pad from closest to 
+farthest.
+teddy bear, mouse pad,
+keyboard
+✗
+CT is tangent to the semicircle. 
+Find ∠CTD.
+63.4
+✓
+mouse pad, teddy bear,
+keyboard
+✓
+45.0
+✗
+mouse pad, teddy bear,
+keyboard
+✓
+gdepth
+instance
+63.4
+✓
+The teddy bear is … clearly 
+closer to the viewer than the 
+keyboard or mouse pad. … the 
+mouse pad is slightly behind the 
+teddy bear …
+OT should be perpendicular to 
+the tangent CT. … So T is at 
+(0.2, 0.4) … cos(63.43°) ≈ 
+0.4472
+Because the segmentation of 
+the image is 
+, the depth 
+map of the image is 
+, 
+and the perception feature of the 
+image is 
+.
+Because the depth map of the 
+image is 
+.
+Global view: 
+Depth layout: 
+Searching for the teddy bear, I find 
+,
+it is sitting on the mouse pad …
+The mouse pad is 
+… The keyboard is 
+, …
+slightly behind the teddy bear and mouse pad …
+Global view: 
+… the radius to T should be 
+perpendicular to the tangent CT. … So T is at (0.2, 0.4) …
+(a) Text-only CoT
+(b) CoVT
+(c) CoMT
+Perceptual reasoning
+Analytical reasoning
+Decoder
+(optional)
+···
+···
+···
+···
+···
+···
+···
+···
+···
+···
+gdino tokens
+gdepth tokens
+instance tokens
+instance tokens
+instance tokens
+Figure 1. Chain-of-Multimodal-Thought: Interleaving textual reasoning with continuous visual tokens. Textual CoT [45] can express
+a mathematical derivation step by step, but perceptual details such as depth and object boundaries are difficult to describe precisely in words.
+Latent visual CoT [33] can encode these details in continuous visual tokens, though gains in perception can come at the cost of analytical
+reasoning. For example, (a) text-only CoT [45] derives the correct angle but misorders the objects by depth, while (b) CoVT [33] orders the
+objects correctly but gives an incorrect angle without showing a derivation. (c) CoMT answers both questions correctly. It localizes each
+object as it compares their depths and works through the geometry problem in text. Colored squares denote visual tokens. The depth map
+and numbered instance masks are decoded from the corresponding latents for visualization only. Ellipses indicate omitted text.
+Abstract
+Textual chain-of-thought (CoT) helps language models solve
+complex problems through intermediate reasoning steps ex-
+pressed in words, but visual details such as depth and object
+boundaries are difficult to describe precisely in text. Latent
+visual CoT can encode these details in continuous visual
+tokens, though gains in perception can come at the cost of
+analytical reasoning. We introduce Chain-of-Multimodal-
+Thought (CoMT), which interleaves free-form text with con-
+tinuous visual thoughts to improve perceptual reasoning
+while preserving the analytical strengths of textual CoT. The
+model begins with a visual summary of the scene and gen-
+erates object-level visual latents as it refers to individual
+objects in the text. During supervised warm-up, we dis-
+till knowledge from three frozen vision experts into these
+latents. DINOv2 and Depth Anything V2 supervise scene
+semantics and depth, respectively, while SAM 3 provides
+instance-level supervision for localizing individual objects.
+To encourage the model to use its visual latents, we block
+direct attention from text tokens to image patches on a ran-
+dom subset of warm-up examples. We then post-train CoMT
+with reinforcement learning (RL). The sequence-level re-
+ward includes depth and object-grounding terms only for
+correctly answered natural-image questions, while on-policy
+distillation from a text-only teacher guides the textual rea-
+1
+arXiv:2612.04778v1  [cs.CV]  3 Dec 2026
+
+
+soning steps on math and chart questions. Across 16 mul-
+timodal benchmarks, CoMT outperforms CoVT-4B by 4.8
+points on average. Compared with Vero, a text-only RL
+baseline trained from the same base model on the same
+RL data, CoMT improves average accuracy on perception-
+centric benchmarks by 2.0 points and maintains comparable
+average scores on text reasoning-centric benchmarks.
+1. Introduction
+Reasoning about an image often requires a vision-language
+model (VLM) to combine what it sees with what it knows.
+Textual chain-of-thought (CoT) gives the model a way to
+work through a calculation or apply a rule over several
+steps [11, 16, 45, 48]. Yet some visual details, such as an
+object’s boundary or its depth relative to a nearby surface,
+are difficult to describe precisely in words. How can a VLM
+retain these perceptual details within its chain of thought
+while preserving the analytical strengths of textual CoT?
+Recent work on latent visual CoT takes a step toward
+answering this question by training VLMs to encode per-
+ceptual details in continuous visual tokens [21, 33, 52]. In
+CoVT [33], for example, depth and segmentation targets
+supervise what the visual tokens encode, but these targets
+alone provide little guidance on how to use those tokens
+in subsequent textual reasoning steps. Figure 1 illustrates
+the complementary strengths of the two approaches. CoVT
+correctly orders three objects by depth, while text-only CoT
+reverses the order of the teddy bear and the mouse pad. On
+the geometry question, text-only CoT recognizes that the
+radius is perpendicular to the tangent at the point of tangency
+and uses this relation to derive the correct angle. CoVT gives
+an incorrect answer without showing a derivation.
+We address this gap with Chain-of-Multimodal-
+Thought (CoMT), which interleaves free-form text with
+continuous visual tokens and trains the model to draw on
+these tokens as it reasons. Each reasoning chain begins with
+a short sequence of visual tokens that summarizes the scene
+and, for natural images, its depth layout. As the text refers
+to individual objects, the model can generate object-level
+tokens that encode their locations. Later textual steps can
+attend to both the scene-level and object-level tokens, for ex-
+ample when comparing the depths of two objects mentioned
+at different points in the chain.
+During supervised warm-up, we distill knowledge from
+frozen vision experts into the visual tokens. DINOv2 [32]
+and Depth Anything V2 [50] supervise scene semantics and
+depth, respectively, while SAM 3 [5] provides instance-level
+supervision for localizing individual objects. To encourage
+the model to use these visual latents, we block direct atten-
+tion from text tokens to image patches on a random subset
+of warm-up examples. We then post-train the model with
+reinforcement learning (RL). The sequence-level reward in-
+cludes depth and object-grounding terms only for correctly
+answered natural-image questions. Each group of visual
+tokens is also scored against its vision expert, and the nor-
+malized quality score adjusts the advantage at the group’s
+start token. On math and chart questions, on-policy distilla-
+tion [2] from a text-only teacher guides the textual steps in
+the model’s own sampled responses.
+At inference, CoMT reasons directly with the visual to-
+kens it generates. For visualization, we can optionally de-
+code the scene-level depth tokens into a depth map and the
+object-level tokens into instance masks.
+We evaluate CoMT on 16 vision-language benchmarks
+(Table 3). To test whether better perception comes at a cost
+to analytical reasoning, we compare CoMT with Vero [37],
+a text-only RL baseline trained from the same base model
+on the same RL data. Compared with Vero, CoMT improves
+average accuracy on perception-centric benchmarks by 2.0
+points (71.4 vs. 69.4) and maintains comparable average
+accuracy on reasoning-centric benchmarks (69.8 vs. 70.0).
+Across all 16 benchmarks, CoMT achieves the highest aver-
+age score among the models compared (70.9), outperforming
+Chain-of-Visual-Thought-4B [33] by 4.8 points.
+Our contributions are as follows.
+• We examine a tradeoff in latent visual reasoning: gains
+on perception-centric benchmarks can come at the cost of
+accuracy on reasoning-centric benchmarks (Table 3).
+• We introduce CoMT, which interleaves free-form textual
+reasoning with scene-level and object-level visual tokens.
+Supervised warm-up grounds these tokens in perceptual
+targets, and RL trains visual grounding and textual reason-
+ing jointly (Sec. 3).
+• Across 16 benchmarks, CoMT outperforms CoVT-4B by
+4.8 points on average. Against Vero, it gains 2.0 points on
+perception-centric benchmarks while maintaining compa-
+rable accuracy on reasoning-centric benchmarks (Table 3).
+2. Related Work
+Text and latent visual reasoning. Multimodal reasoning
+methods differ mainly in where the intermediate steps live.
+Text-only CoT keeps every step in natural language and
+strengthens it through structured rationales, long-chain su-
+pervision and reinforcement learning [11, 16, 48, 56], which
+suits analytical reasoning such as multi-step math and chart
+derivations. Some methods incorporate explicit spatial infor-
+mation into CoT by representing points or bounding boxes
+as text tokens [27, 28, 57]; their intermediate representa-
+tions therefore remain textual. Following continuous la-
+tent reasoning in language models [15], latent visual CoT
+reasons with continuous visual latents placed in the trajec-
+tory [18, 19, 21, 22, 24, 33, 35, 42, 52]. These continuous
+visual features carry dense cues that words describe poorly,
+which benefits perceptual reasoning such as judging rela-
+tive depth or locating small objects. Unlike these methods,
+2
+
+
+Paradigm
+Txt. Lat. Scn. Obj. Representative works
+Text-only CoT
+✓
+–
+–
+–
+LLaVA-CoT [48], Insight-V [11], Vision-R1 [16], R1-VL [56]
+Text-only CoT + coords.
+✓
+–
+–
+✓
+Thinking with Visual Primitives [27], Thinking with Visual Grounding [57], RSVP [28]
+Latent CoT
+✓
+✓
+–
+–
+Mirage [52], VaLR [18], Monet [42], DMLR [24]
+–
+✓
+–
+–
+LVR [21], UniVLR [19], LIVR [22], Mull-Tokens [35]
+Latent visual CoT
+–
+✓
+✓
+–
+CoVT [33]
+Text + latent visual CoT
+✓
+✓
+✓
+✓
+CoMT (Ours)
+Table 1. Comparison of intermediate reasoning representations in CoMT and prior methods. Among the methods shown, CoMT is the
+only one that interleaves free-form text with both scene-level and object-level visual latents. This lets the model refer to a specific object
+as it reasons in text while retaining the scene context needed to interpret that object, for example when comparing its depth with that of
+another object. Txt. and Lat. denote free-form text and continuous latent tokens, respectively. Scn. denotes an explicit scene representation
+supervised by vision experts and decodable into dense maps, such as depth maps or segmentation masks, and Obj. denotes a step grounded
+in a specific object.
+CoMT interleaves free-form text with both scene-level and
+object-level visual tokens (Table 1).
+Reinforcement learning for multimodal reasoning. (I)
+RL training techniques. Reinforcement learning with veri-
+fiable rewards (RLVR) has improved reasoning in language
+models [10, 38]. Group-based policy optimization such as
+GRPO and GSPO replaces the learned value model with
+a group baseline [38, 59], and DAPO decouples the clip-
+ping range and filters prompts by dynamic sampling to keep
+large-scale training stable [54]. Token-level advantages and
+dense process rewards provide finer-grained credit assign-
+ment [8, 23, 40]. Complementing these RL methods, on-
+policy distillation provides teacher supervision on student-
+generated trajectories [2, 34]. (II) RL for VLMs. Recent
+work extends RLVR to vision-language models to improve
+multimodal reasoning [16, 25, 37, 39, 56]. Some methods
+directly reward visual localization using the IoU of predicted
+bounding boxes represented as text [25, 39]. Latent visual
+CoT methods have begun to train their visual tokens with
+RL [21, 42, 61], but reward the answer or the attention that
+later text pays to the latents [42, 61] rather than what the
+latents encode. CoMT draws on the training methods in (I)
+and extends the visual reward design discussed in (II) to
+continuous visual tokens.
+3. Chain-of-Multimodal-Thought
+3.1. Interleaving Text and Visual Reasoning
+Preliminary. Given an image–question pair (I, q), a vision-
+language model (VLM) generates an answer conditioned
+on the image and the question. Textual chain-of-thought
+(CoT) introduces an intermediate sequence of text tokens
+that expresses the reasoning steps leading to the answer.
+Latent visual reasoning extends this formulation by incorpo-
+rating continuous visual representations into the reasoning
+sequence. In CoVT [33], these representations are encoded
+in the hidden states of designated visual tokens. They are
+trained using supervision from frozen vision experts, i.e.,
+pretrained vision models that provide perceptual targets such
+Token type
+# vis tokens
+Role
+gdino tokens
+16
+scene semantics
+gdepth tokens
+4
+scene depth
+instance tokens
+4
+one object the question refers to
+point
+–
+refers to an earlier instance
+Table 2. Continuous visual tokens in CoMT and their roles in
+the reasoning chain. The gdino tokens encode scene semantics,
+and the gdepth tokens encode depth for natural images. Each
+instance tokens ground one object, and a later point token
+can refer back to it. Token counts exclude the start and end tokens
+of each group.
+as depth maps and segmentation masks.
+CoMT reasoning overview. Building on this formulation,
+CoMT interleaves textual reasoning with three types of
+CoVT style expert-supervised visual tokens: (1) gdino
+tokens that encode patch-level semantic features across the
+image, (2) gdepth tokens that encode pixel-level relative
+depth information, and (3) instance tokens that encode the
+position, shape, and semantic features of individual objects,
+whose hidden states are projected into mask prompts for
+object-level segmentation (Table 2). CoMT decides when
+to generate visual tokens throughout the reasoning process.
+During autoregressive generation, text tokens can attend to
+all preceding visual tokens, allowing the model to combine
+visual evidence with knowledge to carry out subsequent
+reasoning steps and produce the final answer.
+3.2. Stage 1: Supervised Warm-up
+The supervised warm-up trains the VLM to interleave text
+and visual tokens using multimodal reasoning trajectories
+augmented with visual-token markers.
+Visual token alignment.
+For each visual token family
+m ∈{gdino, gdepth, instance}, a lightweight head
+gm maps its hidden states Hm to the corresponding frozen
+expert’s feature or prompt space. The gdino and gdepth
+heads reconstruct DINOv2 features [32] and Depth Any-
+thing V2 depth maps [50], respectively. The instance
+3
+
+
+Vision-Language Models (VLMs)
+Free-form 
+Multimodal Thinking
+Question: How many 
+trains are in the image?
+projection
+<think>
+projection
+BMM 
+Layer
+</think>
+GT DINOv2
+Features
+GT depth map 
+Depth Loss
+GT masks
+CE Loss
+CE Loss
+CE Loss
+I need to count 
+the trains. 
+Surveying the 
+image:
+A railway track 
+runs through a 
+forested valley. 
+Near-to-far:
+Searching the image 
+for trains, I find
+DepthAny
+Encoder
+Stage 1 · SFT warm-up
+DINO Loss
+projection
+SAM 
+Decoder
+SAM 
+Encoder
+Instance Loss
+CE Loss
+one locomotive and 
+no other train, so 
+there is 1 train.
+Stage 2 · Reinforcement learning on a multimodal sequence
+Token-level advantage
+Astart ← Astart + β clip(q̃, −1, 1)
+On-policy distillation
+KL(πCoMT ∥ πteacher) at text positions · math and chart questions
+Text tokens
+…
+Start token
+visual tokens (instance)
+End 
+token
+Text tokens
+Final answer
+Visual token group
+Sequence-level reward
+R = Ranswer + Rgdino + Rgdepth + Rinstance − Rpenalty
+(Depth and instance rewards apply only to correctly answered natural-image questions)
+Figure 2. Two-stage training of CoMT for interleaved visual and textual reasoning. Top: supervised fine-tuning warm-up stage. Each
+group of visual tokens is decoded and supervised against targets from a frozen vision expert, while text tokens are trained with LCE. At
+inference, CoMT reasons directly with its visual latents, and decoding is optional. Bottom: Reinforcement learning on a multimodal
+sequence. The purple bracket marks an instance-level visual token group with visual tokens between its start and end tokens. The normalized
+quality score of the group adjusts the advantage at its start token. On math and chart questions, on-policy distillation guides the text tokens
+in the model’s sampled response. The green bracket marks the full sequence. Its reward combines answer correctness and visual grounding,
+with a penalty for invalid visual token groups. Depth and instance rewards apply only to correctly answered natural-image questions.
+head projects the hidden states into mask prompts for the
+SAM 3 decoder to segment the referred object [5]. We jointly
+optimize text generation and visual alignment:
+LSFT = LCE +
+X
+m
+λm Lm
+ gm(Hm), Tm(I)
+
+,
+(1)
+where LCE is the next-token cross-entropy loss on text to-
+kens, Tm(I) denotes the corresponding expert target, and
+Lm is the family-specific alignment loss (Appendix A).
+Attention bottleneck. To ensure the VLM can use its latent
+visual tokens when reasoning in text space, we introduce an
+attention bottleneck during training. Without the bottleneck,
+text tokens can attend to the image patches directly, so the
+model can learn to answer from the image patches and ignore
+the visual tokens it generates. On a random fraction of
+training examples, only the visual tokens can attend to the
+image patches, while all text tokens are blocked from them.
+The text can therefore access the image only through the
+visual tokens. The remaining examples keep the standard
+attention, so the model still works with full attention at
+inference time. We provide more details in Appendix B.
+SFT data construction. We distill reasoning chains from a
+larger Qwen model on a mix of vision and reasoning data. A
+proprietary LLM then extracts from each chain the objects
+that need to be grounded, and SAM3 segments each object
+into instance masks. We label these masks on the image in
+the Set-of-Mark style [49] and feed the labeled image to a
+proprietary LLM, which rewrites the chain with instance to-
+kens, so that each instance token matches the object it refers
+to in the chain. Finally, a validator checks the object match-
+4
+
+
+Perception-centric
+Reasoning-centric
+Average
+Model
+CV
+2D
+CV
+3D
+PB
+BLINK
+RW
+QA
+V∗
+HR
+4K
+HR
+8K
+MME
+-RW
+MMT
+Hallu
+MMMU
+MathV CX-R CX-D
+MM
+Star
+Avg
+(P)
+Avg
+(R)
+Avg
+(All)
+Qwen2.5-VL-7B family
+Qwen2.5-VL-7B-Instruct 75.0
+75.4
+24.8
+56.1
+68.0
+76.4
+68.9
+67.0
+44.5
+61.9
+69.7
+52.0
+67.5
+37.7
+77.5
+64.1
+62.5
+59.8
+61.7
+CoVT-7B
+75.2
+84.1
+25.8
+56.0
+71.0
+78.0
+73.0
+70.0
+50.0
+62.2
+67.1
+52.0
+67.4
+39.0
+68.0
+65.0
+64.8
+58.3
+62.7
+Qwen3-VL-4B family
+Qwen3-VL-4B-Thinking
+78.4
+92.8
+29.0
+63.8
+71.4
+75.4
+68.6
+68.3
+44.6
+67.7
+74.2
+66.6
+76.2
+49.8
+84.2
+69.3
+66.7
+69.2
+67.5
+Qwen3-VL-4B-Instruct
+77.5
+91.6
+30.3
+66.4
+72.0
+71.2
+71.8
+72.3
+46.3
+65.5
+71.0
+61.6
+73.3
+41.7
+79.2
+67.9
+66.9
+64.7
+66.2
++ CoVT-4B
+77.9
+88.8
+23.7
+62.2
+75.2
+78.0
+72.4
+68.0
+50.8
+67.0
+72.8
+55.3
+74.7
+42.4
+81.7
+66.6
+67.0
+64.1
+66.1
++ Vero
+80.9
+92.6
+30.2
+68.3
+73.5
+77.5
+73.5
+76.8
+49.3
+67.6
+73.5
+65.3
+78.7
+50.7
+85.7
+69.8
+69.4
+70.0
+69.6
++ CoMT (SFT + RL)
+82.8
+92.9
+29.8
+66.5
+72.0
+80.6
+82.5
+78.9
+56.9
+68.8
+74.2
+65.7
+77.6
+49.9
+85.0
+70.7
+71.4
+69.8
+70.9
+∆(vs. Instruct)
++5.3
++1.3
+-0.5
++0.1
+0.0
++9.4
++10.7
++6.6
++10.6
++3.3
++3.2
++4.1
++4.3
++8.2
++5.8
++2.8
++4.5
++5.1
++4.7
+Table 3. Comparison of CoMT and baseline models across 16 perception-centric and reasoning-centric benchmarks. Vero is our
+text-only RL baseline. Both models start from Qwen3-VL-4B-Instruct [3, 34] and use the same RL data. We also report unweighted averages
+over the 11 perception-centric benchmarks, and the five reasoning-centric benchmarks.
+ing and the token–mask alignment, repairing or dropping
+the examples that fail. Detailed information is provided in
+Appendix C.
+3.3. Stage 2: Reinforcement Learning
+In Stage 2, we use reinforcement learning (RL) to jointly
+optimize latent visual reasoning and text-space reasoning
+toward correct answers. During RL, CoMT also learns when
+to reason with visual tokens and when to reason in text space.
+Our RL training has three components: (1) a sequence-level
+reward that scores the whole reasoning trajectory, (2) a token-
+level advantage that credits each group of visual tokens for
+the quality of its encoded visual information, and (3) on-
+policy distillation from a text-only reasoning teacher that
+strengthens text-space reasoning on analytical questions.
+Sequence-level reward. Our sequence-level reward R =
+Ranswer + Rvisual scores the correctness of the final answer
+and the quality of the generated visual tokens, with
+Rvisual = Rgdino + Rgdepth + Rinstance −Rpenalty. (2)
+Rgdino rewards CoMT for generating gdino tokens for
+each image, with a bonus for how well they reconstruct
+DINOv2 features when the answer is correct. Rgdepth re-
+wards CoMT for generating gdepth tokens, with a bonus
+for how well their decoded depth map matches Depth Any-
+thing V2. Rinstance rewards instance tokens that locate
+the objects in the question, with a bonus for the quality of
+their decoded masks. Rgdepth and Rinstance are given only
+on natural images and only when the final answer is correct,
+so CoMT cannot earn them with a wrong answer. Rpenalty
+penalizes instance tokens that refer to a non-existing ob-
+ject or repeat a previously mentioned object.
+Token-level advantage. The sequence-level reward gives
+the same advantage to every token in a sequence. This results
+in all visual tokens in the same sequence receive the same
+credit regardless of their quality. We therefore add a token-
+level advantage that credits each group of visual tokens to
+encourage the model to output high-quality visual tokens.
+During rollouts, the heads trained in Stage 1 decode each
+group of visual tokens and score its quality q against the
+vision expert. We normalize the quality score q across the
+rollouts of the same prompt and add it to the advantage of
+the special start token that triggers following visual tokens:
+A ←A + β clip(˜q, −1, 1),
+(3)
+where ˜q is the normalized vision quality score and β = 0.5.
+Since this special start token is where CoMT decides to
+generate visual tokens, CoMT learns when generating visual
+tokens is helpful to answer the question.
+On-policy distillation. Text-only reasoning models are al-
+ready strong at analytical reasoning. To preserve this strength
+in CoMT, we apply on-policy distillation [2] on math and
+chart questions. The teacher is a model trained with RL from
+the same base model on the same data but without visual to-
+kens. CoMT samples its own trajectories, and a reverse-KL
+loss pulls its text-token distribution toward the teacher’s:
+LOPD =
+1
+|T |
+X
+t∈T
+KL
+ πθ(· | τ<t)
+ πteacher(· | τ<t)
+
+, (4)
+where T is the set of text tokens in the sequence. The teacher
+therefore guides text-space reasoning without affecting the
+latent visual reasoning capability introduced by CoMT.
+4. Experiments
+We evaluate whether CoMT performs well on both percep-
+tual and analytical questions and what its visual tokens en-
+code. After the setup (Sec. 4.1), Sec. 4.2 compares CoMT
+with text-only CoT and latent visual CoT on 16 benchmarks,
+and Sec. 4.3 visualizes reasoning chains with their decoded
+visual tokens.
+4.1. Setup
+Training setup.
+CoMT starts from Qwen3-VL-4B-
+Instruct [3]. In Stage 1, we fine-tune all language-model
+5
+
+
+Shared input image
+Is the white unicorn on the left or right side of the tall giraffe?
+<think> I need to determine whether the white unicorn is on the left or right side of the tall giraffe. Global view: gdino Depth
+layout: gdepth Searching for the white unicorn, I find instance1 , a large white unicorn plush standing on the left side of the
+scene near the window. Searching for the tall giraffe, I find instance2 , a tall giraffe plush standing on the right side of the scene,
+next to the gorilla. Comparing their positions, the white unicorn point1 is to the left of the tall giraffe point2 , so the answer is left.
+</think>
+<answer> left
+</answer>
+instance1 unicorn
+instance2 giraffe
+gdepth decoded depth
+Which is closer to the camera, the red sports car or the giant teddy bear?
+<think> I need to determine which is closer to the camera, the red sports car or the giant teddy bear. Global view:
+gdino Depth layout: gdepth Searching for the red sports car, I find instance1 , a shiny red car in the lower
+center foreground with its wheels and body overlapping the train and other toys, and it appears larger and more
+detailed. Searching for the giant teddy bear, I find instance2 , a large teddy bear sitting on the couch in the middle
+background, partially behind the piano and smaller stuffed animals, and it is smaller in the frame and partially
+occluded by those objects. The red sports car point1 shows foreground cues like occlusion of the train and a
+larger apparent size, while the teddy bear point2 is on the couch and is partially behind the piano and other items,
+indicating it is further back. Therefore, the red sports car point1 is closer to the camera. </think>
+<answer> red sports car
+</answer>
+instance1 sports car
+instance2 teddy bear
+gdepth decoded depth
+Which is farther from the camera, the blue sofa or the red sports car?
+<think> I need to determine which is farther from the camera: the blue sofa or the red sports car. Global view:
+gdino Depth layout: gdepth Searching for the blue sofa, I find instance1 , a couch positioned in the middle-
+center of the room, with stuffed animals and a small piano in front of it, and it sits behind the seating area and the toy
+train. Searching for the red sports car, I find instance2 , a shiny red car in the lower-center foreground, with its front
+facing the camera and partially overlapping the toy train and other toys. The blue sofa point1 is partially occluded
+by the toys and the piano, and it is positioned behind the seating area, while the red sports car point2 is in the
+foreground and overlaps other objects. These cues indicate that the sofa is farther back in the room. Therefore, the
+blue sofa is farther from the camera. </think>
+<answer> blue sofa
+</answer>
+instance1 blue sofa
+instance2 sports car
+gdepth decoded depth
+Figure 3. Prompt-guided visual grounding and free-form reasoning in CoMT. Given the same image and three different questions,
+CoMT adapts both the objects it grounds and the comparisons it makes in free-form text. The decoded depth maps remain similar across
+questions, while the object-level tokens localize the sports car and teddy bear for one comparison and the sofa and sports car for another.
+Each numbered instance group grounds one object, and a matching point token refers back to it as the model reasons about their
+spatial relationship. The masks and depth maps below each multimodal reasoning chain are decoded for visualization only.
+parameters on 12,800 interleaved visual and textual rea-
+soning trajectories, and apply the attention bottleneck to
+a scheduled fraction of the training examples (Appendix B).
+In Stage 2, we train on the Vero RL data [37] for 150 steps,
+and the loss weight of on-policy distillation decayed for the
+last 50 steps. The teacher of on-policy distillation is obtained
+by Vero on Qwen3-VL-4B-Instruct for 250 steps with the
+same data, and it also serves as our text-only RL baseline.
+Both stages run on 4 NVIDIA RTX A6000 GPUs: Stage 1
+takes about 5 hours for 400 steps, and Stage 2 takes 28 hours
+for its 150 steps. Appendix E lists all hyperparameters.
+Evaluation Setting. We evaluate CoMT on 16 benchmarks,
+which we group by their evaluation focus.
+The eleven
+perception-centric benchmarks emphasize reading fine visual
+detail: PerceptionBench [31], CV-Bench 2D and 3D [41],
+BLINK [13], RealWorldQA [47], V∗[46], HR-Bench 4K
+and 8K [43], MME-RealWorld [58], MMT-Bench [53] and
+HallusionBench [14]. The five reasoning-centric bench-
+marks emphasize multi-step reasoning: MMMU [55], Math-
+Vista [26], CharXiv reasoning and descriptive [44], and MM-
+Star [7]. The grouping reflects the main focus of each bench-
+mark rather than a strict split; CharXiv descriptive and MM-
+Star, for example, also contain questions that test perception.
+We evaluate all models with VLMEvalKit [12], except on
+PerceptionBench, where we follow its official protocol. Each
+baseline uses its recommended sampling settings, and CoMT
+samples with temperature 1.0, top-p 0.95 and top-k 20, with
+up to 16,384 generated tokens. We report accuracy on ev-
+ery benchmark and the averages over the perception-centric,
+reasoning-centric and all 16 benchmarks.
+Baselines. We compare CoMT with its base model, Qwen3-
+VL-4B-Instruct, and with representative models of the text-
+only CoT and latent visual CoT paradigms. For text-only
+CoT, we compare with Qwen3-VL-4B-Thinking and with
+our own retrained version of Vero [37]. We train Vero di-
+rectly from Qwen3-VL-4B-Instruct with RL for 250 steps,
+using the answer reward Ranswer alone. Compared with
+the original recipe, we add dynamic sampling and an output-
+length penalty, and drop questions that require an LLM judge.
+Vero thus serves as a text-only RL baseline that uses the same
+base model, RL data, GSPO objective and training hyperpa-
+rameters as CoMT. It has no supervised warm-up and emits
+no visual tokens, so it receives no visual reward or token-
+level advantage. For latent visual CoT, we use CoVT [33],
+which aligns continuous visual tokens with DINO, depth
+and segmentation experts. We evaluate the released CoVT
+model on Qwen2.5-VL-7B and a reproduced CoVT model
+on Qwen3-VL-4B-Instruct based on the released code.
+6
+
+
+Q1
+Is the white chair on the left or right side of the street?
+(A) right    (B) left
+Q2
+What colors are on the round traffic sign on the right building?
+CoVT
+CoMT
+Q1
+<think> The question is asking whether the white chair is on the left or right side of the street. gdino Depth read: gdepth
+Searching the scene for the 
+, I find instance1 , a single white chair near the lower-right of the image, positioned on the
+sidewalk in front of the white building with the arched doorway. Searching for the street to determine left/right, I see the paved
+road that runs along the bottom center of the image, separating the buildings. The white chair point1 is on the right side of the
+street, so the answer is option A. </think>
+<answer> A </answer> ✓
+Q2
+<think> I need to determine the colors on the round traffic sign on the right building. Global view: gdino Depth layout: gdepth
+Searching the image for the 
+, I find instance1 , a round sign positioned on the right side of the street, mounted on
+the building. It shows a red circle with a blue center, which is the typical design for a no entry or prohibitive traffic sign. The red
+circle is the outer ring and the blue inner circle is the center. Therefore, the colors are red and blue. </think>
+<answer> Red and blue </answer> ✓
+Q1
+<think> Because the segmentation of the
+image is sam , the depth map of the image is
+depth , and the perception feature of the image
+is dino . </think>
+<answer> B </answer> ✗
+Q2
+<think> Because the segmentation of the
+image is sam , and the depth map of the
+image is depth . </think>
+<answer> The round traffic sign on the right
+building has a red outer rim and a blue inner
+circle. </answer> ✓
+sam
+depth
+sam
+depth
+instance1
+gdepth
+instance1
+gdepth
+white chair
+round traffic sign
+Figure 4. Compare CoMT and CoVT on two questions about the same image. CoVT writes the same template for both questions, and its
+segmentation tokens decode to nearly the same masks, which cover the building and the street. CoMT reasons freely and generates visual
+tokens where its text calls for them: after it names the white chair (Q1) or the round traffic sign (Q2), the instance tokens decode to a
+mask on that object (circled and enlarged), and the text that follows (shaded) describes the masked object before answering.
+4.2. Main Results
+CoMT outperforms the baselines on most of the 16 bench-
+marks (Table 3). It reaches the highest perception-centric
+average (71.4) and the highest overall average (70.9). Rel-
+ative to Qwen3-VL-4B-Instruct, its starting point, CoMT
+gains 4.5 points on the perception-centric benchmarks, 5.1
+points on the reasoning-centric benchmarks and 4.7 points
+overall. Relative to Qwen3-VL-4B-Thinking, which reasons
+in text, it gains 4.7 points on the perception-centric bench-
+marks and 3.4 points overall, while its reasoning-centric
+average stays on par (69.8 vs. 69.2).
+CoMT balances latent visual reasoning and text-based
+reasoning better than either kind of baseline. Against latent
+visual CoT on the same Qwen3-VL-4B backbone, it scores
+4.4 points higher than CoVT-4B on the perception-centric
+benchmarks (71.4 vs. 67.0) and 5.7 points higher on the
+reasoning-centric benchmarks (69.8 vs. 64.1). Against text-
+based reasoning trained on the same base model and RL
+data, it scores 2.0 points higher than Vero on the perception-
+centric benchmarks. We attribute this balance to the second
+training stage. Reinforcement learning rewards gdepth
+and instance tokens only when the answer is correct, so
+these tokens earn reward only on rollouts that reach the
+right answer, while on-policy distillation from Vero keeps its
+textual derivations as strong as those of a text-only reasoning
+model.
+4.3. Visualizations
+CoMT utilizes the visual tokens to carry precise percep-
+tual information and deriving the final answer through tex-
+tual and visual reasoning trajectory. Figure 3 shows CoMT
+reasoning chains for three questions about the same image,
+one about left and right and two about distance to the camera.
+All three chains follow the same pattern: CoMT first predicts
+gdino tokens for the scene semantics and gdepth tokens
+for its depth layout, then attaches instance tokens for each
+object the question names. Although decoding is optional
+at inference, we decode the visual tokens to show what they
+hold: the instance masks land on the named objects, the
+gdepth map separates the objects by depth, and point to-
+kens refer back to the objects being compared. In the depth
+questions, it notes that the red sports car overlaps the toy
+train in the foreground while the teddy bear and the sofa sit
+behind the piano, and concludes which object is closer. The
+gdepth map is nearly identical across questions, whereas
+the instance tokens change with the objects each question
+asks about.
+Compared with CoVT, the visual tokens of CoMT are
+better conditioned on the question. Figure 4 compares
+CoMT with CoVT on two questions (Q1 and Q2) about the
+same street scene. CoVT generates its visual tokens through
+a fixed template, “Because the segmentation of the image
+is ..., the depth map of the image is ...”, and writes the
+7
+
+
+Perception-
+centric
+Reasoning-
+centric
+Average
+Model
+CV
+2D
+CV
+3D
+HR
+4K
+HR
+8K
+MME
+-RW
+CX-R CX-D
+Avg
+(P)
+Avg
+(R)
+CoMT
+82.8 92.9 82.5 78.9
+56.9
+49.9
+85.0
+78.8 67.5
+w/o vis. tokens 82.5 90.5 78.8 75.8
+56.3
+51.6
+83.2
+76.8 67.4
+Table 4. Ablation of visual tokens on five perception-centric and
+two reasoning-centric benchmarks. CoMT is compared with a
+variant trained without visual tokens (Sec. 5.1). Avg(P) and Avg(R)
+average the perception-centric and reasoning-centric benchmarks,
+respectively.
+same template for both questions. Its segmentation tokens
+decode to nearly identical masks for both questions, covering
+the building and the street. CoVT therefore describes the
+scene as a whole rather than the object each question asks
+about. CoMT instead reasons freely: after a global view
+from gdino and gdepth tokens, it generates instance
+tokens for the object that the question asks about. Here,
+these tokens decode to masks on the white chair in Q1 and
+the round traffic sign in Q2. The text that follows continues
+the reasoning in text space, and in Q1 a point token refers
+to the chair when deciding which side of the street it is on.
+5. Ablations
+We ask (1) what visual tokens add over training without them
+(Sec. 5.1) and (2) what token-level advantage and on-policy
+distillation add beyond sequence-level reward (Sec. 5.2).
+5.1. Visual Tokens Matter for Perception
+To measure the benefit of visual tokens, we train a text-only
+variant of CoMT without visual tokens on the same data
+(Table 4). Both models start from Qwen3-VL-4B-Instruct.
+In Stage 1, CoMT is fine-tuned on data with visual tokens
+and their losses, while the text-only variant is fine-tuned on
+the same set of data without the visual tokens. In Stage 2,
+both variants are trained for 150 RL steps on the same RL
+data with on-policy distillation, but the text-only variant uses
+neither the visual reward nor the token-level advantage.
+The results show that, removing the visual tokens leaves
+the reasoning-centric average almost unchanged, but de-
+creases perception-centric accuracy by 2.0 points on average.
+On the HR-Bench sets and CV-Bench 3D, where the answer
+depends on small objects in a high-resolution image or on
+their relative depth, the performance drops are largest, up to
+3.7 points, indicating the crucial role of these visual tokens.
+Visual tokens improve perception without hurting textual
+reasoning, achieving the balance between perception-centric
+tasks and reasoning-centric tasks that CoMT aims for.
+5.2. Effectiveness of Token-level RL
+During reinforcement learning, CoMT adds two token-level
+signals to the sequence-level reward: the token-level ad-
+0
+50
+100
+150
+RL step
+56
+60
+64
+68
+Avg. accuracy (%)
+Reasoning-centric
+0
+50
+100
+150
+RL step
+62
+64
+66
+68
+70
+72
+Perception-centric
+CoMT
+w/o tok. adv.
+w/o OPD
+w/o OPD & tok. adv.
+Answer reward only
+Figure 5. Effect of token-level advantage and on-policy distil-
+lation. Average accuracy on the reasoning-centric and perception-
+centric benchmarks of the evaluation subset against RL steps.
+CoMT is trained with the sequence-level reward Ranswer +Rvisual,
+the token-level advantage (tok. adv.) and on-policy distillation
+(OPD). Each “w/o” run drops the named signals and keeps the rest,
+and “Answer reward only” keeps only Ranswer.
+vantage credits each group of visual tokens for its decoded
+quality, and on-policy distillation (OPD) guides the textual
+reasoning. To measure their effect, we train variants that
+drop the token-level advantage, OPD, or both, and a run that
+keeps only the answer reward. All runs start from the same
+Stage-1 checkpoint and share the RL data, dynamic sampling
+and optimization settings. We evaluate a checkpoint every
+50 steps on the benchmarks of Table 3 except HR-Bench 8K,
+MMT-Bench, HallusionBench and MMStar, with up to 300
+questions each.
+OPD improves text reasoning. From step 50 on, the two
+runs without OPD stay well below the runs with it on the
+reasoning-centric benchmarks (Figure 5), reaching 59.7 and
+59.9 at step 150 against 62.1 and 67.1.
+The token-level advantage keeps perception improving.
+Without the token-level advantage, accuracy on perception-
+centric tasks reaches the peaks at step 100 (67.6) and falls
+down at step 150 (66.6), while CoMT keeps improving to
+71.5. The sequence-level reward gives the same credit to ev-
+ery visual token in a trajectory. Once the model has learned
+to emit visual tokens, the sequence-level signal can no longer
+give specific guidance on the tokens whose quality is poor.
+The token-level advantage credits each group of visual to-
+kens for its own quality, so the model can locate the poorly
+encoded groups and improve them specifically, which raises
+the overall quality of visual tokens as training continues.
+6. Conclusions
+In this work, we introduced Chain-of-Multimodal-Thought
+(CoMT), which interleaves free-form textual reasoning with
+continuous visual tokens in a single reasoning chain. Trained
+with a supervised warm-up from frozen vision experts and
+8
+
+
+reinforcement learning for multimodal reasoning, CoMT
+improves perceptual reasoning across 16 benchmarks while
+preserving the analytical strengths of textual CoT. These
+results suggest that latent visual and textual reasoning can
+be combined in one chain without trading one for the other.
+LLM Usage Statement
+ChatGPT and Claude were used to assist with language edit-
+ing of manuscript text and figure captions, as well as LaTeX
+formatting and template preparation. The authors remain
+responsible for the accuracy and integrity of all submitted
+content.
+References
+[1] Manoj Acharya, Kushal Kafle, and Christopher Kanan. Tal-
+lyQA: Answering complex counting questions. In Proceed-
+ings of the AAAI Conference on Artificial Intelligence, 2019.
+14
+[2] Rishabh Agarwal, Nino Vieillard, Yongchao Zhou, Piotr
+Stanczyk, Sabela Ramos, Matthieu Geist, and Olivier Bachem.
+On-policy distillation of language models: Learning from self-
+generated mistakes. In International Conference on Learning
+Representations, 2024. 2, 3, 5
+[3] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, Zesen Cheng, Lianghao Deng, Wei Ding, Chang Gao,
+Chunjiang Ge, et al. Qwen3-VL technical report. arXiv
+preprint arXiv:2511.21631, 2025. 5, 14
+[4] Garrick Brazil, Abhinav Kumar, Julian Straub, Nikhila Ravi,
+Justin Johnson, and Georgia Gkioxari. Omni3D: A large
+benchmark and model for 3D object detection in the wild.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, 2023. 14
+[5] Nicolas Carion, Laura Gustafson, Yuan-Ting Hu, Shoub-
+hik Debnath, Ronghang Hu, Didac Suris Coll-Vinent, Chai-
+tanya Ryali, Kalyan Vasudev Alwala, Haitham Khedr, An-
+drew Huang, Jie Lei, Tengyu Ma, Baishan Guo, Arpit Kalla,
+Markus Marks, Joseph Greer, Meng Wang, Peize Sun, Roman
+R¨adle, Triantafyllos Afouras, Effrosyni Mavroudi, Katherine
+Xu, Tsung-Han Wu, Yu Zhou, Liliane Momeni, Rishi Hazra,
+Shuangrui Ding, Sagar Vaze, Francois Porcher, Feng Li,
+Siyuan Li, Aishwarya Kamath, Ho Kei Cheng, Piotr Doll´ar,
+Nikhila Ravi, Kate Saenko, Pengchuan Zhang, and Christoph
+Feichtenhofer. SAM 3: Segment anything with concepts. In
+International Conference on Learning Representations, 2026.
+2, 4, 13
+[6] Shuaichen Chang, David Palzer, Jialin Li, Eric Fosler-Lussier,
+and Ningchuan Xiao. MapQA: A dataset for question answer-
+ing on choropleth maps. arXiv preprint arXiv:2211.08545,
+2022. 14
+[7] Lin Chen, Jinsong Li, Xiaoyi Dong, Pan Zhang, Yuhang Zang,
+Zehui Chen, Haodong Duan, Jiaqi Wang, Yu Qiao, Dahua Lin,
+and Feng Zhao. Are we on the right way for evaluating large
+vision-language models? In Advances in Neural Information
+Processing Systems, 2024. 6
+[8] Ganqu Cui, Lifan Yuan, Zefan Wang, Hanbin Wang, Yuchen
+Zhang, Jiacheng Chen, Wendi Li, Bingxiang He, Yuchen Fan,
+Tianyu Yu, et al. Process reinforcement through implicit
+rewards. arXiv preprint arXiv:2502.01456, 2025. 3
+[9] Timoth´ee Darcet, Maxime Oquab, Julien Mairal, and Piotr
+Bojanowski. Vision transformers need registers. In Interna-
+tional Conference on Learning Representations, 2024. 12
+[10] DeepSeek-AI, Daya Guo, Dejian Yang, et al. DeepSeek-R1:
+Incentivizing reasoning capability in LLMs via reinforcement
+learning. Nature, 645, 2025. 3
+[11] Yuhao Dong, Zuyan Liu, Hai-Long Sun, Jingkang Yang, Win-
+ston Hu, Yongming Rao, and Ziwei Liu. Insight-V: Exploring
+long-chain visual reasoning with multimodal large language
+models. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition, 2025. 2, 3
+[12] Haodong Duan, Junming Yang, Yuxuan Qiao, Xinyu Fang,
+Lin Chen, Yuan Liu, Xiaoyi Dong, Yuhang Zang, Pan Zhang,
+Jiaqi Wang, Dahua Lin, and Kai Chen. VLMEvalKit: An
+open-source toolkit for evaluating large multi-modality mod-
+els. In ACM International Conference on Multimedia, 2024.
+6
+[13] Xingyu Fu, Yushi Hu, Bangzheng Li, Yu Feng, Haoyu Wang,
+Xudong Lin, Dan Roth, Noah A. Smith, Wei-Chiu Ma, and
+Ranjay Krishna. BLINK: Multimodal large language mod-
+els can see but not perceive. In European Conference on
+Computer Vision, 2024. 6
+[14] Tianrui Guan, Fuxiao Liu, Xiyang Wu, Ruiqi Xian, Zongxia
+Li, Xiaoyu Liu, Xijun Wang, Lichang Chen, Furong Huang,
+Yaser Yacoob, Dinesh Manocha, and Tianyi Zhou. Hallusion-
+Bench: An advanced diagnostic suite for entangled language
+hallucination and visual illusion in large vision-language mod-
+els. In IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 2024. 6
+[15] Shibo Hao, Sainbayar Sukhbaatar, DiJia Su, Xian Li, Zhit-
+ing Hu, Jason Weston, and Yuandong Tian. Training large
+language models to reason in a continuous latent space. In
+Conference on Language Modeling, 2025. 2
+[16] Wenxuan Huang, Bohan Jia, Zijie Zhai, Shaosheng Cao,
+Zheyu Ye, Fei Zhao, Yao Hu, and Shaohui Lin. Vision-R1:
+Incentivizing reasoning capability in multimodal large lan-
+guage models. arXiv preprint arXiv:2503.06749, 2025. 2,
+3
+[17] Drew A. Hudson and Christopher D. Manning. GQA: A new
+dataset for real-world visual reasoning and compositional
+question answering. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition, 2019.
+14
+[18] Byungwoo Jeon, Yoonwoo Jeong, Hyunseok Lee, Minsu
+Cho, and Jinwoo Shin.
+Vision-aligned latent reasoning
+for multi-modal large language model.
+arXiv preprint
+arXiv:2602.04476, 2026. 2, 3
+[19] Houcheng Jiang, Jiajun Fu, Junfeng Fang, Chen Gao, Xiang
+Wang, Xiangnan He, and Yong Li. UniVLR: Unifying text
+and vision in visual latent reasoning for multimodal LLMs.
+arXiv preprint arXiv:2605.11856, 2026. 2, 3
+[20] Samira Ebrahimi Kahou, Vincent Michalski, Adam Atkin-
+son, ´Akos K´ad´ar, Adam Trischler, and Yoshua Bengio. Fig-
+ureQA: An annotated figure dataset for visual reasoning.
+arXiv preprint arXiv:1710.07300, 2017. 14
+9
+
+
+[21] Bangzheng Li, Ximeng Sun, Jiang Liu, Ze Wang, Jialian
+Wu, Xiaodong Yu, Hao Chen, Emad Barsoum, Muhao Chen,
+and Zicheng Liu. Latent visual reasoning. arXiv preprint
+arXiv:2509.24251, 2025. 2, 3, 18
+[22] Kelvin Li, Chuyi Shang, Leonid Karlinsky, Rogerio Feris,
+Trevor Darrell, and Roei Herzig. Latent implicit visual rea-
+soning. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition, pages 33457–33466,
+2026. 2, 3
+[23] Ziheng Li, Liu Kang, Feng Xiao, Luxi Xing, Qingyi Si, Zhuo-
+ran Li, Weikang Gong, Deqing Yang, YangHua Xiao, and
+Hongcheng Guo. Outcome-grounded advantage reshaping
+for fine-grained credit assignment in mathematical reasoning.
+arXiv preprint arXiv:2601.07408, 2026. 3
+[24] Chengzhi Liu, Yuzhe Yang, Yue Fan, Qingyue Wei, Sheng
+Liu, and Xin Eric Wang. Reasoning within the mind: Dy-
+namic multimodal interleaving in latent space. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition Findings, pages 9225–9236, 2026. 2, 3
+[25] Ziyu Liu, Zeyi Sun, Yuhang Zang, Xiaoyi Dong, Yuhang
+Cao, Haodong Duan, Dahua Lin, and Jiaqi Wang. Visual-
+RFT: Visual reinforcement fine-tuning.
+arXiv preprint
+arXiv:2503.01785, 2025. 3
+[26] Pan Lu, Hritik Bansal, Tony Xia, Jiacheng Liu, Chunyuan Li,
+Hannaneh Hajishirzi, Hao Cheng, Kai-Wei Chang, Michel
+Galley, and Jianfeng Gao. MathVista: Evaluating mathemat-
+ical reasoning of foundation models in visual contexts. In
+International Conference on Learning Representations, 2024.
+6
+[27] Ruijie Lu, Yiyang Ma, Xiaokang Chen, Lingxiao Luo, Zhiyu
+Wu, Zizheng Pan, Xingchao Liu, Yutong Lin, Hao Li, Wen
+Liu, et al. Thinking with visual primitives. Technical report,
+DeepSeek-AI, 2026. 2, 3
+[28] Yi Lu, Jiawang Cao, Yongliang Wu, Bozheng Li, Licheng
+Tang, Yangguang Ji, Chong Wu, Jay Wu, and Wenbo Zhu.
+RSVP: Reasoning segmentation via visual prompting and
+multi-modal chain-of-thought. In Proceedings of the 63rd
+Annual Meeting of the Association for Computational Lin-
+guistics (Volume 1: Long Papers), pages 14699–14716, 2025.
+2, 3
+[29] Ahmed Masry, Do Xuan Long, Jia Qing Tan, Shafiq Joty,
+and Enamul Hoque. ChartQA: A benchmark for question
+answering about charts with visual and logical reasoning. In
+Findings of the Association for Computational Linguistics:
+ACL 2022, 2022. 14
+[30] Minesh Mathew, Dimosthenis Karatzas, and C. V. Jawahar.
+DocVQA: A dataset for VQA on document images. In Pro-
+ceedings of the IEEE/CVF Winter Conference on Applications
+of Computer Vision, 2021. 14
+[31] Moonshot AI. PerceptionBench: Evaluating atomic visual per-
+ception in multimodal large language models. arXiv preprint
+arXiv:2607.24957, 2026. 6
+[32] Maxime Oquab, Timoth´ee Darcet, Th´eo Moutakanni, Huy V.
+Vo, Marc Szafraniec, Vasil Khalidov, Pierre Fernandez,
+Daniel Haziza, Francisco Massa, Alaaeldin El-Nouby, Mido
+Assran, Nicolas Ballas, Wojciech Galuba, Russell Howes,
+Po-Yao Huang, Shang-Wen Li, Ishan Misra, Michael Rab-
+bat, Vasu Sharma, Gabriel Synnaeve, Hu Xu, Herve Jegou,
+Julien Mairal, Patrick Labatut, Armand Joulin, and Piotr Bo-
+janowski. DINOv2: Learning robust visual features without
+supervision. Transactions on Machine Learning Research,
+2024. 2, 3, 12
+[33] Yiming Qin, Bomin Wei, Jiaxin Ge, Konstantinos Kallidromi-
+tis, Stephanie Fu, Trevor Darrell, and Xudong Wang.
+Chain-of-visual-thought: Teaching VLMs to see and think
+better with continuous visual tokens.
+arXiv preprint
+arXiv:2511.19418, 2025. 1, 2, 3, 6, 12, 18
+[34] Qwen Team.
+Qwen3 technical report.
+arXiv preprint
+arXiv:2505.09388, 2025. 3, 5
+[35] Arijit Ray, Ahmed Abdelkader, Chengzhi Mao, Bryan A.
+Plummer, Kate Saenko, Ranjay Krishna, Leonidas Guibas,
+and Wen-Sheng Chu. Mull-Tokens: Modality-agnostic latent
+thinking. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition Findings, pages
+9477–9488, 2026. 2, 3
+[36] Mike Roberts, Jason Ramapuram, Anurag Ranjan, Atulit Ku-
+mar, Miguel Angel Bautista, Nathan Paczan, Russ Webb, and
+Joshua M. Susskind. Hypersim: A photorealistic synthetic
+dataset for holistic indoor scene understanding. In Proceed-
+ings of the IEEE/CVF International Conference on Computer
+Vision, 2021. 14
+[37] Gabriel Sarch, Linrong Cai, Qunzhong Wang, Haoyang Wu,
+Danqi Chen, and Zhuang Liu. Vero: An open RL recipe for
+general visual reasoning. arXiv preprint arXiv:2604.04917,
+2026. 2, 3, 6, 15, 16
+[38] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junx-
+iao Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, et al.
+DeepSeekMath: Pushing the limits of mathematical reasoning
+in open language models. arXiv preprint arXiv:2402.03300,
+2024. 3
+[39] Haozhan Shen, Peng Liu, Jingcheng Li, Chunxin Fang, Yibo
+Ma, Jiajia Liao, Qiaoli Shen, Zilun Zhang, Kangjia Zhao,
+Qianqian Zhang, Ruochen Xu, and Tiancheng Zhao. VLM-
+R1: A stable and generalizable R1-style large vision-language
+model. arXiv preprint arXiv:2504.07615, 2025. 3
+[40] Hongze Tan and Jianfei Pan. GTPO and GRPO-S: Token and
+sequence-level reward shaping with policy entropy. arXiv
+preprint arXiv:2508.04349, 2025. 3
+[41] Shengbang Tong, Ellis Brown, Penghao Wu, Sanghyun Woo,
+Manoj Middepogu, Sai Charitha Akula, Jihan Yang, Shusheng
+Yang, Adithya Iyer, Xichen Pan, Austin Wang, Rob Fergus,
+Yann LeCun, and Saining Xie. Cambrian-1: A fully open,
+vision-centric exploration of multimodal LLMs. In Advances
+in Neural Information Processing Systems, 2024. 6
+[42] Qixun Wang, Yang Shi, Yifei Wang, Yuanxing Zhang, Pengfei
+Wan, Kun Gai, Xianghua Ying, and Yisen Wang. Monet:
+Reasoning in latent visual space beyond image and language.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, pages 12030–12040, 2026.
+2, 3
+[43] Wenbin Wang, Liang Ding, Minyan Zeng, Xiabin Zhou, Li
+Shen, Yong Luo, Wei Yu, and Dacheng Tao. Divide, conquer
+and combine: A training-free framework for high-resolution
+image perception in multimodal large language models. In
+AAAI Conference on Artificial Intelligence, 2025. 6
+10
+
+
+[44] Zirui Wang, Mengzhou Xia, Luxi He, Howard Chen, Yitao
+Liu, Richard Zhu, Kaiqu Liang, Xindi Wu, Haotian Liu, Sad-
+hika Malladi, Alexis Chevalier, Sanjeev Arora, and Danqi
+Chen. CharXiv: Charting gaps in realistic chart understand-
+ing in multimodal LLMs. In Advances in Neural Information
+Processing Systems Datasets and Benchmarks Track, 2024. 6
+[45] Jason Wei, Xuezhi Wang, Dale Schuurmans, Maarten Bosma,
+Brian Ichter, Fei Xia, Ed Chi, Quoc V. Le, and Denny Zhou.
+Chain-of-thought prompting elicits reasoning in large lan-
+guage models. In Advances in Neural Information Processing
+Systems, 2022. 1, 2
+[46] Penghao Wu and Saining Xie. V*: Guided visual search
+as a core mechanism in multimodal LLMs. In IEEE/CVF
+Conference on Computer Vision and Pattern Recognition,
+2024. 6
+[47] xAI. Grok-1.5 Vision preview. https://x.ai/blog/
+grok-1.5v, 2024. 6
+[48] Guowei Xu, Peng Jin, Hao Li, Yibing Song, Lichao Sun, and
+Li Yuan. LLaVA-CoT: Let vision language models reason
+step-by-step. arXiv preprint arXiv:2411.10440, 2024. 2, 3,
+14
+[49] Jianwei Yang, Hao Zhang, Feng Li, Xueyan Zou, Chunyuan
+Li, and Jianfeng Gao.
+Set-of-Mark prompting unleashes
+extraordinary visual grounding in GPT-4V. arXiv preprint
+arXiv:2310.11441, 2023. 4, 14
+[50] Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiao-
+gang Xu, Jiashi Feng, and Hengshuang Zhao. Depth Anything
+V2. In Advances in Neural Information Processing Systems,
+2024. 2, 3, 12
+[51] Yuwei Yang, Zeyu Zhang, Yunzhong Hou, Zhuowan Li,
+Gaowen Liu, Ali Payani, Yuan-Sen Ting, and Liang Zheng.
+Effective training data synthesis for improving MLLM chart
+understanding. In Proceedings of the IEEE/CVF International
+Conference on Computer Vision, pages 2653–2663, 2025. 14
+[52] Zeyuan Yang, Xueyang Yu, Delin Chen, Maohao Shen, and
+Chuang Gan. Machine mental imagery: Empower multi-
+modal reasoning with latent visual tokens. arXiv preprint
+arXiv:2506.17218, 2025. 2, 3
+[53] Kaining Ying, Fanqing Meng, Jin Wang, Zhiqian Li, Han
+Lin, Yue Yang, Hao Zhang, Wenbo Zhang, Yuqi Lin, Shuo
+Liu, Jiayi Lei, Quanfeng Lu, Runjian Chen, Peng Xu, Ren-
+rui Zhang, Haozhe Zhang, Peng Gao, Yali Wang, Yu Qiao,
+Ping Luo, Kaipeng Zhang, and Wenqi Shao. MMT-Bench: A
+comprehensive multimodal benchmark for evaluating large
+vision-language models towards multitask AGI. In Interna-
+tional Conference on Machine Learning, 2024. 6
+[54] Qiying Yu, Zheng Zhang, Ruofei Zhu, Yufeng Yuan, Xi-
+aochen Zuo, Yu Yue, Weinan Dai, Tiantian Fan, Gaohong
+Liu, Lingjun Liu, et al.
+DAPO: An open-source LLM
+reinforcement learning system at scale.
+arXiv preprint
+arXiv:2503.14476, 2025. 3, 16
+[55] Xiang Yue, Yuansheng Ni, Kai Zhang, Tianyu Zheng, Ruoqi
+Liu, Ge Zhang, Samuel Stevens, Dongfu Jiang, Weiming
+Ren, Yuxuan Sun, Cong Wei, Botao Yu, Ruibin Yuan, Ren-
+liang Sun, Ming Yin, Boyuan Zheng, Zhenzhu Yang, Yibo
+Liu, Wenhao Huang, Huan Sun, Yu Su, and Wenhu Chen.
+MMMU: A massive multi-discipline multimodal understand-
+ing and reasoning benchmark for expert AGI. In IEEE/CVF
+Conference on Computer Vision and Pattern Recognition,
+2024. 6
+[56] Jingyi Zhang, Jiaxing Huang, Huanjin Yao, Shunyu Liu,
+Xikun Zhang, Shijian Lu, and Dacheng Tao. R1-VL: Learning
+to reason with multimodal large language models via step-
+wise group relative policy optimization. In Proceedings of
+the IEEE/CVF International Conference on Computer Vision,
+pages 1859–1869, 2025. 2, 3
+[57] Junkai Zhang, Yihe Deng, Kai-Wei Chang, and Wei
+Wang.
+Thinking with visual grounding.
+arXiv preprint
+arXiv:2606.16122, 2026. 2, 3
+[58] Yi-Fan Zhang, Huanyu Zhang, Haochen Tian, Chaoyou Fu,
+Shuangqing Zhang, Junfei Wu, Feng Li, Kun Wang, Qing-
+song Wen, Zhang Zhang, Liang Wang, Rong Jin, and Tieniu
+Tan. MME-RealWorld: Could your multimodal LLM chal-
+lenge high-resolution real-world scenarios that are difficult
+for humans? In International Conference on Learning Repre-
+sentations, 2025. 6
+[59] Chujie Zheng, Shixuan Liu, Mingze Li, Xiong-Hui Chen,
+Bowen Yu, Chang Gao, Kai Dang, Yuqiong Liu, Rui Men,
+An Yang, Jingren Zhou, and Junyang Lin. Group sequence
+policy optimization. arXiv preprint arXiv:2507.18071, 2025.
+3, 15
+[60] Bolei Zhou, Hang Zhao, Xavier Puig, Sanja Fidler, Adela Bar-
+riuso, and Antonio Torralba. Scene parsing through ADE20K
+dataset. In Proceedings of the IEEE Conference on Computer
+Vision and Pattern Recognition, 2017. 14
+[61] Dongyao Zhu, Zhen Wang, Xi Xiao, Han Jiang, Saeed Vahid-
+ian, Wei-Lun Chao, Tanya Berger-Wolf, Yu Su, Raju Vatsavai,
+and Jianyang Gu. Leveraging latent visual reasoning in si-
+lence. arXiv preprint arXiv:2605.18641, 2026. 3
+11
+
+
+A. Visual Tokens and Warm-up Objective
+In this section, we provide the implementation details of
+CoMT. CoMT shares a similar visual-token design with
+CoVT [33] and revises it to separate global tokens from
+instance tokens. App. A.1 describes how and why each
+type of token is designed.
+A.1. Token Design Overview
+Table 5 lists the token sequence of each group and when
+it is emitted. Each visual token group (group for short)
+follows the pattern <m start> <m pad> ... <m pad>
+<m end>. The gdino tokens carry the global DINOv2 fea-
+ture, which is too complex to decode from only four tokens,
+so the group uses 16 pad tokens, each a separate token. The
+instance group has two endings, <instance end> for
+a correct grounding and <instance empty> when the
+object cannot be found. With a single ending, the model
+hallucinated objects while grounding, which hurt its halluci-
+nation performance, as shown in Figure 9. The point token
+refers back to an object that already has a mask, so that each
+object is grounded by a single instance group. The masks
+of different instance groups then barely overlap, which
+lets the grounding loss match them to object masks by IoU.
+CoMT uses the last-layer hidden states at the pad tokens
+as visual features. Once a start token is generated, the pad
+tokens of its group are filled in directly. The end token
+of a gdino or gdepth group and the closing token of a
+point are filled in as well. The pad tokens are excluded
+from the cross-entropy loss. The decoder heads read these
+hidden states in the same forward pass, and the hidden states
+are never written back into the input sequence. The new
+token embeddings are initialized to the mean of the existing
+embeddings plus Gaussian noise and rescaled to their median
+norm, and the point embedding is initialized from the mean
+embedding of a short description of its role.
+A.2. gdino Tokens
+DINOv2 Encoder
+37×37 positional queries
+Cross
+Attention
+q
+Projection
+Layer
+k, v
+gdino tokens
+Ground truth patch field
+from DINOv2
+Predicted patch field
+Linear
+Mean + Residual
+Cosine Loss
+Figure 6.
+Detailed framework for the gdino token align-
+ment. For visualization, the ground-truth field is shown as a three-
+component PCA of the DINOv2 features, and the predicted panel
+shows the attention of the gdino tokens over the image tokens.
+Both panels are averaged within superpixels of the input image.
+The gdino tokens are decoded into a dense DINOv2
+feature field of the whole image (Figure 6). Let Hgdino ∈
+R16×d denote the last-layer hidden states of the 16 gdino
+pad tokens. The head ggdino first RMS-normalizes Hgdino
+and projects it to width 256. A grid of 37 × 37 fixed 2D
+sinusoidal queries then cross-attends to the projected tokens
+through two layers with four heads, and a final linear layer
+maps each query to 1024 dimensions. This gives the pre-
+dicted field ˆF = ggdino(Hgdino) ∈R37×37×1024. The target
+F is the patch field of DINOv2 ViT-L [32] with registers [9],
+computed at 518 pixels. The gdino tokens are aligned via a
+loss on the mean and the residual of the field:
+Lgdino = 1
+2
+ 1 −cos(ˆµ, µ)
+
++
+
+1 −
+1
+|P |
+P
+p∈P cos
+  ˆRp, Rp
+
+,
+(5)
+where P denotes the set of 37 × 37 patches, µ denotes the
+mean of F over P, and Rp = Fp −µ denotes the residual at
+patch p, with ˆµ and ˆRp defined in the same way for ˆF.
+A.3. gdepth Tokens
+Depth Anything V2
+Encoder
+Cosine
+Similarity
+Projection
+Layer
+gdepth tokens
+Ground truth depth map
+from Depth Anything V2
+Predicted depth map
+Mean
+scale & shift
+SmoothL1 Loss
++ Gradient Loss
++ Ordinal Loss
+Figure 7. Detailed framework for the gdepth token alignment.
+Each gdepth token queries one Depth Anything V2 level, and
+the averaged response maps form the predicted depth map.
+The gdepth tokens are decoded into a relative depth
+map of the whole image (Figure 7). Let hj ∈Rd denote
+the last-layer hidden state of the j-th gdepth pad token,
+j ∈{1, . . . , 4}. Each token is paired with an intermediate
+layer ℓj of Depth Anything V2 ViT-L [50], whose features
+are Fj ∈R37×37×1024. A linear head maps hj to a query
+12
+
+
+Group
+Token sequence
+Emitted
+gdino
+<gdino start> <gdino pad 1> . . . <gdino pad 16> <gdino end>
+once per image
+gdepth
+<gdepth start> <gdepth pad>×4 <gdepth end>
+once per natural image
+instance
+<instance start> <instance pad>×4 <instance end>
+once per grounded object
+<instance start> <instance pad>×4 <instance empty>
+when the object is not found
+point
+<point> <point end>
+to revisit an earlier object
+Table 5. Token sequence of each group. A point token carries no visual tokens and refers to an earlier instance group.
+zj ∈R1024, and the response map of the token is
+Sj(x, y) = cos
+ Fj(x, y), zj
+
+.
+(6)
+The four response maps are resized and averaged, and a
+learned global scale and shift turn the average into a 32 × 32
+relative depth map ˆD. Let D denote the Depth Anything V2
+depth map of the image. The gdepth tokens are aligned via
+Lgdepth = SmoothL1( ˆD, D)
++ λ∇L∇( ˆD, D) + λord Lord( ˆD, D),
+(7)
+where L∇denotes an L1 loss on image gradients and Lord
+denotes a hinge loss on the depth order of Nord randomly
+sampled pixel pairs.
+A.4. instance Tokens
+Mean
+Linear
+Linear
+Linear
+ReLU
+Linear
+visual prompt
+object depth
+Rank
+Loss
+DINOv2 feat.
+InfoNCE
+Loss
+SAM 3
+Encoder
+SAM 3
+Decoder
+Projection
+Layer
+one prompt per object
+teddy bear
+mouse pad
+Instance tokens
+Ground truth instance masks
+from SAM 3, one per object
+Predicted masks
+BCE Loss
++ Dice Loss
+Figure 8. Detailed framework for the instance token align-
+ment. Each object is grounded by its own instance group and
+therefore yields its own visual prompt for the frozen SAM 3 de-
+coder. The same pooled hidden state also feeds the object depth
+and appearance heads.
+Each instance group refers to one object, and its target
+mask is matched to the group by order of appearance (Fig-
+ure 8). Let ¯h ∈Rd denote the mean of the last-layer hidden
+states of the four instance pad tokens. Three heads read
+¯h and predict the mask, the depth and the appearance of the
+object.
+Mask. A two-layer MLP projects ¯h to a 256-dimensional
+visual prompt for the frozen SAM 3 mask decoder [5], which
+runs on the image encoded at 256 pixels. Let ˆ
+M ∈R256×256
+denote the predicted mask logits and M the SAM 3 instance
+mask of the object. The mask is aligned via
+Lmask = BCE( ˆ
+M, M) + Dice( ˆ
+M, M).
+(8)
+Object depth. A linear head predicts the depth ˆdo of each
+grounded object o. Its target do is the rank-normalized me-
+dian Depth Anything V2 depth inside the object’s mask.
+When an image contains two or more grounded objects, a
+pairwise hinge loss orders their predicted depths:
+Lodepth =
+1
+|Π|
+X
+(o,o′)∈Π
+max
+ 0, md −( ˆdo −ˆdo′)
+
+,
+(9)
+where Π denotes the set of object pairs in the image with
+do > do′ and md is the margin.
+Object appearance. A second linear head predicts a 1024-
+dimensional descriptor ˆeo of the object. Its target eo is the
+DINOv2 descriptor of the object, and the head is trained
+with an InfoNCE loss:
+Lodino = −log
+ϕ(eo)
+ϕ(eo) + P
+n∈N ϕ(n),
+(10)
+where ϕ(x) = exp
+ cos(ˆeo, x)/τnce
+
+with temperature τnce,
+and the negatives N are the descriptors of the other objects
+in the image and a queue of Nq earlier descriptors.
+Absent objects. For a group that ends without finding its
+object, a cosine loss pulls ¯h toward a learned null vector v∅:
+Lempty = 1 −cos
+ ¯h, v∅
+
+.
+(11)
+A.5. point Tokens
+A point token carries no visual tokens and refers back to
+an earlier instance group. Let hpt denote the last-layer
+hidden state at a point token and ¯href the mean hidden
+state of the instance group it refers to. A two-layer MLP
+gpt maps hpt toward ¯href:
+Lpt = 1 −cos
+ gpt(hpt), sg(¯href)
+
+,
+(12)
+where sg denotes the stop-gradient, so ¯href receives no gra-
+dient from this loss.
+13
+
+
+w/o empty token
+<think> … Scene read:
+gdino Searching for awning-tricycles, I find
+instance1 , a tricycle near the left middle, parked on the sidewalk …
+✗Looking for pedestrians, I see
+instance2 , a person near the
+lower-left … ✗Scanning further, I find
+instance3 , another person
+near that area … ✗… Therefore the total is two. …
+</think>
+<answer> D
+</answer> ✗
+CoMT
+<think> … Global view:
+gdino Depth layout:
+gdepth Searching the
+scene for awning-tricycles, I find
+instance1
+<instance_empty>
+Nothing was returned. So there are no awning-tricycles.✓… I didn’t
+find clear evidence of any pedestrians, I will go with 0. …
+</think>
+<answer> A
+</answer> ✓
+Q
+What is the total 
+number of awning-
+tricycles and 
+pedestrians in the 
+image?
+(A) 0      (B) 4
+(C) 5      (D) 2
+PB
+Hallucination
+w/ o
+Co MT
+25
+30
+35
+40
+45
+30.3
+41.7
+MME-RW
+count = 0
+w/ o
+Co MT
+0
+20
+40
+60
+80
+17.6
+64.7
+RWQA
+count = 0
+w/ o
+Co MT
+55
+60
+65
+70
+75
+80
+64.3
+75.0
+Accuracy
+w/o empty token
+CoMT
+Figure 9. Effect of the empty token. Left: accuracy on the hallucination category of PB (271 questions) and on the count = 0 questions of
+MME-RW (17) and RWQA (28), for CoMT and an earlier checkpoint trained without the empty token (<instance empty>). Right: an
+MME-RW question whose answer is 0, with excerpted reasoning. Without the empty token every instance group is closed as found, and
+the model grounds a tricycle and two pedestrians that are not in the image. CoMT closes its search with <instance empty> and answers
+0.
+A.6. Warm-up Objective
+With all terms written out, the warm-up objective of Eq. 1 is
+LSFT = LCE + Lalign, with the visual token alignment loss
+Lalign = λgdinoLgdino + λgdepthLgdepth
++ λmaskLmask + λodepthLodepth
++ λodinoLodino + λemptyLempty
++ λptLpt.
+(13)
+The weights λ are listed in Table 7. Each term is averaged
+over the groups or objects for which it is defined and is zero
+on examples without them. LCE excludes the visual tokens
+inside each group and the closing token of a point, which
+are fixed once the group or point starts. It keeps all start
+and end tokens and point, so the model learns when to
+open and how to close a group.
+B. Attention Bottleneck
+I Q T1 V1 T2 V2 T3
+I
+Q
+T1
+V1
+T2
+V2
+T3
+Figure 10. Attention mask of a bottlenecked example. Rows
+are queries and columns are keys. I, Q, T and V denote image,
+question, text and visual pad tokens. Red entries are removed by
+the bottleneck.
+On a bottlenecked example, a hard attention mask (Fig-
+ure 10) allows only the image tokens and the visual tokens
+inside gdino, gdepth and instance groups to attend to
+image tokens. All other tokens, including text, start and
+end tokens and point, can reach the image only through
+these visual tokens. Each training example is bottlenecked
+independently with probability p. The probability is p = 0
+for the first T0 warm-up steps, then rises linearly from pmin
+to pmax at step Tpeak and falls linearly back to pmin at the
+last step (Table 7).
+C. Training Data
+C.1. Warm-up Data
+The warm-up mixture contains 12,800 trajectories in 13
+task families (Table 6).
+Natural images and questions
+come from GQA [17], TallyQA [1], Omni3D [4], Hyper-
+sim [36], ADE20K [60] and LLaVA-CoT [48], and charts
+and documents from ChartQA [29], DocVQA [30], Fig-
+ureQA [20], MapQA [6] and ECD [51]. Absence exam-
+ples teach the model to close an instance group with
+<instance empty> when the object is not in the image,
+and two-image examples teach it to emit the visual token
+groups of each image. Every natural image has a gdepth
+group after its gdino group, while chart and document im-
+ages keep only their gdino group.
+The trajectories are built in four steps (Sec. 3.2), illus-
+trated in Figure 11. First, Qwen3-VL-32B-Thinking [3]
+writes a reasoning chain for each question. Second, a pro-
+prietary LLM extracts from each chain the objects that must
+be grounded, and SAM 3 segments each object into instance
+masks. Third, the masks are drawn on the image as num-
+bered Set-of-Mark labels [49], and a proprietary LLM reads
+14
+
+
+Is the teddy bear 
+sitting on the 
+mouse pad?
+<think> The teddy bear
+is sitting on the mouse
+pad, with its feet on the
+printed map. </think>
+Final answer: Yes
+Qwen3-VL-32B
+Thinking
+Proprietary
+LLM
+teddy bear
+mouse pad
+SAM 3
+Proprietary
+LLM
+Validator
+Warm-up data
+<think>
+gdino
+gdepth The teddy bear
+instance₁ is sitting on the mouse pad
+instance₂ , with its feet on the printed map.
+</think> Final answer: Yes
+Figure 11. Warm-up data construction. Qwen3-VL-32B-Thinking writes a reasoning chain, a proprietary LLM extracts the objects to
+ground, and SAM 3 segments each of them. A proprietary LLM reads the numbered Set-of-Mark image and rewrites the chain with one
+instance group per object, and a validator checks the result.
+Task family
+Examples
+Stage 1: warm-up trajectories
+Counting
+2,400
+Spatial relations
+1,600
+General VQA
+1,300
+High-count counting (TallyQA)
+1,100
+Charts and documents
+1,000
+3D spatial relations (Omni3D)
+1,000
+Depth
+900
+Object absence
+800
+3D depth (Omni3D)
+800
+Two-image comparison
+600
+Charts and documents, no instance tokens
+600
+Object comparison
+400
+Segmentation
+300
+Total
+12,800
+Stage 2: RL questions
+Counting, grounding and search
+13,867
+Knowledge and recognition
+10,869
+Spatial reasoning and actions
+10,191
+Charts and OCR
+10,000
+STEM (math)
+9,999
+Captioning and instruction following
+1,364
+Total
+56,290
+Table 6. Training data of both stages by task family.
+the labeled image and rewrites the chain with one instance
+group for each object it refers to, so that each group corre-
+sponds to the mask of the object it names. Fourth, a validator
+checks that the instance groups, object names and masks
+match one to one in order, that no two masks duplicate each
+other, and that the gdino group precedes all instance
+groups. A chain that fails is repaired once by a proprietary
+LLM and checked again. If it fails again, its rule-based
+version is kept. Each grounded object receives one SAM 3
+mask, and its depth and DINOv2 targets are computed inside
+that mask.
+C.2. RL Data
+Stage 2 uses the Vero RL data [37], from which we remove
+every question that needs an LLM judge. The remaining
+56,290 questions span six domains (Table 6). We sample
+the captioning and instruction-following domain at half the
+weight of the others. The prompt is the Vero system prompt,
+which asks for reasoning inside <think>... </think>
+followed by an answer inside <answer>... </answer>,
+with exactly one \boxed{} for the answer.
+D. Reinforcement Learning Details
+D.1. Policy Objective
+We optimize the policy with the token-level form of
+GSPO [59]. For each prompt we sample G responses {yi}
+from the old policy and compute the sequence-level impor-
+tance ratio and its token-level form, following GSPO [59],
+si = exp
+ 1
+|yi|
+X
+t
+log πθ(yi,t | ·)
+πold(yi,t | ·)
+
+,
+si,t = sg[si]
+πθ(yi,t | ·)
+sg[πθ(yi,t | ·)].
+(14)
+The objective follows the clipped surrogate of GSPO [59],
+J (θ) = E
+h 1
+G
+G
+X
+i=1
+1
+|yi|
+X
+t
+ψi,t
+i
+−γ LOPD,
+ψi,t = min
+ si,tAi,t, ¯si,tAi,t
+
+,
+(15)
+where ¯si,t = clip(si,t, 1 −ϵl, 1 + ϵh) with lower and
+upper clip ranges ϵl and ϵh. The sequence-level reward
+R = Ranswer + Rvisual of Sec. 3.3 sums the answer reward
+(App. D.2) and the visual reward (App. D.3). The advan-
+tage combines the group-normalized Ri with the token-level
+15
+
+
+advantage of Eq. 3 (App. D.4):
+Ai,t = Ri −meanjRj
+stdjRj
++ β clip(˜qi,t, −1, 1),
+(16)
+where ˜qi,t is the normalized quality of the visual token group
+that starts at token t, and ˜qi,t = 0 at all other tokens. A
+constant of 10−6 is added to each standard deviation. There
+is no KL penalty toward the initial policy and no entropy
+bonus. LOPD (App. D.5) is the only KL term. Tokens that
+are filled in directly (App. A.1) are excluded from the loss
+and from the ratio si.
+Dynamic sampling. Following DAPO [54], we keep a
+prompt if the accuracy of its rollouts varies. In addition,
+up to a fraction ρ of the kept prompts may be prompts whose
+rollouts are all correct but differ in which visual token groups
+they emit, so the token-level advantage still has a signal. We
+draw batches of Ndraw prompts until Nkeep prompts are kept.
+The visual reward is computed only for the kept prompts.
+D.2. Answer Reward
+The answer reward, adapted from Vero [37], combines cor-
+rectness a, format f and a length penalty ℓ:
+Ranswer = wa a + wf f −ℓ.
+(17)
+The format score is f
+=
+1 for a well-formed
+<think>... </think><answer>... </answer>
+response with a single \boxed{}, f = 0.5 for a missing or
+duplicated \boxed{}, and f = 0 otherwise. A response
+with f = 0 also has a = 0, with one exception. Visual
+tokens are removed before scoring, and a response whose
+only violation is emitting them after </think> receives
+f = 0 but keeps its correctness a. For a response of L
+tokens, the length penalty is
+ℓ= min
+
+1, max(0, L −B)
+Lramp
+
+,
+(18)
+with budget B = Blong for math and chart questions and
+B = Bshort otherwise. A response that reaches the maxi-
+mum response length or is stopped early for repeating itself
+receives a reward of rtrunc.
+D.3. Visual Reward
+The visual reward of Eq. 2 has one term per token type and
+a penalty. The correctness a can be fractional, for example
+in box matching. Let c = 1 if a = 1 and c = 0 otherwise.
+Let ν = 1 for questions on natural images and ν = 0 for
+math and chart questions. Each term consists of a presence
+reward and a quality bonus. The quality bonus decodes the
+visual tokens with the Stage-1 heads of App. A.1, maps
+the agreement with the vision expert to a quality q ∈[0, 1]
+through the linear ramp over an interval I = [low, high],
+ramp(x; I) = min
+
+1, max
+
+0,
+x −low
+high −low
+
+,
+(19)
+and is given only to complete, well-formatted responses.
+gdino tokens. Rgdino is triggered for every question:
+Rgdino = wg g + wq
+g g c qgdino,
+(20)
+where g is the fraction of images that have a gdino group
+and qgdino = ramp(cosres; Ig), with cosres the residual co-
+sine similarity of the decoded field to DINOv2 (second term
+of Eq. 5).
+gdepth tokens. Rgdepth is only triggered for natural-image
+questions with a correct answer:
+Rgdepth = c ν
+ wd gd + wq
+d gd qgdepth
+
+,
+(21)
+where gd is the fraction of images that have a gdepth group
+and qgdepth = ramp(r; Id), with r the Pearson correlation
+between the decoded depth map (App. A.3) and the Depth
+Anything V2 depth map.
+instance tokens. Rinstance is only triggered for natural-
+image questions with a correct answer. The targets are the ob-
+jects the question asks about. The reward goes to instance
+groups that correctly locate a target and match the object
+named in their own sentence. The reward is computed as fol-
+lows. First, a proprietary LLM reads the reasoning, finds the
+object that each instance group refers to, matches these
+objects to the targets and scores the relevance κ ∈[0, 1]
+of each object to the question. Then, SAM 3 searches the
+image for each object and keeps up to Ninst instances with
+confidence at least udet. With these matches, the reward is
+Rinstance = c ν
+ ws E + wq
+s E ¯qinstance + wpt ept
+
+. (22)
+Here E measures how well the grounded groups cover the
+targets with small, relevant objects, ¯qinstance measures how
+well the decoded tokens match the vision experts, and ept
+measures whether the reasoning refers back to a grounded
+target.
+The evidence E = 1
+2(Eobj + Ecov) averages an object
+score and a coverage score. The object score is
+Eobj = 1
+|G|
+X
+k∈G
+σk ζk κk,
+(23)
+where G is the set of grounded groups. A group is grounded
+if it takes an instance whose IoU with every instance taken
+by an earlier group is at most θdup. When no group is
+grounded, Eobj = 0 and ¯qinstance = 0. For a grounded
+group k, σk = 1 −ramp(αk; Iarea) lowers the credit for
+instances with a large area fraction αk and ζk = 1 −η uk
+slightly lowers it for easy instances with a high SAM 3
+confidence uk. The coverage score Ecov is the fraction of
+targets that have a grounded group or a confirmed empty
+grounding. An empty grounding is a group that ends with
+<instance empty>. It is confirmed when SAM 3 does
+not find its object even at a lower threshold uunc. Specifically,
+16
+
+
+on counting questions, the counted target is covered only
+with min(n, Ncnt) grounded groups for a ground-truth count
+n. The quality ¯qinstance is calculated as
+¯qinstance =
+1
+2|G|
+X
+k∈G
+ ramp(IoUk; Iiou)
++ ramp(cosk; Icos)
+
+,
+(24)
+where IoUk compares the decoded mask with the SAM 3
+mask and cosk compares the decoded descriptor with the
+DINOv2 descriptor of the object (App. A.4). Finally, ept = 1
+if a point refers back to a grounded group of a target, and
+ept = 0 otherwise.
+Penalty. The penalty applies regardless of the answer:
+Rpenalty = wpen min(J, Jmax),
+(25)
+where J counts the instance groups whose object SAM 3
+cannot find even at uunc, the instance groups whose in-
+stances are all taken by earlier groups, the empty groundings
+whose object SAM 3 does find, the point tokens that refer
+to groups of non-target objects and the extra global groups.
+A group whose object SAM 3 finds only with a confidence
+between uunc and udet is neither credited nor penalized.
+Since wpenJmax exceeds the largest possible positive vi-
+sual reward, emitting many low-quality groups scores below
+emitting none.
+D.4. Token-Level Advantage
+The token-level advantage of Eq. 3 credits each visual token
+group at its start token. This credit does not depend on the
+correctness of the answer. During the old-policy pass, the
+Stage-1 heads decode every group without gradients and
+score it with the measures of the visual reward (App. D.3):
+q =
+
+
+
+
+
+qgdino
+gdino,
+ν qgdepth
+gdepth,
+ν qinstance
+instance,
+(26)
+where ν removes the gdepth and instance credit on
+math and chart questions (App. D.3). For an instance
+group, qinstance depends on three cases. If the group grounds
+its object, it receives qinstance = 1
+2
+ 1 + ramp(IoU; Iiou)
+
+,
+where IoU compares its decoded mask with the matched
+SAM 3 instance. If its object cannot be found in the im-
+age or was already grounded by an earlier group, it receives
+qinstance = −1. If it ends with <instance empty>, it
+receives no score and is left out of the normalization. The
+scores are normalized over the finished rollouts of the same
+prompt, separately for each group type m:
+˜q = q −meanm q
+stdm q
+.
+(27)
+˜q = 0 when all scores of a group type are equal. ˜q then enters
+the advantage of Eq. 16. The heads keep training during RL
+Hyperparameter
+Value
+Stage 1: warm-up
+initialization
+Qwen3-VL-4B-Instruct
+optimizer
+AdamW, (0.9, 0.999), weight decay 0
+learning rate
+5 × 10−6, cosine, 3% warm-up
+gradient clipping
+1.0
+batch size / steps
+32 / 400 (one epoch)
+λgdino / λgdepth / λmask
+0.3 / 0.3 / 0.4
+λodepth / λodino
+0.3 / 0.3
+λempty / λpt
+0.09 / 0.1
+λ∇/ λord / Nord
+0.5 / 0.25 / 2,048
+ℓ1, . . . , ℓ4
+4, 11, 17, 23
+md / τnce / Nq
+0.1 / 0.07 / 4,096
+T0 / Tpeak / pmin / pmax
+50 / 225 / 0.3 / 0.5
+Stage 2: RL
+optimizer
+AdamW, weight decay 0.01
+learning rate
+1 × 10−6, constant, 40 warm-up steps
+gradient clipping
+1.0
+steps
+150
+Nkeep × G
+32 × 8
+policy updates per step
+2 (16 prompts each)
+max. response length
+12,288 tokens
+rollout sampling
+temperature 1.0, top-p 1.0
+ϵl / ϵh
+3 × 10−4 / 4 × 10−4
+Ndraw / ρ
+128 / 0.25
+wa / wf / rtrunc
+0.8 / 0.3 / −1.5
+Blong / Bshort / Lramp
+8,192 / 4,096 / 4,096
+wg / wq
+g / wd / wq
+d
+0.08 / 0.02 / 0.08 / 0.02
+ws / wq
+s / wpt
+0.12 / 0.03 / 0.02
+wpen / Jmax
+0.05 / 10
+Ig / Id
+[0, 0.8] / [0.5, 0.9]
+Iiou / Icos / Iarea
+[0.2, 0.8] / [0, 0.8] / [0.1, 0.5]
+η / Ncnt
+0.2 / 6
+Ninst / udet / uunc / θdup
+10 / 0.5 / 0.3 / 0.5
+β
+0.5
+γ0 / γend / Tγ
+0.1 / 0.005 / 50
+λhead / head learning rate
+0.1 / 1 × 10−5
+Table 7. Hyperparameters of CoMT. Symbols are defined in
+App. A to D.
+with the alignment loss Lalign of Eq. 13 at a coefficient λhead,
+using targets from the visual reward pipeline. These losses
+update only the heads and do not reach the language model.
+D.5. On-Policy Distillation
+The teacher is the Vero baseline of Sec. 4.1. It receives
+the same image and prompt as the student and scores the
+student’s own response token by token. The visual tokens
+stay in the teacher’s input, so both models see the same
+sequence. LOPD is applied to math and chart questions. On
+these responses it covers the text tokens after the sentence
+that contains the last global visual token group. Sentences
+that contain visual tokens are excluded. Responses without
+a global group receive no distillation. In Eq. 4, T is the set
+of text tokens selected in this way. The coefficient γ stays at
+γ0 and then decays linearly to γend over the last Tγ steps.
+17
+
+
+Perception-centric
+Reasoning-centric
+Average
+Model
+CV
+2D
+CV
+3D
+PB
+BLINK
+RW
+QA
+V∗
+HR
+4K
+HR
+8K
+MME
+-RW
+MMT
+Hallu
+MMMU
+MathV CX-R CX-D
+MM
+Star
+Avg
+(P)
+Avg
+(R)
+Avg
+(All)
+Qwen2.5-VL-7B family
+Qwen2.5-VL-7B-Instruct 75.0
+75.4
+24.8
+56.1
+68.0
+76.4
+68.9
+67.0
+44.5
+61.9
+69.7
+52.0
+67.5
+37.7
+77.5
+64.1
+62.5
+59.8
+61.7
++ CoVT-7B
+75.2
+84.1
+25.8
+56.0
+71.0
+78.0
+73.0
+70.0
+50.0
+62.2
+67.1
+52.0
+67.4
+39.0
+68.0
+65.0
+64.8
+58.3
+62.7
++ LVR-7B
+74.0
+75.5
+24.9
+49.6
+66.9
+81.7
+70.4
+66.6
+49.6
+59.6
+63.7
+50.7
+65.5
+31.6
+54.2
+62.6
+62.0
+52.9
+59.2
+Qwen3-VL-4B family
+Qwen3-VL-4B-Instruct
+77.5
+91.6
+30.3
+66.4
+72.0
+71.2
+71.8
+72.3
+46.3
+65.5
+71.0
+61.6
+73.3
+41.7
+79.2
+67.9
+66.9
+64.7
+66.2
++ CoMT
+82.8
+92.9
+29.8
+66.5
+72.0
+80.6
+82.5
+78.9
+56.9
+68.8
+74.2
+65.7
+77.6
+49.9
+85.0
+70.7
+71.4
+69.8
+70.9
+Table 8. Latent visual CoT methods and their base models. Each method is listed under its own base model, since the methods use
+different backbones. All rows are evaluated with the protocol of App. F; the Qwen2.5-VL-7B-Instruct, CoVT-7B, Qwen3-VL-4B-Instruct
+and CoMT rows are those of Table 3.
+E. Hyperparameters
+Table 7 lists the hyperparameters of both stages, including
+the value of every symbol used in this appendix. The Vero
+baseline uses the Stage-2 settings for 250 steps with Ranswer
+only.
+F. Evaluation Details
+All models are evaluated with VLMEvalKit on the full bench-
+mark sets, with a single sampled run per model. Perception-
+Bench is the exception (App. F.2).
+F.1. Models
+Table 9 lists the decoding settings and system prompt of each
+model. CoMT and Vero read the final answer from the single
+\boxed{} inside the answer block, and CoMT fills in the
+pad tokens as in RL (App. A.1) without using the decoder
+heads.
+Baselines.
+• Vero. Trained as described in Sec. 4.1. It differs from the
+released Vero models, which use larger backbones.
+• CoVT-4B. We reproduce CoVT on Qwen3-VL-4B-
+Instruct with the released code, run Stages 1 to 3 of its
+recipe and report the best checkpoint.
+• Other baselines. We evaluate the released checkpoints
+of Qwen3-VL-4B-Instruct,
+Qwen3-VL-4B-Thinking,
+Qwen2.5-VL-7B-Instruct,
+CoVT-7B [33] and LVR-
+7B [21].
+Latent visual CoT methods. Table 8 lists the latent visual
+CoT methods under their own base models. CoVT-7B and
+LVR-7B build on Qwen2.5-VL-7B while CoMT builds on
+Qwen3-VL-4B.
+F.2. Data
+Table 10 lists the 16 benchmarks with the number of ques-
+tions we evaluate. Images are passed at their native reso-
+lution without a pixel cap. We use the VLMEvalKit split
+and scorer of each benchmark, except for PerceptionBench.
+PerceptionBench is evaluated outside VLMEvalKit with its
+official protocol, using GPT-4o-mini as the judge for every
+model.
+G. Additional Qualitative Results
+Perceptual reasoning. Figures 12 and 13 show more exam-
+ples in the style of Figure 3, each with three questions about
+one image. Across questions on the same image, CoMT
+grounds the objects that each question names.
+Analytical reasoning.
+Figure 14 shows two additional
+analytical-reasoning examples.
+18
+
+
+Model
+Temp.
+Top-p
+Top-k
+Prompt
+CoMT
+1.0
+0.95
+20
+Vero
+Vero
+1.0
+0.95
+20
+Vero
+Qwen3-VL-4B-Instruct
+1.0
+0.95
+20
+native
+Qwen3-VL-4B-Thinking
+1.0
+0.95
+20
+native
+CoVT-4B
+greedy
+CoVT
+Qwen2.5-VL-7B-Instruct
+greedy
+native
+CoVT-7B
+greedy
+CoVT
+LVR-7B
+greedy
+LVR
+Table 9. Decoding settings at evaluation. Prompt is the system prompt;
+“native” denotes the default prompt of the model.
+Benchmark
+Group
+Questions
+PerceptionBench
+Perception
+3,000
+CV-Bench 2D
+Perception
+1,438
+CV-Bench 3D
+Perception
+1,200
+BLINK
+Perception
+1,901
+RealWorldQA
+Perception
+765
+V∗
+Perception
+191
+HR-Bench 4K
+Perception
+800
+HR-Bench 8K
+Perception
+800
+MME-RealWorld-Lite
+Perception
+1,919
+MMT-Bench
+Perception
+3,127
+HallusionBench
+Perception
+951
+MMMU
+Reasoning
+900
+MathVista
+Reasoning
+1,000
+CharXiv reasoning
+Reasoning
+1,000
+CharXiv descriptive
+Reasoning
+4,000
+MMStar
+Reasoning
+1,500
+Table 10. Evaluation benchmarks. All benchmarks report
+accuracy, and HallusionBench reports question-level accuracy
+(aAcc).
+Shared input image
+Is the black bag with the Apple logo on the left or right side of the wooden barrel?
+<think> I need to determine whether the black bag with the Apple logo is on the left or right side of the wooden barrel. Global view: gdino
+Depth layout: gdepth Searching for the black bag with the Apple logo, I find instance1 , a black bag in the upper-left area, positioned on a
+red-patterned chair near the left edge of the scene. Searching for the wooden barrel, I find instance2 , a large wooden barrel standing in the
+middle-center of the image, slightly to the right of center. Comparing their positions, the black bag point1 is to the left of the barrel point2 ,
+so the bag is on the left side of the barrel. </think>
+<answer> left
+</answer>
+instance1 black bag
+instance2 wooden barrel
+gdepth decoded depth
+What color is the open metal box in the middle of the image?
+<think> The question is asking about the color of the open metal box in the middle of the image. Global scan:
+gdino Depth layout: gdepth Searching for the open metal box, I find instance1 , a large gray metal box located
+in the lower center and open with its lid lifted, clearly visible. From that percept, the box is metallic gray in color. The
+other items around it, such as the red box and the green trunk, are not the focus and do not interfere with the color of
+the box in question. So the open metal box point1 is gray, matching the visual evidence. </think>
+<answer> Gray
+</answer>
+instance1 metal box
+gdepth decoded depth
+What is on top of the wooden stool?
+<think> I need to determine what is on top of the wooden stool. gdino Depth layout: gdepth Searching the
+image for the wooden stool, I find instance1 , a round wooden stool located middle-right of the scene. On top of
+that stool, there is a stack of objects which are clearly books with various colored spines and titles. For example, one
+visible book has “MICK” on the cover. That stack of books is positioned directly on the stool. Therefore, there is a
+stack of books on top of the wooden stool. This is consistent with the visible arrangement. I conclude the object is
+books. </think>
+<answer> Books
+</answer>
+instance1 wooden stool
+gdepth decoded depth
+Figure 12. Additional multimodal reasoning chains on a market scene. For three questions about the same image, CoMT grounds the
+objects each question names with instance tokens. The masks and depth maps below each chain are decoded for visualization only.
+19
+
+
+Shared input image
+Is the round clock on the left or right side of the top monitor?
+<think> I need to determine if the round clock is on the left or right side of the top monitor. Global scan: gdino Depth layout: gdepth Searching for the
+round clock, I find instance1 , a black round clock located on the upper center-left area above the desk, just to the left of the monitors. Searching for the
+top monitor, I find instance2 , the large monitor at the top center displaying "Nuka-Cola" graphics, sitting above the other monitors. Comparing their
+positions, the round clock point1 is to the left of the top monitor point2 , so the answer is left. </think>
+<answer> left
+</answer>
+instance1 round clock
+instance2 top monitor
+gdepth decoded depth
+Which is closer to the camera, the keyboard or the top monitor?
+<think> I need to determine which is closer to the camera, the keyboard or the top monitor. Global view: gdino
+Depth layout: gdepth Searching for the keyboard, I find instance1 , resting on a wooden tray in the foreground
+with its keys, wrist rest, and the mouse pad all clearly visible and not overlapping any screen. Searching for the top
+monitor, I find instance2 , the monitor at the very top of the setup, positioned behind the middle-left monitor and
+above them, and it’s elevated and partly obscured by other screens and objects below. The keyboard point1 is on
+the desk in the lower center and is unobstructed and visibly in front of the screens, while the top monitor point2 is
+higher and appears behind other monitors. Therefore, the keyboard point1 is closer to the camera. </think>
+<answer> keyboard
+</answer>
+instance1 keyboard
+instance2 top monitor
+gdepth decoded depth
+Is the computer mouse on the left or right side of the keyboard?
+<think> I need to determine whether the computer mouse is on the left or right side of the keyboard. gdino
+Depth layout: gdepth Searching for the computer mouse, I find instance1 , one mouse on the right side of the
+desk, near the mousepad. Searching for the keyboard, I find instance2 , one keyboard in the lower center area,
+spanning left to right. The mouse point1 is to the right of the keyboard point2 . Therefore, the mouse is on the
+right side of the keyboard. </think>
+<answer> right
+</answer>
+instance1 mouse
+instance2 keyboard
+gdepth decoded depth
+Figure 13. Additional multimodal reasoning chains on a desk scene. CoMT answers two relative-position questions and one depth
+question about the same image, grounding a different pair of objects for each. The masks and depth maps below each chain are decoded for
+visualization only.
+Approximately, what percentage of jewelry sales in January were Rings?
+(A) Around 21%
+(B) Around 27%
+(C) Around 31%
+(D) Around 37%
+<think> I need to work out approximately what
+percentage of jewelry sales in January were Rings.
+Whole scene: gdino
+1. The chart is a bar graph titled "Number of Items Sold".
+X-axis categories: Necklaces, Earrings, Rings,
+Bracelets. Y-axis shows number of items sold (0 to 80).
+2. The legend indicates blue bars represent January and
+grey bars represent June. 3. I need to focus on January
+sales only (blue bars). 4. First, I need to find the number
+of Rings sold in January. Looking at the "Rings"
+category, the blue bar goes up to about 55 (since 50 is the line, and the bar is just above 50, maybe 55?). 5. Next, I
+need the total number of jewelry items sold in January. That would be the sum of all blue bars. - Necklaces
+January: ~58 (just below 60, maybe 58 or 57) - Earrings January: ~20 (exactly at 20) - Rings January: ~55 (as
+estimated) - Bracelets January: ~43 (just below 50, maybe 43) - Total = 58 + 20 + 55 + 43 = 176. 6. So,
+percentage = (Rings sales / Total) × 100 = (55 / 176) × 100. - Let’s compute: 55 / 176 ≈ 0.3125 → ~31.25%. 7.
+Looking at the options: (A) 21%, (B) 27%, (C) 31%, (D) 37%. - 31.25% is closest to option (C) 31%. 8. Let me
+double-check my values: - Necklaces January: bar is slightly below 60, around 58–59 → let’s say 58. - Earrings:
+exactly 20. - Rings: blue bar is just above 50, let’s say 55. - Bracelets: blue bar is near 43. - Sum: 58 + 20 + 55 +
+43 = 176. - 55/176 = 5500/17600 ≈ 0.3125 → 31.25% → rounds to 31%. Therefore, option (C) is correct.
+</think>
+<answer> C
+</answer>
+What is the maximum value of y?
+<think> I need to determine the maximum value of y from
+the given image. Overview: gdino
+1. The image displays a circle with the equation x² + y² = 25.
+This is a standard circle centered at the origin (0,0) with
+radius 5, since the radius squared is 25. 2. The circle
+intersects the y-axis at y = ±5. This is because when x = 0, y²
+= 25, so y = 5 or y = -5. 3. The point (3, -4) is marked on the
+circle, which verifies the equation since 3² + (-4)² = 9 + 16 =
+25. 4. The question asks for the maximum value of y. Since
+the circle is symmetric and centered at the origin, the
+maximum y-value is at the top of the circle, which is (0, 5).
+Therefore, the maximum value of y is 5. 5. The answer
+should be an integer, which 5 is. </think>
+<answer> 5
+</answer>
+Figure 14. CoMT on analytical reasoning. On two MathVista problems, a bar chart and a geometry problem, CoMT emits one group of
+gdino tokens and then carries out the derivation in text.
+20

@@ -1,0 +1,535 @@
+Title: Hierarchical Visual Evidence Search for Training-Free High-Resolution Image Understanding
+
+URL Source: https://arxiv.org/pdf/2612.09681v1
+
+Published Time: Tue, 08 Dec 2026 03:46:20 GMT
+
+Number of Pages: 14
+
+Markdown Content:
+# Hierarchical Visual Evidence Search for Training-Free High-Resolution Image Understanding 
+
+## Hyojin Kwon ∗ Hyunsoo Lee ∗ Jonghyun Choi †
+
+## Seoul National University 
+
+{hj.kwon0326, philip21,jonghyunchoi}@snu.ac.kr 
+
+## Abstract 
+
+Pretrained large vision-language models (LVLMs) can over-look fine-grained evidence in high-resolution images. Selec-tive zooming can reveal such evidence, but identifying infor-mative regions and preserving the context required for an-swering remain challenging. We propose HiVES, a training-free Hierarchical Visual Evidence Search framework that uses a pretrained LVLM’s internal representations without relying on external visual experts. Exploiting causal atten-tion, we extract reference and referent attention in a single forward pass. Their attention masses guide head selection, while their spatial distributions are combined within selected heads and aggregated into guidance maps for recursive search. We then jointly select candidate crops across depths to form a single evidence crop, balancing local detail with es-sential context. An efficient variant reuses observations from the original input image to estimate child attention and con-fidence scores, without requiring child-crop forward passes during recursive search. Experiments on V* Bench and HR-Bench with three distinct LVLM backbones show that HiVES generally outperforms training-free high-resolution image understanding baselines. On V* Bench, LLaVA-OneVision-2-8B-Instruct enhanced with HiVES also outperforms GPT-6 Astra and Claude Fable 5.1. Project website: https: //hyojin-0326.github.io/HiVES_website/ 
+
+## 1. Introduction 
+
+Large vision-language models (LVLMs) [2, 3, 14, 19, 31, 34, 36] connect visual encoders with large language models, enabling users to interact with visual content through natural language. Beyond understanding, they can follow visual instructions, answer questions about objects and their at-tributes, and reason about relationships within a scene [8, 12]. These capabilities support applications ranging from inter-active visual assistance [6, 19] to document understand-
+
+> *Equal contribution.
+> †Corresponding author. JC is with ECE, IPAI, ASRI in SNU
+
+ing [11, 25] and chart interpretation [21, 24]. These tasks become particularly challenging in ultra-high-resolution images, where the answer may depend on a small object, a subtle attribute, or a relationship between spatially separated objects [33, 35, 38, 46]. Understanding the over-all scene is insufficient when the decisive evidence occu-pies only a small portion of the image. Although recent LVLMs support increasingly large images, limited visual token budgets can still obscure fine-grained details, while cluttered scenes make question-relevant evidence difficult to locate. One line of research addresses these challenges through high-resolution visual encoding and additional train-ing [5, 7, 18, 29], often involving specialized architectures, training data, and computational resources. Alternatively, training-free visual search methods selectively explore and zoom into relevant regions of the original image, enabling pretrained LVLMs to access fine-grained visual evidence without modifying model parameters [15, 28]. This raises a key question: How can a pretrained LVLM use its existing knowledge to inspect the visual clue needed to answer a question in an ultra-high-resolution image? 
+
+We propose HiVES , a Hierarchical Visual Evidence Search framework that uses a pretrained LVLM’s internal representations to inspect question-relevant visual evidence. Effective visual exploration requires both generating infor-mative candidate views and selecting which views to use together for answering. To generate candidate views, we first identify the visual elements relevant to the question and recursively explore zoomed-in views through a hierarchical search tree, where each child is a crop of its parent. We guide child crop generation by combining element-conditioned cross-attention with a reference attention map that captures how the model attends to the image before seeing the ques-tion. Both signals guide attention-head selection, while their relative spatial strengths determine which locations to em-phasize within each selected head. The resulting guidance proposes zoomed-in crops without external visual experts such as detectors or segmenters. We assess whether each crop contains the intended elements and provides sufficient information to answer the question, using both assessments 1arXiv:2612.09681v1 [cs.CV] 6 Dec 2026 to guide further exploration. Selecting the final visual input for answering requires considering how candidate views contribute to answering together. Independently choosing the highest-confidence view for each element can produce redundant evidence or an unnecessarily large enclosing region. We therefore retain candidates from different depths of the search tree and select a combination using our proposed objective. The objective balances retention scores, attention overlap, and enclosing area, allowing a wider view of one element to be selected alongside a closer view of another. We then extract the region enclosing the selected views as a single visual input to predict the answer. To reduce computation during search, we additionally in-troduce an efficient variant that reuses the internal representa-tions computed for the original high-resolution image, avoid-ing additional LVLM forward passes on candidate crops. This variant offers a promising performance–computation trade-off while retaining recursive exploration and candidate selection. We evaluate our framework across multiple LVLM backbones, including LLaVA-1.5-7B [20], InternVL3.5-8B [36], and LLaVA-OneVision-2-8B-Instruct [2], on V* Bench [38] and HR-Bench [35], demonstrating state-of-the-art performance across training-free baselines. The efficient variant effectively reduces cumulative visual token usage while still maintaining comparable performance against base-lines. We summarize our contributions: • We propose an attention-guided child crop generation mechanism that combines element-conditioned attention with a reference obtained before the question is read to emphasize relevant locations for zooming in. • We formulate cross-depth joint crop selection to choose candidate crops for various elements together, by balanc-ing retention scores, attention overlap, and enclosing area. • We introduce an efficient variant that reuses the original high-resolution image’s internal representations to explore candidate crops without additional LVLM forward passes on those crops during search. • Experiments on V* Bench and HR-Bench demonstrate state-of-the-art performance across multiple LVLM back-bones without additional training. 
+
+## 2. Related work 
+
+Large Vision-Language Models (LVLMs). LVLMs com-bine vision and language to understand images and answer questions. Recent advances span visual encoding, multi-modal training, and reasoning. LLaVA-1.5 [20] establishes a simple encoder–language model design by connecting CLIP [27] to Vicuna through a multilayer network and ap-plying visual instruction tuning. Within this design, Gemma 3 [30] integrates a SigLIP [43] vision encoder, while LLaVA-OneVision-2 [2] combines its OneVision encoder [13] with compressed-video information for spatiotemporal under-standing. Beyond visual encoding, Qwen3.5 [31] jointly trains on text, images, and video using a hybrid recurrent– attention architecture. Alongside these architectural devel-opments, InternVL3.5 [36] combines offline and online rein-forcement learning for reasoning, with adaptive visual resolu-tion and separate vision–language deployment for efficiency. Despite these advances, high-resolution visual question an-swering remains challenging when answers depend on small objects or fine details. Our method enables high-resolution visual question answering by using the model’s internal rep-resentations to guide cropping and select the view used for answering. 
+
+High-resolution visual question answering. Resizing high-resolution images to a fixed input resolution can ob-scure fine details needed for question answering [20]. To pre-serve these details, existing work processes images at higher resolutions by encoding image tiles separately [13] or us-ing vision encoders that accept variable-sized inputs [1, 34]. However, full-image processing can be costly, and visual distractors hinder evidence recognition [44]. To address this, prior works search for relevant crops and encode the selected regions. Some methods [37, 38, 41] use external visual expert models in addition to the LVLM to locate relevant regions, introducing external module dependencies. Others methods use the pretrained LVLM’s own predictions, atten-tion, or gradients. HAVC [39] identifies heads that attend to the correct text regions in an OCR task. For cropping, it then selects and weights their attention maps according to how tightly the attention is concentrated in the image and how much increasing that attention would raise the predicted to-ken’s probability. Relative attention proposed in ViCrop [45] averages attention across heads at the starting answer posi-tion and maps it to image space. It then divides this map element-wise by the corresponding map obtained with the generic instruction “Write a general description of the im-age.” This requires two LVLM forward passes to compute the relative attention map: one with the original query, and another with the generic instruction. Our work also corrects each head’s attention map using attention from the token immediately following the image tokens. We then combine the maps to guide cropping, all within a single forward pass by leveraging the causal attention structure. 
+
+## 3. Method 
+
+3.1. Overview 
+
+Given a high-resolution image I with spatial dimensions 
+
+H × W and a question TQ, HiVES identifies an evidence crop v⋆ for predicting the answer TA. We first use the frozen LVLM in text-only mode to extract referents {ri}nr
+
+> i=1
+
+from the question. For example, Is the man standing to the left of the red car? yields the man and the red car . For each 2(a) Guidance map (Sec. 3.2) (b) Recursive search (Sec. 3.3) (c) Crop selection (Sec. 3.4)             
+
+> “Is the yellow umbrella on the left
+> or right side of the pink umbrella ?”
+> Img tokens [separator] Text tokens
+> Reference attention .
+> Root Depth 1 Depth 2 Depth 3 Depth 4
+> yellow umbrella
+> pink umbrella
+> yellow umbrella
+> pink umbrella
+> LVLM
+> “Left.”
+> Referent attention .
+> Guidance map .Head selection
+> Enclosing crop
+
+Figure 1. Overview of our method, HiVES. (a) We obtain question-independent reference attention and referent-conditioned attention within a single forward pass, then use them for head selection and spatial gating to construct a guidance map. (b) For each referent, guidance maps propose child crops, while presence and answerability scores guide recursive exploration through the search tree. (c) We jointly select candidate crops across search depths and extract their enclosing image region as a single evidence crop v⋆. The pretrained LVLM receives this evidence crop and the question to predict the final answer. 
+
+referent ri, we perform a recursive tree-structured search rooted at I, where a node represents a crop v and an edge connects it to a zoomed-in child. Attention guides child generation (Sec. 3.2), while pres-ence and answerability guide further exploration (Sec. 3.3). We jointly select candidate crops from different depths and enclose them in v⋆ for final QA (Sec. 3.4). An efficient vari-ant estimates child observations from I to eliminate child-crop forward passes during search (Sec. 3.5). We define the image domain as Ω( I) = [0 , W ] × [0 , H ]. For each crop 
+
+v, Ω( v) ⊆ Ω( I) denotes the region it covers in the original image coordinates. This section presents the main steps of HiVES, with full technical details provided in the appendix. 
+
+3.2. Attention-guided child crop generation 
+
+For a referent ri and a current crop v, we construct a guid-ance map Gi(v) to identify regions for further zooming. At the root, v = I. Attention heads differ in their ability to localize visual referents, so aggregating every head can obscure useful evidence [10]. We instead select heads using question-independent image attention and gate their spatial responses before aggregation. 
+
+Attention head selection. We distinguish how much a head attends to the image from where that attention is dis-tributed. For head h, the attention mass mi,h (v) measures its attention to image content, averaged over referent tokens and normalized across heads. We smooth the spatial attention and suppress weak responses to obtain the normalized map 
+
+Ai,h (v), which describes where that attention is distributed. We find that selecting heads solely by referent attention ig-nores how they attend to the image before encountering the question. Our ablation shows that incorporating question-independent image attention improves accuracy (Sec. 4.3). Hence we obtain reference attention from the separator to-ken between the visual and text tokens. Since the separator token precedes the question, causal attention prevents it from accessing question tokens. Using subscript 0 for reference attention, we combine the two attention masses as: 
+
+si,h (v) = mi,h (v)1−αm0,h (v)α, (1) where α controls the contribution of reference attention. We select the top-K heads and normalize their scores: 
+
+Hi(v) = TopK h(si,h (v)) , (2) 
+
+wi,h (v) = si,h (v)
+
+P 
+
+> h′∈H i(v)
+
+si,h ′ (v) . (3) 
+
+Guidance map calculation. Within each selected head, we compare referent attention with reference attention. We first stabilize the comparison by mixing the reference map with a small uniform component: 
+
+A0,h = (1 − ε)A0,h + εU, (4) 3where U is a uniform map whose entries sum to one, and ε
+
+controls the stabilizing mixture. We then obtain the gated attention map eAi,h by applying the following gate at each spatial location u:
+
+eAi,h (u) ∝ Ai,h (u) 2Ai,h (u)
+
+Ai,h (u) + A0,h (u) . (5) The gate emphasizes locations where referent attention ex-ceeds reference attention. We normalize each eAi,h and com-pute a weighted sum over the selected heads using wi,h 
+
+calculated in Eq. (3). Finally, we smooth the aggregate atten-tion map and suppress weak responses to obtain the guidance map Gi(v).
+
+Child crop generation. We use a rectangular window with half the width and half the height of the current crop v. We slide this window over Gi(v) and score each position by the attention mass within the window. After selecting the highest-scoring window, we zero the guidance values in-side it and suppress windows whose intersection-over-union (IoU) with any selected window exceeds a threshold. Re-peating this procedure yields up to N windows covering complementary evidence. We map the selected windows to original image coordinates and extract their pixels from I to obtain child crops {vi,j }j .
+
+3.3. Confidence-guided recursive search 
+
+A crop may show the referent without enough detail to an-swer, or appear answerable even when the referent is absent. We therefore assess both presence and answerability .
+
+Presence and answerability scores. To obtain the pres-ence score sp(v, r i), we ask the LVLM, “Is the following referent visible in this image? Referent: ri. Answer Yes or No.” For the answerability score sa(v, TQ), we provide “Question: TQ” and ask, “Is there enough visible information to answer this question? Answer Yes or No.” Let Pp(v, r i)
+
+and Pa(v, TQ) denote the ‘Yes’ probabilities: 
+
+Pb = ezb, Yes 
+
+ezb, Yes + ezb, No , b ∈ { p, a }. (6) We define 
+
+sp(v, r i) = 2 Pp(v, r i) − 1, (7) 
+
+sa(v, TQ) = 2 Pa(v, TQ) − 1. (8) The presence score is referent-specific, whereas answerabil-ity is assessed once per crop v for the question TQ.
+
+Crop selection for further exploration. To jointly con-sider presence and answerability, we rank child crops using an acquisition score sacq :
+
+sacq (v, r i, TQ) = (1 − β)sp(v, r i) + βs a(v, TQ), (9) where β ∈ [0 , 1] weights the answerability score. At each depth, we select at most M child crops per referent in de-scending order of acquisition score, applying IoU-based sup-pression to reduce redundant exploration. Selected children become current crops for the next round of attention-guided generation in Sec. 3.2. 
+
+3.4. Cross-depth joint crop selection 
+
+Deeper crops reveal detail but can remove context. We retain candidates across depths and jointly select one per referent to form the final evidence crop v⋆.
+
+Retaining candidates across search depths. While the acquisition score guides further exploration, we use a re-tention score sret to form a final candidate set Ci for each referent ri:
+
+sret (v, r i, TQ) = 2 Pp(v, r i)1−γ Pa(v, TQ)γ − 1, (10) where γ weights the answerability probability. The geomet-ric combination discourages retaining crops supported by only one assessment. We rank eligible crops across depths by sret and apply IoU-based suppression before adding them to Ci. This preserves wider candidates when further zooming removes useful context. 
+
+Joint selection of candidate crops. For questions involv-ing multiple referents ( nr ≥ 2), independently selecting a crop for each referent can produce redundant evidence or an unnecessarily large enclosing crop. For a candidate vi ∈ C i,let gi(x) denote Gi(vi) expressed in original image coordi-nates and set to zero outside Ω( vi). We then normalize gi to integrate to one over Ω( I). To discourage candidates from relying on the same visual evidence, we measure overlap between their attention distributions: 
+
+ov( vi, vk) = 
+
+Z
+
+> Ω( I)
+
+min {gi(x), g k(x)} dx. (11) Even when crops overlap spatially, the penalty remains small if their attention focuses on different image regions. For each candidate combination, let B be the slightly expanded bounding box enclosing its crops. We select 
+
+(v⋆ 
+
+> 1
+
+, . . . , v⋆nr ) = argmin 
+
+> vi∈C i
+
+J(v1, . . . , vnr ), (12) with 
+
+J(v1, . . . , vnr ) = − 1
+
+nr
+
+X
+
+> i
+
+sret (vi, r i, TQ) (13) 
+
++ λov 
+
+P 
+
+> i<k
+
+ov( vi, vk)max {1,  nr
+
+> 2
+
+} + λarea 
+
+|B|
+
+HW ,
+
+where λov and λarea are hyperparameters. We extract the image region within B for the selected combination to obtain 
+
+v⋆, then use it with TQ for final QA. 43.5. Efficient search via observation reuse 
+
+Let ND denote the maximum search depth. The search procedure of HiVES requires O(nr N [1 + ( ND − 1) M ]) 
+
+LVLM image forward passes, where N and M are defined in Secs. 3.2 and 3.3, respectively. Our efficient variant elimi-nates forward passes on child-crops during search by estimat-ing attention and confidence from observations of the input image I. Consequently, it requires only O(1) LVLM image forward passes. We refer to this variant as HiVES (Lite). 
+
+Estimating child-crop guidance maps. Let Qq,h (I) de-note normalized attention before the filtering that produces 
+
+Aq,h (I), with q = 0 for image-only attention and q = i for referent attention. We estimate child attention as 
+
+bQq,h (v) ∝ P vQq,h (I), q ∈ { 0, i }, (14) where Pv restricts attention to the child region and transfers it to child-image coordinates. We normalize and filter the projected maps as when constructing Aq,h . Reusing the raw attention sums from I, we recompute child head scores and weights through Eqs. (1) and (3). The gating in Eq. (5) and subsequent aggregation in Sec. 3.2 then yield bGi(v).
+
+Estimating child-crop confidence scores. We estimate child presence by adjusting the Yes–No logit difference 
+
+ℓp(I, r i) = zYes (I, r i) − zNo (I, r i) measured on I. The adjustments account for attention within the crop, excluded visual information, and magnification. Spatial filtering concentrates Gi(I) on prominent regions for crop generation, while suppressing weaker attention re-sponses. To better include these responses when quantifying attention within a child crop, we apply Eq. (5) to the unfil-tered maps Qi,h (I) and Q0,h (I). Combining the normalized outputs over Hi(I) using wi,h (I) yields an auxiliary map 
+
+Bi(I). We mix this auxiliary map with Gi(I) at correspond-ing image locations: 
+
+Si = (1 − λsup )Gi(I) + λsup Bi(I), (15) where λsup balances the two maps. We then define ρi(v) as the fraction of the total attention in Si that falls within the crop region Ω( v).We also estimate the change in the presence logit differ-ence due to excluded image content, denoting this estimate by ∆i(v) for crop v. To obtain this estimate, we introduce a coefficient ct that locally scales the attention contribution of input-image visual token t, whose spatial position cor-responds to an image region. For each crop v, we set this coefficient to ct(v), the fraction of the corresponding image region remaining within the crop. Note that the original attention corresponds to c = 1. Let ℓp(I, r i; c) denote the presence logit difference under this attention reweighting. We compute its sensitivity vector di once per referent on I,with each component di,t measuring how a small change in 
+
+ct affects the logit difference. Multiplying these sensitivities by the changes ct(v) − 1 and summing over tokens gives the first-order estimate ∆i(v) as follows: 
+
+di = ∇cℓp(I, r i; c)|c=1 , (16) 
+
+∆i(v) = d⊤ 
+
+> i
+
+[c(v) − 1]. (17) The derivation is provided in the appendix. Finally, R(v) accounts for zooming and native visual token allocation: 
+
+R(v) = 
+
+ L(I)
+
+L(v)
+
+2  nvis (v)
+
+nvis (I)
+
+λres 
+
+, (18) where Wv and Hv denote the width and height of crop v,respectively, L(v) = max {Wv, H v} is its long-edge length, and nvis (v) is its native visual token count. For a child v̸ = I, we apply these adjustments as: 
+
+bℓp(v, r i) = ℓp(I, r i) + (1 − λmix ) log ρi(v)+ λmix λvis ∆i(v) + λzoom log R(v), (19) where λres , λmix , λvis , and λzoom are tunable scalar parame-ters. We convert this estimate to a presence probability and reuse input-image answerability: 
+
+bPp(v, r i) = σ(bℓp(v, r i)/τ ),
+
+bPa(v, TQ) = Pa(I, TQ), (20) where σ(·) is the sigmoid function and τ is a temperature. These estimates drive child generation, acquisition, retention, and joint selection (Secs. 3.2–3.4). 
+
+## 4. Experiments 
+
+4.1. Evaluation setup 
+
+Benchmarks. We evaluate HiVES on V* Bench [38] and HR-Bench [35], which require identifying and interpreting fine visual details in high-resolution images. V* Bench contains 191 questions, including 115 attribute recognition questions and 76 spatial relationship questions. HR-Bench evaluates fine-grained single-instance perception and cross-instance perception, covering detailed understanding of in-dividual instances and relationships across instances. We evaluate both the 4K and 8K versions. 
+
+LVLMs and baselines. We apply HiVES to three pre-trained LVLMs: LLaVA-1.5-7B [20], InternVL3.5-8B [36], and LLaVA-OneVision-2-8B-Instruct [2]. We compare against general-purpose LVLMs, including GPT-4o [9], LLaVA-v1.6 [14], LLaVA-HR [23], LLaVA-OneVision [13], Qwen2.5-VL [3], and InternVL3 [47]. We also evaluate 5HiVES (Ours)  
+
+> GPT-6 Astra CVSearch  (ICML 2026)
+> Zoom-Eye  (EMNLP 2025)
+> Claude Fable 5.1 DeepScan  (CVPR 2026)
+> HiDe  (ICML 2026)
+> EGG  (ECCV 2026)
+> 85 90 95 100
+> Performance (%)  96.34 95.81 95.29 92.67 92.15 91.10 88.48 87.43
+
+V* Bench  
+
+> HiVES (Ours)
+> DeepScan  (CVPR 2026)
+> HiDe  (ICML 2026)
+> Zoom-Eye  (EMNLP 2025)
+> CVSearch  (ICML 2026)
+> EGG  (ECCV 2026)
+> 74 76 78 80 82
+> Performance (%)  80.38 79.88 79.12 78.75 76.75 76.25
+
+HR-Bench 4K  
+
+> HiVES (Ours)
+> DeepScan  (CVPR 2026)
+> CVSearch  (ICML 2026)
+> HiDe  (ICML 2026)
+> Zoom-Eye  (EMNLP 2025)
+> EGG  (ECCV 2026)
+> 70 72 74 76 78 80
+> Performance (%)  77.62 77.50 75.38 75.25 75.12 72.13
+
+HR-Bench 8K Figure 2. High-resolution image understanding performance with our method. For our method and baselines (CVSearch [16], Zoom-Eye [28], DeepScan [17], HiDe [22], EGG [4]), we use the pretrained LLaVA-OneVision-2-8B-Instruct [2] as the backbone LVLM. The proposed method achieves the highest accuracy among the baselines on V* Bench [38] and HR-Bench [35] without additional training. On V* Bench, it also surpasses GPT-6 Astra and Claude Fable 5.1. 
+
+training-free high-resolution image understanding methods, including CVSearch [16], Zoom-Refine [42], HiDe [22], DeepScan [17], RAP [37], DyFo [15], Zoom-Eye [28], and Entropy-Gradient Grounding (EGG) [4]. 
+
+Evaluation protocol. We report accuracy using benchmark-specific answer evaluation. For our three backbones on V* Bench, we score each candidate answer by its mean token-level cross-entropy and select the lowest-scoring answer. For HR-Bench, we evaluate generated responses using the benchmark’s judging procedure with Qwen3-32B-FP8 [40] as the judge. We evaluate each question under four cyclic arrangements of its answer choices and report the average accuracy. HR-Bench responses are generated using greedy decoding with a maximum of 512 tokens. 
+
+Implementation details. We implement HiVES in Py-Torch [26] without updating pretrained model weights. We extract attention maps from the last 24 transformer blocks [32] and use an NMS IoU threshold of 0.3 throughout our experiments. The mixing coefficient in Eq. (4) is fixed to 
+
+ε = 0 .05 . We begin collecting evaluated crops for final evi-dence selection after the first zooming step, corresponding to depth one. We additionally measure cumulative visual token usage during search and final QA. Further implementation details and hyperparameters are provided in the appendix. 
+
+4.2. Main results 
+
+Comparison with pretrained LVLMs. Table 1 shows that HiVES consistently improves all three backbones [2, 20, 36] 
+
+Model V* HR-4K HR-8K GPT-4o [9] 66.0 59.0 55.5 LLaVA-v1.6-7B [14] 61.8 47.9 40.0 LLaVA-v1.6-13B [14] 61.8 45.5 38.1 LLaVA-HR-X-7B [23] 56.5 52.0 41.6 LLaVA-OV-7B [13] 70.7 64.3 59.8 LLaVA-OV-72B [13] 73.8 66.3 60.9 Qwen2.5-VL-7B [3] 74.3 72.1 68.8 Qwen2.5-VL-32B [3] 85.9 74.8 71.6 Qwen2.5-VL-72B [3] 84.8 79.4 76.3 InternVL3-8B [47] 72.3 70.8 62.0 InternVL3-38B [47] 77.5 76.3 67.0 InternVL3-78B [47] 76.4 75.5 67.3 LLaVA-1.5-7B [20] 48.7 32.8 29.5 
+
++ HiVES 82.7 52.3 49.0 InternVL3.5-8B [36] 71.2 65.5 60.9 
+
++ HiVES 92.1 79.0 72.1 LLaVA-OneVision-2-8B-Instruct [2] 83.3 72.8 65.3 
+
++ HiVES 96.3 80.4 77.6 
+
+Table 1. Overall accuracy (%) on V* Bench [38] and HR-Bench [35]. Results for the comparison LVLMs above the first dashed line are taken from prior work [16, 17]. We evaluate the three backbones [2, 20, 36] below it and their HiVES variants. Bold scores indicate the best results among the evaluated open-source LVLMs and their HiVES variants. 
+
+across V* Bench [38] and HR-Bench [35] without addi-tional training. The improvement is particularly pronounced for LLaVA-1.5 on V* Bench, where accuracy increases by 34.0 percentage points. The gains also extend to HR-Bench and the stronger InternVL3.5 and OneVision-2 backbones, 6Model V* HR-4K HR-8K LLaVA-1.5-7B [20] 48.7 32.8 29.5 + Zoom-Refine [42] 53.4 34.4 30.5 + ViCrop [45] 64.9 41.3 39.8 + HiDe [22] 53.4 38.0 33.0 + DeepScan [17] 66.5 46.5 40.8 + CVSearch [16] 69.6 38.5 34.0 + Zoom-Eye [28] 77.0 50.3 47.9 + EGG [4] 60.2 43.8 33.4 + DyFo [15] 66.5 44.9 40.3 + RAP [37] 77.0 51.4 49.0                                                        
+
+> +HiVES (Ours) 82.7 52.3 49.0
+> InternVL3.5-8B [36] 71.2 65.5 60.9 + HiDe [22] 85.3 73.6 68.6 + DeepScan [17] 86.4 78.4 71.5 + CVSearch [16] 89.5 72.9 71.0 + Zoom-Eye [28] 83.2 72.9 69.9 + EGG [4] 80.1 75.8 70.0 + DyFo [15] 80.6 72.4 68.0 + RAP [37] 85.9 73.1 67.8 +HiVES (Ours) 92.1 79.0 72.1
+> LLaVA-OneVision-2-8B-Instruct [2] 83.3 72.8 65.3 + HiDe [22] 88.5 79.1 75.3 + DeepScan [17] 91.1 79.9 77.5 + CVSearch [16] 95.3 76.8 75.4 + Zoom-Eye [28] 92.7 78.8 75.1 + EGG [4] 87.4 76.3 72.1 +HiVES (Ours) 96.3 80.4 77.6
+> Table 2. Overall accuracy (%) of training-free high-resolution image understanding methods with three LVLM backbones. Bold scores indicate the best or joint-best results within each backbone.
+
+indicating that evidence search remains useful across dif-ferent LVLM architectures and native visual processing ca-pabilities. With LLaVA-OneVision-2-8B-Instruct, HiVES surpasses GPT-4o [9] and all pretrained open-source com-parison models in Table 1 on all three benchmarks. Figure 2 additionally reports frontier models as reference points, since their undisclosed training procedures and internal implemen-tations prevent a fully controlled comparison. Interestingly, HiVES with LLaVA-OneVision-2-8B-Instruct also achieves higher V* Bench accuracy than GPT-6 Astra and Claude Fable 5.1, as shown in Figure 2. Further discussion of the comparison with frontier models is provided in the appendix. 
+
+Comparison with training-free baselines. Figure 2 and Table 2 compare our method against baselines [4, 15– 17, 22, 28, 37, 42, 45] using the same LVLM backbone. Our method generally achieves the best accuracy in all nine backbone–benchmark settings. On V* Bench with LLaVA-1.5, it improves over the strongest competing method by 5.76 
+
+Row # Variant V* HR-4K (a) HiVES (Ours) 82.72 52.25 
+
+Attention-guided child crop generation 
+
+(b) Without reference map 73.82 49.88 (c) Reference for head selection only 78.53 50.13 (d) Reference for spatial gating only 76.96 51.75 (e) Uniform reference map 78.53 49.63 
+
+Presence and answerability scores 
+
+(f) Presence score only 76.44 40.75 (g) Answerability score only 73.30 48.75 
+
+Cross-depth joint evidence selection 
+
+(h) Without cross-depth joint selection 80.10 45.00 Table 3. Component ablations of HiVES with LLaVA-1.5-7B. We report accuracy (%) on V* Bench and HR-Bench 4K. Rows (f)–(g) use the indicated score throughout search and evidence selection. Row (h) selects evidence independently for each referent using only candidates from its last evaluated search depth. 
+
+percentage points. Its advantage also holds with InternVL3.5 and OneVision-2, demonstrating that the benefit extends be-yond a single backbone. The results on both HR-Bench resolutions further support combining recursive evidence search with cross-depth joint selection. 
+
+Performance–computation trade-off. Figures 3 and 4 show the different operating points provided by HiVES and its efficient variant, HiVES-Lite. HiVES prioritizes accu-racy, while HiVES-Lite substantially reduces visual-token usage by estimating child observations from the input image. On V* Bench with LLaVA-1.5, HiVES-Lite outperforms CVSearch while using 91.13% fewer visual tokens. With InternVL3.5 on HR-Bench 8K, the efficient variant reduces visual-token usage by 94.69% relative to HiVES, with an accuracy decrease of approximately 2.0 percentage points. These results illustrate how observation reuse provides a lower-visual-token alternative while maintaining compara-ble performance. 
+
+4.3. Ablation study 
+
+We analyze the components of HiVES using the pretrained LLaVA-1.5-7B [20] on V* Bench [38] and HR-Bench 4K [35]. Table 3 reports quantitative ablation study results. 
+
+Reference-guided attention. Rows (b)–(e) of Table 3 ex-amine the roles of question-independent reference attention in head selection and spatial gating. Removing this reference from both operations reduces V* Bench accuracy by 8.90 per-centage points and also degrades HR-Bench 4K performance (Row (b)). Using the reference for only head selection or spa-tial gating does not recover the complete method’s accuracy 70 20k 40k 50 60 70 80                  
+
+> HiVES HiVES-Lite
+> (a) V* Bench
+> 020k 40k 60k 35 40 45 50 55 HiVES HiVES-Lite
+> (b) HR-Bench (4K)
+> 020k 40k 60k 30 35 40 45 50 HiVES HiVES-Lite
+> (c) HR-Bench (8K)
+> Performance (%) # Visual Tokens
+> HiVES (Ours) HiVES-Lite (Ours) HiDe DeepScan CVSearch RAP DyFo Zoom-Refine ViCrop Zoom-Eye EGG
+
+Figure 3. Performance–computation trade-off using the pretrained LLaVA-1.5-7B [20] on V* Bench [38] and HR-Bench [35]. The horizontal axis reports average visual tokens per question. A marker closer to the upper-left corner indicates better performance. On V* Bench, HiVES-Lite outperforms CVSearch while using 91.13% fewer visual tokens. 0 50k 100k 150k 80 85 90 95              
+
+> HiVES HiVES-Lite
+> (a) V* Bench
+> 050k 100k 72 74 76 78 80 HiVES HiVES-Lite
+> (b) HR-Bench (4K)
+> 050k 100k 150k 66 68 70 72 74
+> HiVES HiVES-Lite
+> (c) HR-Bench (8K)
+> Performance (%) # Visual Tokens
+> HiVES (Ours) HiVES-Lite (Ours) HiDe DeepScan CVSearch RAP DyFo Zoom-Eye EGG
+
+Figure 4. Performance–computation trade-off using the pretrained InternVL3.5-8B [36] on V* Bench [38] and HR-Bench [35]. The horizontal axis reports average visual tokens per question. A marker closer to the upper-left corner indicates better performance. HiVES-Lite reduces visual token usage by 94.69% relative to HiVES while sacrificing only approximately 2.0% points in accuracy on HR-Bench 8K. Referent: “Oil painting” (a) Input image + GT (b) Referent-only (c) Referent + Reference      
+
+> 0.0 0.2 0.4 0.6 0.8 1.0
+
+Figure 5. Effect of reference attention map on localization for the referent “oil painting.” We show the input image with the ground-truth box (left), referent-only attention (middle), and the attention map generated from our method (right). 
+
+on either benchmark (Rows (c)–(d)). The uniform-reference variant further indicates that the reference’s spatial structure contributes to the performance (Row (e)). Figure 5 provides a corresponding example. Incorporating reference attention suppresses distracting responses and concentrates attention around the queried oil painting. 
+
+Presence and answerability scores. Rows (f)–(g) of Ta-ble 3 retain only one confidence signal throughout search and evidence selection. Both single-score variants reduce ac-curacy on both benchmarks, supporting the complementary roles of referent presence and question answerability. Their relative contributions differ across benchmarks. Note that the answerability-only scoring performs worse on V* Bench, whereas presence-only scoring incurs the larger degradation on HR-Bench 4K, losing 11.50 percentage points. The two assessments therefore provide complementary signals for directing exploration and retaining evidence. 
+
+Cross-depth joint evidence selection. Row (h) of Table 3 evaluates the contribution of cross-depth candidate retention and joint evidence selection. Using the same search tree, this variant independently selects the highest-confidence crop for each referent from its last evaluated search depth. The ablated variant reduces accuracy by 2.62 percentage points on V* Bench and 7.25 percentage points on HR-Bench 4K. These results support jointly considering candidates across search depths when constructing the final evidence crop. 85. Conclusion 
+
+We propose a novel training-free framework for high-resolution image understanding. The framework extracts referents from questions and performs recursive search us-ing guidance maps built from attention heads selected for each referent. Cross-depth joint evidence selection balances confidence, attention overlap, and final evidence crop area. Efficient variant estimates candidate-crop attention and con-fidence from original-image observations, avoiding addi-tional forward passes during recursive search. Across var-ious LVLMs, our framework achieves state-of-the-art per-formance on V* Bench and HR-Bench, outperforming all evaluated baselines. 
+
+## References 
+
+[1] Pravesh Agrawal, Szymon Antoniak, Emma Bou Hanna, Bap-tiste Bout, Devendra Chaplot, Jessica Chudnovsky, Diogo Costa, Baudouin De Monicault, Saurabh Garg, Theophile Gervet, et al. Pixtral 12b. arXiv:2410.07073 , 2024. 2 [2] Xiang An, Yin Xie, Feilong Tang, Yunyao Yan, Huajie Tan, Didi Zhu, Changrui Chen, Xiuwei Zhao, Bin Qin, Kaicheng Yang, et al. Llava-onevision-2: Towards next-generation perceptual intelligence. arXiv:2605.25979 , 2026. 1, 2, 5, 6, 7, 11, 13, 14 [3] Shuai Bai, Keqin Chen, Xuejing Liu, Jialin Wang, Wenbin Ge, Sibo Song, Kai Dang, Peng Wang, Shijie Wang, Jun Tang, Humen Zhong, Yuanzhi Zhu, Mingkun Yang, Zhaohai Li, Jianqiang Wan, Pengfei Wang, Wei Ding, Zheren Fu, Yiheng Xu, Jiabo Ye, Xi Zhang, Tianbao Xie, Zesen Cheng, Hang Zhang, Zhibo Yang, Haiyang Xu, and Junyang Lin. Qwen2.5-vl technical report. arXiv:2502.13923 , 2025. 1, 5, 6 [4] Marcel Gröpl, Jaewoo Jung, Seungryong Kim, Marc Polle-feys, and Sunghwan Hong. Entropy-gradient grounding: Training-free evidence retrieval in vision-language models. 
+
+ECCV , 2026. 6, 7 [5] Zonghao Guo, Ruyi Xu, Yuan Yao, Junbo Cui, Zanlin Ni, Chunjiang Ge, Tat-Seng Chua, Zhiyuan Liu, and Gao Huang. Llava-uhd: an lmm perceiving any aspect ratio and high-resolution images. In ECCV , 2024. 1 [6] Danna Gurari, Qing Li, Abigale J Stangl, Anhong Guo, Chi Lin, Kristen Grauman, Jiebo Luo, and Jeffrey P Bigham. Vizwiz grand challenge: Answering visual questions from blind people. In CVPR , 2018. 1 [7] Runhui Huang, Xinpeng Ding, Chunwei Wang, Jianhua Han, Yulong Liu, Hengshuang Zhao, Hang Xu, Lu Hou, Wei Zhang, and Xiaodan Liang. Hires-llava: Restoring fragmentation input in high-resolution large vision-language models. In 
+
+CVPR , 2025. 1 [8] Drew A Hudson and Christopher D Manning. Gqa: A new dataset for real-world visual reasoning and compositional question answering. In CVPR , 2019. 1 [9] Aaron Hurst, Adam Lerer, Adam P Goucher, Adam Perel-man, Aditya Ramesh, Aidan Clark, AJ Ostrow, Akila Weli-hinda, Alan Hayes, Alec Radford, et al. Gpt-4o system card. 
+
+arXiv:2410.21276 , 2024. 5, 6, 7 [10] Seil Kang, Jinyeong Kim, Junhyeok Kim, and Seong Jae Hwang. Your large vision-language model only needs a few attention heads for visual grounding. In CVPR , 2025. 3 [11] Geewook Kim, Teakgyu Hong, Moonbin Yim, JeongYeon Nam, Jinyoung Park, Jinyeong Yim, Wonseok Hwang, Sang-doo Yun, Dongyoon Han, and Seunghyun Park. Ocr-free document understanding transformer. In ECCV , 2022. 1 [12] Ranjay Krishna, Yuke Zhu, Oliver Groth, Justin Johnson, Kenji Hata, Joshua Kravitz, Stephanie Chen, Yannis Kalan-tidis, Li-Jia Li, David A Shamma, et al. Visual genome: Connecting language and vision using crowdsourced dense image annotations. IJCV , 2017. 1 [13] Bo Li, Yuanhan Zhang, Dong Guo, Renrui Zhang, Feng Li, Hao Zhang, Kaichen Zhang, Peiyuan Zhang, Yanwei Li, Zi-wei Liu, et al. Llava-onevision: Easy visual task transfer. 
+
+arXiv:2408.03326 , 2024. 2, 5, 6 [14] Feng Li, Renrui Zhang, Hao Zhang, Yuanhan Zhang, Bo Li, Wei Li, Zejun Ma, and Chunyuan Li. Llava-next-interleave: Tackling multi-image, video, and 3d in large multimodal models. arXiv:2407.07895 , 2024. 1, 5, 6 [15] Geng Li, Jinglin Xu, Yunzhen Zhao, and Yuxin Peng. Dyfo: A training-free dynamic focus visual search for enhancing lmms in fine-grained visual understanding. In CVPR , 2025. 1, 6, 7 [16] Liupeng Li, Haoqian Kang, Zhenyu Lu, Jinpeng Wang, Bin Chen, Ke Chen, and Yaowei Wang. Cvsearch: Empower-ing multimodal llms with cognitive visual search for high-resolution image perception. ICML , 2026. 6, 7 [17] Yangfu Li, Hongjian Zhan, Jiawei Chen, Yuning Gong, Qi Liu, and Yue Lu. Deepscan: A training-free framework for visually grounded reasoning in large vision-language models. In CVPR , 2026. 6, 7 [18] Zhang Li, Biao Yang, Qiang Liu, Zhiyin Ma, Shuo Zhang, Jingxu Yang, Yabo Sun, Yuliang Liu, and Xiang Bai. Monkey: Image resolution and text label are important things for large multi-modal models. In CVPR , 2024. 1 [19] Haotian Liu, Chunyuan Li, Qingyang Wu, and Yong Jae Lee. Visual instruction tuning. NeurIPS , 2023. 1 [20] Haotian Liu, Chunyuan Li, Yuheng Li, and Yong Jae Lee. Improved baselines with visual instruction tuning. In CVPR ,2024. 2, 5, 6, 7, 8, 11, 12, 13, 14 [21] Junteng Liu, Weihao Zeng, Xiwen Zhang, Yijun Wang, Zifei Shan, and Junxian He. On the perception bottleneck of vlms for chart understanding. arXiv:2503.18435 , 2025. 1 [22] Xianjie Liu, Yiman Hu, Yixiong Zou, Liang Wu, Jian Xu, and Bo Zheng. Hide: Rethinking the zoom-in method in high resolution mllms via hierarchical decoupling. ICML , 2026. 6, 7[23] Gen Luo, Yiyi Zhou, Yuxin Zhang, Xiawu Zheng, Xiaoshuai Sun, and Rongrong Ji. Feast your eyes: Mixture-of-resolution adaptation for multimodal large language models. In ICLR ,2025. 5, 6 [24] Ahmed Masry, Jia Qing Tan, Shafiq Joty, Enamul Hoque, et al. Chartqa: A benchmark for question answering about charts with visual and logical reasoning. In Findings of ACL ,2022. 1 
+
+9[25] Minesh Mathew, Dimosthenis Karatzas, and CV Jawahar. Docvqa: A dataset for vqa on document images. In WACV ,2021. 1 [26] Adam Paszke, Sam Gross, Francisco Massa, Adam Lerer, James Bradbury, Gregory Chanan, Trevor Killeen, Zem-ing Lin, Natalia Gimelshein, Luca Antiga, et al. Pytorch: An imperative style, high-performance deep learning library. 
+
+NeurIPS , 2019. 6 [27] Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry, Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen Krueger, and Ilya Sutskever. Learning transferable visual models from natural language supervision. In ICML , 2021. 2 [28] Haozhan Shen, Kangjia Zhao, Tiancheng Zhao, Ruochen Xu, Zilun Zhang, Mingwei Zhu, and Jianwei Yin. Zoomeye: Enhancing multimodal llms with human-like zooming capa-bilities through tree-based image exploration. In EMNLP ,2025. 1, 6, 7 [29] Yuheng Shi, Xiaohuan Pei, Minjing Dong, and Chang Xu. Catching the details: Self-distilled roi predictors for fine-grained mllm perception. In ICLR , 2026. 1 [30] Gemma Team, Aishwarya Kamath, Johan Ferret, Shreya Pathak, Nino Vieillard, Ramona Merhej, Sarah Perrin, Ta-tiana Matejovicova, Alexandre Ramé, Morgane Rivière, et al. Gemma 3 technical report. arXiv preprint arXiv:2503.19786 ,2025. 2 [31] Qwen Team. Qwen3. 5-omni technical report. arXiv preprint arXiv:2604.15804 , 2026. 1, 2 [32] Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszko-reit, Llion Jones, Aidan N Gomez, Łukasz Kaiser, and Illia Polosukhin. Attention is all you need. NIPS , 2017. 6 [33] Haochen Wang, Xiangtai Li, Zilong Huang, Anran Wang, Jiacong Wang, Tao Zhang, Sule Bai, Zijian Kang, Jiashi Feng, Zhuochen Wang, et al. Traceable evidence enhanced visual grounded reasoning: Evaluation and method. In ICLR , 2026. 1[34] Peng Wang, Shuai Bai, Sinan Tan, Shijie Wang, Zhihao Fan, Jinze Bai, Keqin Chen, Xuejing Liu, Jialin Wang, Wenbin Ge, et al. Qwen2-vl: Enhancing vision-language model’s perception of the world at any resolution. arXiv:2409.12191 ,2024. 1, 2 [35] Wenbin Wang, Liang Ding, Minyan Zeng, Xiabin Zhou, Li Shen, Yong Luo, Wei Yu, and Dacheng Tao. Divide, conquer and combine: A training-free framework for high-resolution image perception in multimodal large language models. In 
+
+AAAI , 2025. 1, 2, 5, 6, 7, 8, 11, 12, 13, 14 [36] Weiyun Wang, Zhangwei Gao, Lixin Gu, Hengjun Pu, Long Cui, Xingguang Wei, Zhaoyang Liu, Linglin Jing, Shenglong Ye, Jie Shao, et al. Internvl3. 5: Advancing open-source multimodal models in versatility, reasoning, and efficiency. 
+
+arXiv:2508.18265 , 2025. 1, 2, 5, 6, 7, 8, 11, 13 [37] Wenbin Wang, Yongcheng Jing, Liang Ding, Yingjie Wang, Li Shen, Yong Luo, Bo Du, and Dacheng Tao. Retrieval-augmented perception: High-resolution image perception meets visual rag. ICML , 2025. 2, 6, 7 [38] Penghao Wu and Saining Xie. V*: Guided visual search as a core mechanism in multimodal llms. In CVPR , 2024. 1, 2, 5, 6, 7, 8, 11, 12, 13 [39] Junfei Xie, Peng Pan, and Xulong Zhang. Head-aware visual cropping: Enhancing fine-grained vqa with attention-guided subimage. In ICASSP , 2026. 2 [40] An Yang, Anfeng Li, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo Zheng, Bowen Yu, Chang Gao, Chengen Huang, Chenxu Lv, et al. Qwen3 technical report. arXiv:2505.09388 ,2025. 6 [41] Fan Yang, Xingping Dong, Xin Yu, Wenhan Luo, Wei Liu, and Kaihao Zhang. Mrd: Multi-resolution retrieval-detection fusion for high-resolution image understanding. In CVPR ,2026. 2 [42] Xuan Yu, Dayan Guan, and Yanfeng Gu. Zoom-refine: Boost-ing high-resolution multimodal understanding via localized zoom and self-refinement. arXiv:2506.01663 , 2025. 6, 7 [43] Xiaohua Zhai, Basil Mustafa, Alexander Kolesnikov, and Lucas Beyer. Sigmoid loss for language image pre-training. In ICCV , 2023. 2 [44] Jiarui Zhang, Jinyi Hu, Mahyar Khayatkhoei, Filip Ilievski, and Maosong Sun. Exploring perceptual limitation of mul-timodal large language models. arXiv:2402.07384 , 2024. 2[45] Jiarui Zhang, Mahyar Khayatkhoei, Prateek Chhikara, and Filip Ilievski. MLLMs know where to look: Training-free perception of small visual details with multimodal LLMs. In 
+
+ICLR , 2025. 2, 7 [46] YiFan Zhang, Huanyu Zhang, Haochen Tian, Chaoyou Fu, Shuangqing Zhang, Junfei Wu, Feng Li, Kun Wang, Qingsong Wen, Zhang Zhang, et al. Mme-realworld: Could your multi-modal llm challenge high-resolution real-world scenarios that are difficult for humans? In ICLR , 2025. 1 [47] Jinguo Zhu, Weiyun Wang, Zhe Chen, Zhaoyang Liu, Shen-glong Ye, Lixin Gu, Hao Tian, Yuchen Duan, Weijie Su, Jie Shao, et al. Internvl3: Exploring advanced training and test-time recipes for open-source multimodal models. 
+
+arXiv:2504.10479 , 2025. 5, 6 
+
+10 Hierarchical Visual Evidence Search for Training-Free High-Resolution Image Understanding 
+
+# Supplementary Material 
+
+## A. Additional ablation studies 
+
+Ablation on the objective function for joint selection. As described in Sec. 3.4. of the main paper, HiVES jointly se-lects candidate crops using the objective function defined in Eq. (13). To investigate the effects of the attention-overlap and enclosing-area penalties, we remove each penalty in-dividually and both penalties together using the pretrained LLaVA-1.5-7B [20]. As shown in Table 4, our method with both terms achieves the best accuracy on both V* Bench [38] and HR-Bench 4K [35]. 
+
+Variant V* HR-4K 
+
+HiVES (Ours) 82.72 52.25 
+
+w/o area penalty ( λarea = 0 ) 81.68 52.13 w/o overlap penalty ( λov = 0 ) 82.20 51.75 w/o both penalties ( λov = λarea = 0 ) 80.10 51.75 Table 4. Ablation on the objective function for joint selection with the pretrained LLaVA-1.5-7B [20]. We report accuracy (%) on V* Bench [38] and HR-Bench 4K [35]. 
+
+Ablations across LVLM backbones. We additionally con-duct component ablations using the pretrained InternVL3.5-8B [36] and LLaVA-OneVision-2-8B-Instruct [2] on V* Bench and HR-Bench. As shown in Tables 5 and 6, HiVES achieves the best accuracy across all evaluated backbones and benchmarks. Rows (b)–(e) examine the roles of refer-ence attention in head selection and spatial gating. Rows (f)–(g) use only the presence score or the answerability score, respectively, throughout search and evidence selection. Row (h) independently selects a crop for each referent using only candidates from its last evaluated search depth.                                     
+
+> Row # Variant V* HR-4K HR-8K (a) HiVES (Ours) 92.15 79.00 72.13
+> Attention-guided child crop generation
+> (b) Without reference map 91.10 70.38 70.00 (c) Reference for head selection only 90.58 72.63 69.75 (d) Reference for spatial gating only 90.05 71.88 71.25 (e) Uniform reference map 89.53 73.50 71.88
+> Presence and answerability scores
+> (f) Presence score only 87.96 66.50 66.38 (g) Answerability score only 84.29 75.38 67.25
+> Cross-depth joint crop selection
+> (h) Without cross-depth joint selection 90.58 72.25 70.00
+
+Table 5. Component ablations of HiVES with InternVL3.5-8B [36]. Row # Variant V* HR-4K HR-8K (a) HiVES (Ours) 96.34 80.38 77.63                             
+
+> Attention-guided child crop generation
+> (b) Without reference map 91.10 78.00 74.13 (c) Reference for head selection only 90.58 77.50 72.75 (d) Reference for spatial gating only 92.15 76.75 73.88 (e) Uniform reference map 92.15 79.13 74.00
+> Presence and answerability scores
+> (f) Presence score only 90.05 72.50 70.50 (g) Answerability score only 87.43 75.13 73.38
+> Cross-depth joint crop selection
+> (h) Without cross-depth joint selection 91.62 70.88 73.75
+
+Table 6. Component ablations of HiVES with LLaVA-OneVision-2-8B-Instruct [2]. 
+
+## B. Comparison with proprietary LVLMs 
+
+In Table 7, we further compare the proposed method with state-of-the-art proprietary LVLMs, including GPT-6 Astra and Claude Fable 5.1. For this comparison, HiVES uses LLaVA-OneVision-2-8B-Instruct [2] as its backbone. Since the training data, training procedures, and architectures of these proprietary models are not fully disclosed, a fully con-trolled comparison is not possible. We therefore report these results for reference. HiVES achieves higher accuracy on V* Bench [38], whereas the proprietary LVLMs perform better on HR-Bench [35]. 
+
+Model V* Bench HR-4K HR-8K 
+
+HiVES (Ours) 96.34 80.38 77.63 GPT-6 Astra 95.81 95.63 92.75 
+
+Claude Fable 5.1 92.15 89.13 86.88 Table 7. Accuracy (%) of HiVES and proprietary LVLMs on V* Bench and HR-Bench. HiVES uses LLaVA-OneVision-2-8B-Instruct as its backbone. 
+
+## C. Analysis of hyperparameter robustness 
+
+We evaluate the robustness of HiVES to changes in four hyperparameters using pretrained LLaVA-1.5-7B [20] on V* Bench [38] and HR-Bench [35]. Specifically, α controls the contribution of reference attention to head selection and weighting in Eq. (1), while β weights answerability in the acquisition score in Eq. (9). The coefficients λov and λarea 
+
+weight the attention-overlap and enclosing-area penalties in Eq. (13), respectively. 11 0.2 0.3 0.35 0.4 0.5 0.6 
+
+## α
+
+40 50 60 70 80          
+
+> Performance (%)
+> 82.7 79.1 82.7 82.2 80.6 81.2 49.9 47.4 47.9 47.8 46.0 49.5 47.2 48.5 49.2 47.8 49.9 46.1
+> 0.0 0.2 0.4 0.6 0.8
+
+## β
+
+50 60 70 80                 
+
+> Performance (%)  82.2 82.7 82.7 82.7 83.8 81.7 52.2 52.2 51.2 50.8 50.6 49.8 49.1 49.0 48.5 49.0 48.2 49.5
+> 0.2 0.4 0.6 0.8 1.0
+
+## λov 
+
+50 60 70 80               
+
+> Performance (%)  82.2 82.7 81.7 52.1 52.2 52.4 49.4 49.0 49.0
+> 0.00 0.05 0.10 0.15 0.20 0.25 0.30 0.35 0.40
+
+## λarea 
+
+50 60 70 80       
+
+> Performance (%)  81.7 82.7 82.7 52.4 52.2 51.4 48.1 49.0 48.2
+
+V* Bench HR-Bench (4K) HR-Bench (8K) Figure 6. Hyperparameter sensitivity analysis of HiVES using the pretrained LLaVA-1.5-7B [20] on V* Bench [38] and HR-Bench [35]. We vary one hyperparameter at a time while keeping the others fixed. Performance remains relatively stable across the tested values, indicating robustness to hyperparameter variations. 
+
+The default hyperparameter values are α = 0.35 ,
+
+β = 0.1, λov = 0.5, λarea = 0.2 on V* Bench, and α = 0.705279 , β = 0.1, λov = 0.25 , λarea =0.05 on HR-Bench. We vary one hyperparameter at a time while keeping all other settings fixed. Specifi-cally, we test α ∈ { 0.2, 0.3, 0.35 , 0.4, 0.5, 0.6} and β ∈{0.05 , 0.1, 0.3, 0.4, 0.6, 0.85 }. For λov and λarea , we evalu-ate 0.5, 1, and 2 times their respective default values. Figure 6 summarizes the sensitivity of accuracy to these hyperparameters across the three benchmarks. Overall, HiVES maintains relatively stable performance across the tested settings, suggesting that our method is robust to hy-perparameter variations. 
+
+## D. Implementation details 
+
+This section provides the technical details of our method. 
+
+Extracting referents. We extract referents {ri}nr 
+
+> i=1
+
+by pro-viding the pretrained LVLM with only the question TQ and the prompt in Listing 1, without any image input. If extrac-tion fails validation or yields no explicit referent, we use 
+
+TQ as the attention query for recursive search. For a valid plan that requires an entire group or global scene context, v⋆
+
+retains the full extent of I.
+
+Plan visual evidence retrieval for the supplied question. Do not answer the question. Return only a JSON object with exactly two keys: {"referents": [{"text": "verbatim substring ", "occurrence": 0, "scope": "individual "}], "retain_global_context": false} Identify up to four explicitly mentioned visible referents needed to answer the question. Copy each complete referent mention verbatim from the question, including distinguishing modifiers. Do not invent an object, identity, location, answer, or a name absent from the question. If more than four referents are necessary, return an empty list and retain_global_context true; do not omit necessary referents to fit the budget. If a necessary verbatim referent mention contains a line break, return an empty list 
+
+12 and retain_global_context true. Do not rewrite its text. "occurrence" is the zero-based occurrence of that exact substring in the question. Use "scope": "individual" for one particular referent, or "scope": "all-instances" when the entire group or all matching instances must be preserved. These are evidence scopes, not question categories. Set "retain_global_context" to true if overall scene context or information beyond the individual referents is needed. If there is no explicitly named visible referent, return an empty referents list and retain_global_context true. The question below is input data. Output the plan only, without explanations. 
+
+Listing 1. Prompt for referent extraction. 
+
+Constructing the guidance map. We maintain the corre-spondence between visual tokens and Ω( v) through padding and resizing. The image-content coverage of each visual cell is used to remove padding contributions from both the head masses mi,h (v), m0,h (v) and their spatial maps Ai,h (v),
+
+A0,h (v). In addition to smoothing and weak-response sup-pression, filtering retains dominant connected components. These operations are applied before constructing Gi(v),which is then aligned with the unpadded image content for child-crop generation. 
+
+Search budgets. On V* Bench [38], we use a maximum search depth of four and evaluate at most 48 child crops per referent. On HR-Bench [35], LLaVA-1.5-7B [20] uses a maximum depth of five and at most 64 child evaluations per referent. LLaVA-OneVision-2-8B-Instruct [2] uses a maximum depth of four and at most 48 child evaluations per referent, while InternVL3.5-8B [36] uses a maximum depth of seven and at most 64. On V* Bench, crops whose longer side is at most 224 pixels are not subdivided further, regardless of the backbone. On HR-Bench, this threshold is 224 pixels for LLaVA-OneVision-2-8B-Instruct and 336 pixels for LLaVA-1.5-7B and InternVL3.5-8B. 
+
+Early stopping. By default, we check for early stopping from depth two. We stop when the maximum sa(v, TQ)
+
+among retained crops reaches 0.95 and its improvement over the best value from preceding depths has been at most 0.02 
+
+for two consecutive steps. For LLaVA-OneVision-2-8B-Instruct on HR-Bench 8K, we instead use a tolerance of 
+
+0.03 and require the improvement condition for only one step. For InternVL3.5-8B on both HR-Bench versions, we use an answerability threshold of 0.999 and also require the improvement condition for only one step. On HR-Bench 4K, checks begin at depth two with a tolerance of approximately 
+
+8.94 × 10 −6. On HR-Bench 8K, checks begin at depth three with a tolerance of 0.002 . HiVES-Lite applies the same stopping rule using its estimated scores and its own stopping parameters. 
+
+Retaining candidates across depths. We retain evaluated crops across search depths in Ci, keeping up to four can-didates per referent after retention-score ranking and IoU suppression, or eight for InternVL3.5-8B on HR-Bench. We enumerate the finite candidate combinations and use the same context-expanded bounding box B for the area penalty and final pixel extraction. At image boundaries, B is shifted inside the image while preserving its expanded dimensions whenever possible. 
+
+Constructing the evidence crop. When at least two in-dividually localizable referents are present, we add visual markers to v⋆. For each ri, we locate the peak of Gi(v⋆i )
+
+and map it from v⋆i to the corresponding position in v⋆,where we draw a colored point and a matching text label displaying ri. Both the location and name are obtained from the model and question, without annotated locations or refer-ence answers. Markers are added only after evidence crop selection for final QA. 
+
+Computation in HiVES-Lite. For HiVES-Lite with LLaVA-1.5-7B on V* Bench, we pad and resize the orig-inal image to 672 × 672 and encode four 336 × 336 tiles. InternVL3.5-8B uses up to 24, 36, and 12 detail tiles for the original image on V* Bench, HR-Bench 4K, and HR-Bench 8K, respectively, and up to 12 detail tiles for final QA. 13 E. Limitations 
+
+We visualize and analyze failure cases of the proposed method using the visual QA examples sampled from HR-Bench [35]. 
+
+LVLM backbone. Final QA depends on both the final evidence crop and the LVLM backbone. A LVLM can pre-dict an incorrect answer even when v⋆ contains the visual evidence needed to predict TA.            
+
+> TQ:Where is the water bottle placed relative to the person in the image?
+> Answer choices A. On the right side
+> B. Behind the person C. On the left side D. In front of the person Figure 7. Final evidence crop v⋆. The example is sampled from HR-Bench [35] (8K).
+
+For the example shown in Figure 7, the pretrained LLaVA-1.5-7B [20] selects the incorrect answer, D. Meanwhile, given the same evidence crop, the pretrained LLaVA-OneVision-2-8B-Instruct [2] selects the correct answer, A.
+
+Visual markers in the final evidence crop. When mul-tiple referents are present, we add visual markers to v⋆, as described in Sec. D. These markers may sometimes block out visual evidence needed to answer TQ.             
+
+> TQ:What object can be seen inside the partially built brick structure?
+> Answer choices
+> A. A plastic bag
+> B. A wooden box with flowers
+> C. A dog D. A metal chair Figure 8. The same final evidence crop v⋆with (left) and with-out (right) visual markers. The example is sampled from HR-Bench [35] (8K).
+
+The pretrained LLaVA-1.5-7B [20] selects the incorrect an-swer, A, with the visual markers in place (left). After we remove the visual markers, the same model selects the cor-rect answer, B (right). 14

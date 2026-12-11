@@ -1,0 +1,527 @@
+Title: Parallax: Streaming Polyp Segmentation via Spatial and Temporal References
+
+URL Source: https://arxiv.org/pdf/2612.04845v1
+
+Published Time: Fri, 04 Dec 2026 01:49:28 GMT
+
+Number of Pages: 12
+
+Markdown Content:
+# Parallax: Streaming Polyp Segmentation via Spatial and Temporal References 
+
+## Yuyan Zhang 1 Lei Zhang 1 Maozhe Li 1 Bowen Du 1
+
+## Yangqin Feng 2 Xu Zhang 1 Yan Wang 1
+
+> 1
+
+Sichuan University 2Singapore Eye Research Institute Code: https://github.com/yuyanzz/parallax 
+
+## Abstract 
+
+Online video polyp segmentation is challenging because polyps often exhibit subtle appearance differences from sur-rounding mucosa, and these differences must be tracked across frames despite camera motion and illumination changes. Existing methods typically strengthen frame-wise features or aggregate temporal context, but do not explic-itly connect local appearance contrast with its persistence over time. Rather than designing intricate feature extrac-tors or complex temporal aggregators, we formulate online video polyp segmentation directly around these two compar-isons. We present Parallax, a streaming segmentation frame-work built on a Spatial Reference and a Temporal Reference. Within each frame, the Spatial Reference estimates a feature distribution from predicted contextual regions and represents each location by its standardized deviation from this distri-bution. Across frames, the Temporal Reference transports a fixed-size matrix state via local correspondences and updates it through a Protected Delta rule, which projects queries, keys, and erase directions onto the subspace orthogonal to the reference direction, reducing interference from dominant contextual responses and preserving discriminative cues in memory. Notably, even the single-frame baseline equipped only with the Spatial Reference outperforms previous video polyp segmentation methods that exploit temporal context. With both references, Parallax achieves 88.06% Dice on challenging SUN-SEG-Hard subset, while running at 85.5 images/s, approximately 2× the throughput of STDDNet and 4× that of SALI, with constant memory overhead indepen-dent of video length. 
+
+## 1. Introduction 
+
+Video polyp segmentation delineates polyps in colonoscopy sequences to support real-time lesion assessment during ex-amination [16]. To be useful during the procedure, the seg-mentation must keep pace with the live video feed. We study this task in the online streaming setting, where a model pro-a Segmentation by comparison                             
+
+> Compare with the background 1
+> Current frame Background weights Relative contrast
+> bAccuracy and speed
+> SUN-SEG-Hard Dice (%)
+> 90 Parallax (ours)
+> 88.06
+> 85 SLT-Net STDDNet frame only
+> 86.91
+> per location low mid high low mid high
+> encoding relative appearance
+> Carry the reference through time 2
+> Frame 65 Frame 129 Frame 193
+> 80
+> 75
+> SALI
+> ZoomNeXt
+> MAST
+> ……PNS+
+> 70
+> write read write read write VP-SAM
+> fixed-size persistent state
+> 65
+> 020 40 60 80 100 120
+> Throughput (image/s)
+
+Figure 1. Segmentation by comparison. (Left) Background-weighted statistics express each region relative to the surrounding tissue. A persistent state extends this comparison across frames with fixed memory capacity. (Right) Accuracy and prediction speed on SUN-SEG-Hard. 
+
+cesses incoming frames sequentially and predicts a binary mask for each frame using only the current observation and a compact state summarizing past frames. Predictions must be generated causally as each frame arrives, without access to future frames or a manually supplied first-frame mask. This setting requires distinguishing subtle lesions from visu-ally similar mucosa while coping with rapid camera motion, illumination shifts, and motion blur. Existing approaches address these challenges by design-ing increasingly specialized spatial and temporal modules. Image segmentation models aggregate multi-scale features or apply context attention to resolve ambiguous bound-aries [18, 23], while video polyp segmentation methods extend these representations across frames through anchor-neighbor aggregation [16] or dynamic feature extractors [4]. In general video object segmentation, memory-based meth-ods instead maintain feature banks across time and retrieve relevant context via dense space–time matching [5, 6, 21, 25]. While these approaches explore ever more elaborate feature transformations and temporal aggregators, they largely pro-1arXiv:2612.04845v1 [cs.CV] 3 Dec 2026 cess visual features in isolation from the reference against which a lesion is judged. A polyp in video, however, can be defined by two simple relations: how it differs from surrounding tissue, and how that difference persists over time. Within a single frame, the same color or texture can characterize a lesion in one sequence and normal mucosa in another under different light-ing; surrounding background features therefore provide the necessary baseline for interpreting any candidate location. Across frames, propagating information through a compact recurrent state faces a similar calibration challenge: cam-era motion shifts spatial coordinates between observations, and dominant background responses can gradually overwrite subtle foreground cues during recurrent updates. The core problem is not to engineer more intricate feature extractors, but to make both spatial and temporal references explicit: local appearance should be measured relative to the cur-rent image’s background distribution, and temporal memory should be transported and updated without contamination from background signals. Based on this principle, we present Parallax, a streaming segmentation framework built around a Spatial Reference 
+
+and a Temporal Reference . Given an input frame, the spatial pathway extracts multi-scale features and predicts a back-ground probability map. The Spatial Reference then summa-rizes the predicted background by its whole-image mean and variance, encoding each location simply by its standardized departure from this distribution. Across frames, the Tempo-ral Reference maintains a spatially indexed, fixed-size matrix state. For each arriving frame, it transports and decays the previous state into the current coordinate system via learned local correspondences, reads out a temporal feature correc-tion, and updates the state using a Protected Delta Rule . By projecting memory queries, keys, and erase directions onto the subspace orthogonal to the current background direction, this update rule prevents dominant background responses from overwriting foreground history. The resulting tempo-ral correction is decoded by the shared mask decoder in a causal read–predict–write cycle, requiring constant memory regardless of video duration. We evaluate Parallax on SUN-SEG [16], CVC-ClinicDB [2], PolypGen [1], and Kvasir-SEG [15]. Re-markably, our single-frame variant equipped only with the Spatial Reference already outperforms existing video polyp segmentation methods that rely on temporal context. This result suggests that much of the architectural complexity in prior temporal and domain-specific designs compensates for an uncalibrated spatial representation. Enabling the Tem-poral Reference consistently improves performance further across all video subsets, reaching 88.06% Dice on SUN-SEG-Hard at 85.50 images/s, running 2× to 4× faster than recent state-of-the-art video models, while demonstrating strong generalization to unseen clinical centers on PolypGen. Our key contributions are as follows: • We propose Parallax, a novel causal streaming framework for video polyp segmentation that requires no initial mask and reformulates lesion segmentation around explicit spa-tial and temporal background comparisons rather than isolated feature extraction. • We introduce a Spatial Reference module that standard-izes local features against per-image background statistics, coupled with a persistent Temporal Reference governed by a Protected Delta Rule that transports a fixed-size as-sociative state via local correspondences and constrains memory updates to the background-orthogonal subspace. • In an extensive set of experiments across SUN-SEG, CVC-ClinicDB, PolypGen, and Kvasir-SEG, we show that Par-allax sets a new state of the art in segmentation accuracy and cross-center generalization while achieving real-time throughput with constant memory overhead. The remainder of this paper reviews related work in Sec. 2, describes Parallax in Sec. 3, presents experiments in Sec. 4, and concludes in the final section. 
+
+## 2. Related Work 
+
+Polyp Segmentation. Polyp segmentation requires distin-guishing lesions from visually similar surrounding tissue. Image-based approaches address this ambiguity through con-textual reasoning and reverse-attention refinement [9, 13, 18], with weakly supervised alternatives reducing the need for dense annotations [29]. Video methods extend this reason-ing across frames, combining observations through tem-poral attention, feature alignment, and state-space model-ing [3, 4, 14, 16]. These designs range from aggregating anchor and neighboring frames to aligning short-term obser-vations and modeling longer temporal dependencies. Com-plementary work adapts foundation models through spatio-temporal modules [10] or develops transferable representa-tions for video camouflaged object detection and general video understanding [7, 20, 23]. Together, these approaches study how spatial and temporal evidence can be represented and combined. We focus on the reference against which that evidence is interpreted. Parallax describes each location by its standardized departure from predicted background statistics and uses the corresponding background direction to constrain memory reads and updates. This connects within-frame comparison and cross-frame accumulation through a shared background reference. 
+
+Memory-based Video Segmentation. Memory-based video segmentation propagates historical information through memory retrieval and recurrent updates. STM [22] estab-lishes dense query-to-memory matching. XMem [5] intro-duces a multi-store memory architecture for long-term video segmentation, while Cutie [6] incorporates object-level repre-sentations to improve memory reading. Recent methods, in-2Image
+Encoder     
+
+> multi-scale
+> features current frame
+> frame features
+> persistent state
+> reference operations
+> Pyramid
+> Decoder
+> current-frame skips
+> features current features
+> temporal
+> modify
+> Temporal
+> Reference state update
+> next frame
+> Spatial
+> Reference Mask
+> Decoder
+> segmentation
+> protected delta State
+> St
+> State
+> St−1
+
+Figure 2. Parallax overview. Temporal Reference aligns persistent memory with the current frame and reads a residual correction. The Protected Delta Rule constrains memory reads and updates to the subspace orthogonal to the estimated background direction. Spatial Reference encodes background-relative appearance for mask prediction, while the updated state passes to the next frame. 
+
+cluding SAM 2 [25] and LiVOS [21], further explore stream-ing memory and recurrent matching. In parallel, linear atten-tion [17] and fast-weight models [27] establish fixed-size re-current associative memory, with subsequent advances such as Gated Delta Networks [30] and Gated DeltaNet-2 [11] introducing adaptive memory erasure and updates. Parallax adapts these ideas to online video polyp segmentation with-out requiring an initial object mask. Specifically, we main-tain a spatially indexed associative state that is transported through learned correspondences together with its accumu-lated spatial sampling relation. The background reference further constrains memory retrieval and updates, enabling spatially consistent temporal comparisons with memory cost independent of video duration. 
+
+## 3. Method 
+
+3.1. Overview 
+
+Parallax builds on an encoder–decoder architecture with per-sistent memory for streaming video segmentation. As shown in Fig. 2, a hierarchical image encoder and pyramid decoder first extract current-frame features and high-resolution skips. The role of Spatial Reference (Sec. 3.2) is to express lo-cal appearance relative to predicted background statistics, providing a reference for both segmentation and memory access. Temporal Reference (Sec. 3.3) then aligns the previ-ous state St−1 with the current frame and reads a residual correction. Its Protected Delta Rule projects read and update directions orthogonal to the estimated background direction and produces the next state St. For the final prediction, the shared decoder recomputes Spatial Reference on the cor-rected features and combines them with current-frame skips. Section 3.4 describes joint training and streaming inference. 
+
+3.2. Spatial Reference 
+
+Given an input frame It, a hierarchical image encoder [26] and a top-down pyramid decoder produce a feature map 
+
+Ft ∈ RH×W ×C at one-eighth of the input resolution. Be-cause a region’s appearance is easier to interpret relative Encoder  F 
+
+> Input I 1x1+GN
+
+z 
+
+> Background b
+> 01
+> Global background
+> statistics
+> μ, s, c
+> d
+> Relative
+> encoding
+
+Figure 3. Spatial Reference. Predicted background probabilities weight image-wide statistics of z. The mean μ, standard deviation 
+
+s, and support scalar c define the relative encoding d. Stronger teal indicates higher background weight. 
+
+to its surrounding tissue than in isolation, we estimate a global background distribution per frame and encode each location’s departure from it (Figure 3, omitting t in this subsection). A pointwise projection followed by group normalization maps F to a compact feature map z ∈ RH×W ×D (D = 32 ), while a parallel head predicts per-location background prob-abilities. Multiplying these probabilities by the valid-image mask yields nonnegative weights b(p) over the feature grid 
+
+Ω. Letting B = P 
+
+> p∈Ω
+
+b(p) denote the total background sup-port and π(p) = b(p)/ max( B, ϵ ) the normalized weights, we compute the background statistics via 
+
+μ = X
+
+> p∈Ω
+
+π(p) z(p),s2 = max 
+
+X
+
+> p∈Ω
+
+π(p) z(p)2 − μ2, s 2min 
+
+ ,
+
+(1) where μ ∈ RD is the shared background mean, s2 ∈ RD
+
+is the channel-wise variance, all channel operations are element-wise, and the variance floor s2min = 0 .05 limits amplification in low-variance channels. Each location p is then encoded by its standardized de-3Algorithm 1 Temporal Reference.                                                                             
+
+> Require: Video frames {It}Tt=1 ,Spatial Reference module, and
+> MaskDecoder .1: S0←0,Y ← ∅ ▷Initialize Memory State and Predictions
+> 2: for t= 1 to Tdo
+> 3: Ft, d t,(μt, s t)←SpatialRef( It)▷Extract Features and
+> Background Stats
+> 4: (Mt, ρ t)←Transport( St−1, F t, F t−1)▷Warp and decay state (Eq. 3)
+> 5: Pt←I−ntn⊤
+> t▷Build Background Projector (Eq. 4)
+> 6: qt, k t, v t←Project( dt, P t)▷Project Orthogonal Queries & Keys
+> (Eq. 5)
+> 7: ∆Ft←Read( Mt, q t, ρ t, F t)▷Read Temporal Correction (Eq. 6)
+> 8: ˆyt←MaskDecoder( Ft+ ∆ Ft)▷Predict Segmentation Mask
+> 9: St←ProtectedWrite( Mt, k t, v t, P t, F t)▷Update via
+> Protected Delta (Eq. 7)
+> 10: Y ← Y ∪ { ˆyt}▷Append frame prediction
+> 11: end for
+> 12: return Y
+
+parture from the background: 
+
+d(p) = c clip 
+
+ z(p) − μs , −κ, κ 
+
+
+
+,c = BB + γN + ϵ ,
+
+(2) where d(p) ∈ RD is the relative appearance encoding, s
+
+is the channel-wise standard deviation, N is the valid area of the feature grid, c ∈ [0 , 1) is a support scalar that at-tenuates responses when background support B is scarce, 
+
+clip( x, a, b ) clamps each component of x to [a, b ] to limit the influence of extreme standardized deviations, and κ = 5 ,
+
+γ = 0 .05 , and ϵ = 10 −4 are fixed constants. To refine the framewise prediction, a small convolutional head takes F ,
+
+d, c, and the coarse foreground probability to predict a logit residual added to the coarse segmentation. The background head is supervised during training and supplies the reference automatically at inference. 
+
+3.3. Temporal Reference 
+
+Temporal Reference propagates background-relative repre-sentations across time using a spatially indexed associative matrix state St(p) ∈ Rdk ×dv across h = 4 heads ( dk = 8 ,
+
+dv = 24 ). As summarized in Algorithm 1, each frame aligns the previous state to current coordinates, reads a temporal correction prior to mask prediction, and updates the memory afterward. To compensate for motion, learned coarse-to-fine corre-spondences search a 7 × 7 window and select up to four source locations Nt(p) with nonnegative weights at(p, j ),plus a null option for unmatched regions so that the accepted matching mass satisfies ρt(p) = P 
+
+> j∈N t(p)
+
+at(p, j ) ≤ 1.We transport and decay the previous state via 
+
+¯St(p) = X
+
+> j∈N t(p)
+
+at(p, j )St−1(j),Mt(p) = Diag( αt(p)) ¯St(p),
+
+(3) where ¯St(p) is the warped state, Mt(p) is the decayed state, 
+
+Diag( ·) forms a diagonal matrix, and αt = exp( −∆t τ t) ∈
+
+(0 , 1) dk applies key-channel decay governed by the frame interval ∆t and a positive rate τt > 0 predicted from Ft
+
+(omitting spatial indices p below). Next, we exclude the current background direction from key-space memory interactions. Projecting the standardized background mean ¯μt = μt/s t defines a unit background direction nt ∈ Rdk and its orthogonal projector Pt (high-lighted in blue): 
+
+nt = Wk ¯μt
+
+∥Wk ¯μt∥2
+
+,Pt = I − ntn⊤ 
+
+> t
+
+,
+
+(4) where Wk ∈ Rdk ×D is the learned key projection, I is the 
+
+dk × dk identity matrix, and nt = 0 when Wk ¯μt = 0 . Ap-plying Pt to bias-free linear projections yields background-orthogonal queries and keys alongside unconstrained values: 
+
+qt = ν(PtWq dt),kt = ν(PtWkdt),vt = Wv dt,
+
+(5) where qt, k t ∈ Rdk and vt ∈ Rdv are the query, key, and value vectors, Wq ∈ Rdk ×D and Wv ∈ Rdv ×D are bias-free projections, and ν(x) = x/ 
+
+q
+
+∥x∥22 + ε2 
+
+> q
+
+(εq = 0 .25 )stabilizes vector norms. Before updating memory, the current query reads from 
+
+Mt:
+
+rt = M ⊤ 
+
+> t
+
+qt,
+
+˜rt = ρt SiLU( ot) ⊙ RMSNorm( rt), (6) where rt ∈ Rdv is the raw readout, ˜rt ∈ Rdv is the gated readout, ⊙ denotes element-wise multiplication, ot ∈ Rdv
+
+is a learned gate from Ft, ρt suppresses uncertain spatial matches, and affine-free RMSNorm (εr = 10 −4) normal-izes value channels. Concatenating all heads and projecting through a zero-initialized matrix Wo gives ∆Ft, preserving the spatial prediction at initialization. The shared mask de-coder combines Ft +∆ Ft with current-frame skips to predict 
+
+ˆyt.
+
+Protected Delta Rule. Extending Gated DeltaNet-2 [11], we update memory using erase gates βt ∈ (0 , 1) dk and write gates wt ∈ (0 , 1) dv predicted from Ft. Because element-wise gating βt ⊙kt can reintroduce a background component, 4we reproject the erase direction through Pt:
+
+jt = Pt(βt ⊙ kt),et = wt ⊙ vt − M ⊤ 
+
+> t
+
+jt,St = Mt + kte⊤ 
+
+> t
+
+,
+
+(7) where jt ∈ Rdk is the background-orthogonal erase direc-tion, et ∈ Rdv is the residual error, and St ∈ Rdk ×dv is the updated state. Equivalently, 
+
+St = ( I − ktjt⊤)Mt
+
++ kt(wt ⊙ vt)⊤, (8) which decouples selective erasure along jt from value writ-ing along kt.
+
+Background invariance. Since n⊤ 
+
+> t
+
+kt = 0 , additive writes preserve the state’s response along the current background direction: 
+
+n⊤ 
+
+> t
+
+(St − Mt) = 0 . (9) Likewise, n⊤ 
+
+> t
+
+jt = 0 and n⊤ 
+
+> t
+
+qt = 0 guarantee that any background-aligned perturbation nta⊤ (a ∈ Rdv ) affects neither retrieval nor erasure: 
+
+(Mt + nta⊤)⊤qt = M ⊤ 
+
+> t
+
+qt,
+
+(Mt + nta⊤)⊤jt = M ⊤ 
+
+> t
+
+jt. (10) When dt = 0 , the bias-free projections yield qt = kt = vt =0, giving zero readout and update. 
+
+3.4. Training and Inference 
+
+We jointly optimize the image encoder with the segmenta-tion, correspondence, and memory modules. Video masks are supervised with boundary-weighted binary cross-entropy (BCE) and soft Dice loss ( Lvideo ). The spatial loss Lspatial 
+
+sums separately averaged losses on query frames and in-dependently sampled training images. Each combines re-fined, coarse, and scale-averaged intermediate predictions with weights 1, 0.5, and 0.5, together with background BCE weighted by λbg against the area-resized background mask. We additionally apply focused BCE ( Lfocus ) to the final video predictions at selected valid pixels. Selection priori-tizes spatial prediction errors, ground-truth boundaries, and uncertain spatial predictions, then fills the remaining budget with random valid pixels. Spatial predictions are detached during selection, and BCE is averaged over selected pixels within each frame and then across supervised frames. We supervise coarse and fine correspondence distribu-tions using detached encoder features. Real frame pairs use bidirectional cross-entropy with DIS correspondences [19], filtered by valid-image support and forward–backward con-sistency ( Lreal ). Synthetic pairs use affine transformations and inserted occlusions, assigning occluded and out-of-view locations to the null option ( Lsynthetic ). Fine sampling weights also receive video segmentation gradients. The overall objective is 
+
+L = Lvideo + Lspatial + λfocus Lfocus 
+
++ λreal Lreal + λsynthetic Lsynthetic , (11) where λbg , λfocus , λreal , and λsynthetic are loss-weight hy-perparameters. 
+
+Training schedule and streaming inference. Each train-ing episode supervises 16 frames after replaying 8 context frames (also sampling 0 or 32) without gradients to populate the recurrent state; image encoding is batched across frames while memory updates run sequentially. At inference, we ini-tialize S0 = 0 at each video boundary so the first frame uses the spatial prediction to populate memory without an initial mask. Subsequent frames run causally, requiring constant 
+
+O(HW h d kdv ) state storage independent of video length and at most four neighbor accesses per location. 
+
+## 4. Experiments 
+
+This section compares our method to state-of-the-art ap-proaches across multiple benchmarks to show its effec-tiveness. We evaluate Parallax on video polyp segmenta-tion using SUN-SEG [16], CVC-ClinicDB [2], and Polyp-Gen [1], and further evaluate our single-frame spatial model on Kvasir-SEG [15]. We begin with quantitative compar-isons and runtime profiling in Sec. 4.1, followed by compo-nent ablations in Sec. 4.2, resource scaling in Sec. 4.3, and qualitative results in Sec. 4.4. 
+
+Datasets. On SUN-SEG [16], the training set contains 19,544 frames from 112 colonoscopy clips, while evalua-tion is split into 17,070 Easy frames and 12,522 Hard frames across Seen and Unseen subsets. On CVC-ClinicDB [2], we randomly split the 612 annotated frames (29 disjoint sequences, IDs 0-28 ) into 367 training (17 sequences), 122 validation (IDs 1, 8, 9, 15, 21, 24 ), and 123 test frames (IDs 3, 4, 6, 18, 22, 23 ). On Polyp-Gen [1], we train on 4,313 frames from 15 polyp-containing and 13 negative-only sequences across centers C1–C5, and evaluate the full model on 432 frames from eight polyp-containing sequences at the unseen center C6. Finally, 
+
+Kvasir-SEG [15] consists of 1,000 independent still polyp images without temporal context; following the standard 900/100 training and test partition from PraNet [9], we fur-ther divide the 900 training images into 810 training and 90 validation images. 
+
+Implementation details. We describe the SUN-SEG config-uration below; settings for the other datasets are provided in Appendix A. By default, Parallax uses a Hiera-Base+ [26] encoder initialized from SAM 2.1, a 96-channel pyramid decoder, and four memory heads with key and value di-mensions of 8 and 24, respectively. The task-specific lay-ers are initialized independently and trained jointly with 5SUN-SEG-Easy SUN-SEG-Hard CVC-ClinicDB PolypGen                     
+
+> Method SαEmn ϕFwβDice SαEmn ϕFwβDice SαEmn ϕFwβDice SαEmn ϕFwβDice
+
+## • ZoomNeXt [23] 84.80 85.95 77.05 77.73 85.27 86.72 76.89 78.03 90.13 94.96 86.68 89.35 81.64 78.57 44.08 68.72 • SLT-Net [7] 87.34 91.45 81.40 82.92 87.79 92.74 80.88 83.48 88.14 94.73 84.62 87.29 79.98 78.31 41.77 65.97 • VideoMamba [20] 82.95 85.73 59.99 76.53 81.73 85.83 57.06 75.43 80.46 80.27 54.36 76.51 69.99 64.33 18.03 44.64 • WeakPolyp [29] 89.03 92.27 82.26 84.68 88.74 92.27 80.94 83.92 89.81 94.59 85.23 87.86 64.54 58.68 15.50 34.17 • PraNet [9] 87.60 91.41 80.35 82.59 88.21 92.12 80.49 83.48 90.45 94.29 84.31 89.14 79.33 77.43 41.41 66.38 • PraNetV2 [13] 87.33 90.01 80.09 81.72 87.04 90.32 79.24 81.51 82.20 86.98 59.39 83.60 79.08 77.78 40.46 65.21 • VP-SAM [10] 80.03 83.31 68.33 70.05 78.48 82.31 65.20 67.29 74.09 79.74 55.92 61.01 59.42 45.54 1.89 26.06 • PNS+ [16] 83.10 82.20 71.04 73.79 82.23 81.90 68.68 72.38 60.62 57.76 21.68 76.63 72.23 64.02 20.51 54.76 • MAST [3] 85.59 89.54 78.79 80.08 86.29 91.36 78.78 80.87 90.11 95.27 85.80 88.66 81.57 83.78 46.24 65.48 • SALI [14] 85.99 90.09 78.55 80.40 86.65 91.05 78.44 81.26 91.60 96.45 88.15 91.21 80.97 82.42 45.58 67.45 • STDDNet [4] 89.84 † 93.43 † 85.08 † 85.86 † 88.75 † 92.66 † 83.32 † 84.59 † 88.60 92.83 77.93 87.12 74.54 72.55 32.74 53.81 • Parallax  90.01 92.36 83.91 85.76 90.74 93.57 84.48 86.91 93.01 96.61 91.08 92.53 79.45 76.06 40.19 64.63 • Parallax 91.01 92.42 83.70 86.82 91.79 93.48 83.99 88.06 93.07 96.57 91.10 92.55 82.78 81.63 46.55 70.30 
+
+Table 1. SUN-SEG, CVC-ClinicDB, and PolypGen segmentation results. Method categories are indicated by • NVS, • IPS, and • VPS. †
+
+results are from the original paper [4]. 
+
+the encoder. We use AdamW with peak learning rates of 
+
+5 × 10 −6 for the encoder and 10 −4 for the remaining layers, setting λbg = λfocus = λreal = 0 .1 and λsynthetic = 0 .05 .Weight decay is 10 −2 for the spatial network and 10 −4 for the temporal modules. We use 100 warm-up updates fol-lowed by cosine decay schedule. Each update accumulates two batches of three video episodes. An episode contains 16 supervised frames, sampled at stride 1 or 2, with up to 32 preceding frames used to initialize the memory. We ad-ditionally sample four independent images per episode for spatial supervision. Inputs are resized with their aspect ratios preserved and padded to 448 × 448 . Augmentations include random crops, flips, rotations, color jitter, gamma adjust-ment, and Gaussian blur, with shared geometric transforms across each episode. Training uses one RTX 5090, bfloat16 mixed precision and group-wise gradient norm clipping at 1.0. At inference, we use FP32, process frames sequentially, and reset the state at video boundaries. 
+
+Metrics. We report structure measure ( Sα), mean enhanced-alignment measure ( Emn ϕ ), weighted F-measure ( F wβ ), and Dice as percentages. 
+
+4.1. Main Results 
+
+Video polyp segmentation. Tab. 1 compares Parallax with natural video segmentation (NVS), image polyp segmenta-tion (IPS), and video polyp segmentation (VPS) baselines. The full model achieves the highest Dice and Sα across the three benchmarks among the compared methods. On SUN-SEG, it reaches 86.82% Dice on Easy and 88.06% on Hard, exceeding WeakPolyp by 2.14 and 4.14 percentage points, respectively. The single-frame variant (Parallax ) surpasses all listed IPS and VPS baselines across all four metrics on Hard. Both variants outperform the listed baselines in Dice across the four SUN-SEG subsets (Tab. 2).      
+
+> SUN-SEG-Easy SUN-SEG-Hard
+> Method Seen Unseen Seen Unseen
+
+• WeakPolyp [29] 91.72 81.99 88.12 82.03 • SALI [14] 91.44 76.18 86.03 79.13 • STDDNet [4] 91.80 † 79.91 † 88.35 † 80.82 †
+
+• Parallax  92.44 83.20 91.18 84.99 • Parallax 92.99 84.47 91.68 86.44 
+
+Table 2. SUN-SEG subset comparison. Dice (%) on seen and unseen subsets. † denotes results from original paper [4] 
+
+On CVC-ClinicDB, the full and single-frame variants surpass SALI across all four metrics, with Dice scores of 92.55% and 92.53%, respectively. We further assess cross-center generalization on Polyp-Gen. Parallax trained on C1–C5 reaches 70.30% Dice on held-out center C6, exceeding ZoomNeXt, SALI, and its single-frame variant by 1.58, 2.85, and 5.67 percentage points, respectively. It also leads the compared methods in Sα (82.78%) and F wβ (46.55%). 
+
+Single-frame segmentation. Because Kvasir-SEG contains static, unordered images without temporal information, we evaluate our single-frame variant (Parallax ) on this bench-mark. Despite not using recurrent temporal memory, Tab. 3 shows that Parallax achieves the highest accuracy among all baselines across every metric, reaching 91.49% Dice (+0.52 points over WeakPolyp) and 92.65% Sα.
+
+Inference efficiency. Tab. 4 reports throughput on an RTX 5090 at batch size 1. With Hiera-Base+ (70.33M parame-ters) on consecutive 448 × 448 frames, Parallax operates at 85.50 image/s, which is 5.3 × faster than SLT-Net (16.27 image/s) and 3.8 × faster than SALI (22.37 image/s). Swap-ping to a PVTv2-B2 backbone at the same resolution reaches 90.77 image/s with 26.49M parameters, outperforming all compared baselines in speed. 6Method Sα Emn ϕ F wβ Dice ZoomNeXt [23] 87.47 90.27 78.86 85.03 PraNet [9] 88.87 91.28 81.59 86.15 PraNetV2 [13] 89.37 91.83 84.53 86.95 Polyp-PVT [8] 87.40 90.26 81.21 84.52 G-CASCADE [24] 88.35 91.63 83.78 85.95 WeakPolyp [29] 91.73 94.60 88.64 90.97      
+
+> Parallax 92.65 94.78 89.65 91.49
+
+Table 3. Kvasir-SEG segmentation results.                               
+
+> method backbone #param image/s SLT-Net [7] PVTv2-B5 164.69M 16.27 ZoomNeXt [23] PVTv2-B2 28.18M 43.90 PNS+ [16] Res2Net-50 26.87M 67.79 MAST [3] PVTv2-B2 26.20M 56.74 SALI [14] PVTv2-B5 82.76M 22.37 VP-SAM [10] ViT-B 145.50M 44.48 STDDNet [4] PVTv2-B2 29.67M 47.21
+> Parallax PVTv2-B2 26.49M 90.77 Parallax Hiera-Base+ 70.33M 85.50
+
+Table 4. Efficiency comparison on an RTX 5090.                     
+
+> SUN-SEG-Hard Throughput Setting Dice image/s
+> Hiera-Base+ Baseline 82.67 116.4
+> a. add Spatial Reference 86.91 104.8 b. add Temporal Reference (GDN2) 87.27 86.8 c. replace GDN2 with Protected Delta 88.06 85.5
+
+Table 5. Building Parallax. Starting from a plain framewise encoder–decoder baseline, progressively adding Spatial Reference, Temporal Reference, and the Protected Delta rule steadily improves accuracy with minimal runtime overhead. We report Dice (%) on SUN-SEG-Hard and FP32 inference speed (image/s) on an RTX 5090. Our final model is shaded in gray . 
+
+4.2. Ablation Studies 
+
+We conduct ablation studies on SUN-SEG to validate our architectural components, backbone selection, supervision objectives, and history horizon. 
+
+Component roadmap. Tab. 5 breaks down the progres-sive gains from a plain framewise baseline to the full Par-allax model on SUN-SEG-Hard. Adding Spatial Reference 
+
+yields the largest single improvement of +4.24 percentage points (from 82.67% to 86.91% Dice) at 104.8 image/s, con-firming the benefit of normalizing local appearance against per-frame background statistics. Incorporating Temporal Reference with standard GDN2 updates lifts Dice to 87.27%, while replacing GDN2 with our Protected Delta rule reaches 88.06% (+0.79 points) at virtually identical speed (85.5 vs. 86.8 image/s), showing that background-orthogonal protec-tion prevents memory contamination with negligible over-head. 0 0.2 0.4 012    
+
+> Dice decrease (pp)
+> Contrast
+> Vanilla GDN2 Protected Delta
+> 00.2 0.4
+> Brightness
+> 00.2 0.4
+> Both
+
+Figure 4. Sensitivity to historical background perturbations. 
+
+The horizontal axis shows perturbation strength s. Dice decrease is measured relative to clean inputs in percentage points (lower is better). 
+
+Sensitivity to historical background perturbations. We compare Vanilla GDN2 and Protected Delta on the SUN-SEG Hard-Unseen subset. We perturb the brightness and contrast of background pixels in preceding frames while keeping the current frame unchanged. As shown in Fig. 4, 
+
+Protected Delta yields a smaller mean Dice drop across all three perturbation types. At s = 0 .4, the combined perturbation reduces Dice by 0.80 percentage points with Protected Delta and 1.32 points with Vanilla GDN2. 
+
+Training supervision. Tab. 6a isolates each auxiliary ob-jective on SUN-SEG-Hard. Removing explicit background supervision ( Lbg ) causes the largest drop (-0.94 points, from 88.06% to 87.12%), as it weakens both the spatial standard-ization baseline and the orthogonal background projector. Disabling both correspondence losses ( Lsyn and Lreal ) low-ers Dice to 87.41% (-0.65 points), whereas retaining either real DIS correspondences (87.68%) or synthetic occlusion matching (87.73%) partially recovers accuracy, confirming their complementary roles. 
+
+History horizon. Tab. 6b evaluates test-time truncation of the recurrent state window on SUN-SEG-Hard. Accu-racy scales monotonically with history length from frame-only inference (86.97% at 0 frames) to 87.32% at 8 frames and 87.79% at 16 frames, while a 32-frame window (88.01%) nearly recovers full-sequence streaming perfor-mance (88.06%). 
+
+Backbone choice and transferability. Tab. 6c compares five encoders under the same training schedule. ResNet-50 [12] is fastest (141.9 images/s), with Dice scores of 82.80% on Easy and 83.24% on Hard. Hiera-Small [26] closely matches PVTv2-B2 [28] in Dice at 23% higher throughput. Hiera-Base+ [26] achieves the highest Dice on both subsets at 1.75 × the throughput of PVTv2-B5. Though our PVTv2 variant performs well, for streaming, we favor Hiera-Base+ because it further improves Dice on both sub-sets and delivers 1.75 × the throughput of PVTv2-B5. 
+
+7w. Lbg w. Lsyn w. Lreal Dice 
+
+✗ ✓ ✓ 87.12 
+
+✓ ✗ ✗ 87.41 
+
+✓ ✗ ✓ 87.68 
+
+✓ ✓ ✗ 87.73 
+
+✓ ✓ ✓ 88.06 
+
+(a) Training supervision. Role of auxiliary loss terms. history Dice 0 (image) 86.97 8 87.32 16 87.79 32 88.01 all 88.06 
+
+(b) History horizon. Inference window length. backbone Easy Hard image/s ResNet-50 82.8 83.24 141.9 
+
+PVTv2-B2 85.79 86.84 90.8 PVTv2-B5 86.33 86.89 48.9 Hiera-Small 85.74 86.56 112.1 
+
+Hiera-Base+ 86.82 88.06 85.5 (c) Backbone transfer. Dice and speed on SUN-SEG. 
+
+Table 6. Ablations on SUN-SEG. We analyze (a) auxiliary supervision losses on SUN-SEG-Hard, (b) available history length at inference on SUN-SEG-Hard, and (c) transferability across encoder architectures on SUN-SEG-Easy and SUN-SEG-Hard. Default settings are shaded in gray. 0 1 2 3 4 8 16 32        
+
+> History length (frames)
+> 128 256 512 1024 2048
+> Peak memory (MiB)  PNS+ SALI STDDNet Temporal Reference
+> 01234816 32
+> History length (frames)
+> 816 32 64
+> Latency (ms/frame)
+
+(a) GPU memory 0 1 2 3 4 8 16 32         
+
+> History length (frames)
+> 128 256 512 1024 2048
+> Peak memory (MiB)  PNS+ SALI STDDNet Temporal Reference
+> 01234816 32
+> History length (frames)
+> 816 32 64
+> Latency (ms/frame)
+
+(b) Inference latency 
+
+Figure 5. Temporal scaling using shared PVTv2-B2 encoder. 
+
+4.3. Temporal Scaling 
+
+We finally evaluate how temporal inference scales with his-tory length. To ensure a fair comparison, we attach temporal modules from PNS+, SALI and STDDNet, together with our Temporal Reference, to a shared PVTv2-B2 backbone. All models are profiled on synthetic 352 × 352 inputs at batch size 1 in FP32 on an RTX 5090, measuring the shared encoder and temporal operations while excluding final seg-mentation heads. As shown in Fig. 5, enlarging the temporal window or memory bank steadily increases both memory consumption and latency for prior modules. In contrast, Temporal Reference maintains a constant peak memory and nearly flat per-frame latency by propagating a fixed-size recurrent state. 
+
+4.4. Qualitative Results 
+
+Mask quality. We present a qualitative comparison with com-peting methods on challenging SUN-SEG Hard-Unseen clips in Fig. 6. While prior IPS and VPS baselines frequently pro-duce false-positive activations on specular mucosal reflec-tions and background folds or lose target boundaries under rapid camera motion, Parallax suppresses background dis-tractors and preserves complete polyp masks across frames. 
+
+Feature separation and foreground recovery. We exam-ine how spatial and temporal references change the represen-tation of foreground tissue. In Fig. 7, we visualize decoder features sampled across all 8,640 frames of SUN-SEG Hard-Unseen, comparing an encoder–decoder baseline, the spatial-reference model, and the full model. We sample matched Input GT Parallax WeakPolyp PraNet ZoomNeXt STDDNet   
+
+> Overlap with GT Overprediction Underprediction
+
+Figure 6. Qualitative comparison on SUN-SEG Hard-Unseen. 
+
+Green marks correctly segmented polyp pixels; red and yellow mark over- and under-segmentation, respectively. PC1 PC2   
+
+> Baseline
+> Background Foreground PC1 PC2
+> + Spatial
+> Background Foreground Spatial recovery PC1 PC2
+> + Temporal
+> Background Foreground Spatial recovery Temporal recovery
+
+Figure 7. Feature separation and foreground recovery. PCA of matched decoder features across SUN-SEG Hard-Unseen. Gray denotes background; foreground points are green, with spatial and additional temporal recoveries highlighted in orange and red. 
+
+spatial locations and use a shared PCA projection after align-ing the independently learned features. The spatial-reference model shows stronger foreground–background separation than the baseline. Orange points mark foreground locations missed by the baseline but recovered by the spatial predic-tion. Temporal inference recovers additional locations that remain missed by the spatial prediction, highlighted in red. 
+
+## 5. Conclusion 
+
+We have presented Parallax, a clean and fast framework for streaming video polyp segmentation. Our model is simple to construct, operates causally with constant memory, and 8is trained jointly end-to-end. Of particular note, the single-frame baseline equipped only with our Spatial Reference already outperforms prior multi-frame video methods on SUN-SEG and CVC-ClinicDB, while Temporal Reference further recovers missed foreground regions and improves generalization, particularly on the held-out PolypGen cen-ter. Our Protected Delta rule prevents background signals from corrupting temporal memory over long sequences, im-proving robustness to background appearance changes. By carrying recurrent state across the entire sequence with fixed per-frame memory and compute, Parallax pushes the state-of-the-art in online polyp segmentation while running at 85.5 images/s, making it well suited for real-time clinical endoscopy. 
+
+## References 
+
+[1] Sharib Ali, Debesh Jha, Noha Ghatwary, Stefano Realdon, Renato Cannizzaro, Osama E Salem, Dominique Lamarque, Christian Daul, Michael A Riegler, Kim V Anonsen, et al. A multi-centre polyp detection and segmentation dataset for generalisability assessment. Scientific Data , 10(1):75, 2023. [2] Jorge Bernal, F Javier Sánchez, Gloria Fernández-Esparrach, Debora Gil, Cristina Rodríguez, and Fernando Vilariño. Wm-dova maps for accurate polyp highlighting in colonoscopy: Validation vs. saliency maps from physicians. Computerized medical imaging and graphics , 43:99–111, 2015. [3] Geng Chen, Junqing Yang, Xiaozhou Pu, Ge-Peng Ji, Huan Xiong, Yongsheng Pan, Hengfei Cui, and Yong Xia. Mast: Video polyp segmentation with a mixture-attention siamese transformer. arXiv preprint arXiv:2401.12439 , 2024. [4] Guilian Chen, Huisi Wu, and Jing Qin. STDDNet: Harness-ing mamba for video polyp segmentation via spatial-aligned temporal modeling and discriminative dynamic representa-tion learning. In Proceedings of the IEEE/CVF International Conference on Computer Vision , pages 21364–21373, 2025. [5] Ho Kei Cheng and Alexander G. Schwing. XMem: Long-term video object segmentation with an atkinson-shiffrin memory model. In European Conference on Computer Vision ,2022. [6] Ho Kei Cheng, Seoung Wug Oh, Brian Price, Joon-Young Lee, and Alexander Schwing. Putting the object back into video object segmentation. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition ,pages 3151–3161, 2024. [7] Xuelian Cheng, Huan Xiong, Deng-Ping Fan, Yiran Zhong, Mehrtash Harandi, Tom Drummond, and Zongyuan Ge. Im-plicit motion handling for video camouflaged object detection. In 2022 IEEE/CVF Conference on Computer Vision and Pat-tern Recognition (CVPR) , pages 13854–13863. IEEE, 2022. [8] Bo Dong, Wenhai Wang, Deng-Ping Fan, Jinpeng Li, Huazhu Fu, and Ling Shao. Polyp-pvt: Polyp segmentation with pyra-mid vision transformers. arXiv preprint arXiv:2108.06932 ,2021. [9] Deng-Ping Fan, Ge-Peng Ji, Tao Zhou, Geng Chen, Huazhu Fu, Jianbing Shen, and Ling Shao. Pranet: Parallel reverse at-tention network for polyp segmentation. In International con-ference on medical image computing and computer-assisted intervention , pages 263–273. Springer, 2020. [10] Zhixue Fang, Yuzhi Liu, Huisi Wu, and Jin Qin. Vp-sam: Taming segment anything model for video polyp segmenta-tion via disentanglement and spatio-temporal side network. In European conference on computer vision , pages 367–383. Springer, 2024. [11] Ali Hatamizadeh, Yejin Choi, and Jan Kautz. Gated deltanet-2: Decoupling erase and write in linear attention. arXiv preprint arXiv:2605.22791 , 2026. [12] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Deep residual learning for image recognition. In Proceed-ings of the IEEE conference on computer vision and pattern recognition , pages 770–778, 2016. [13] Bo-Cheng Hu, Ge-Peng Ji, Dian Shao, and Deng-Ping Fan. Pranet-v2: Dual-supervised reverse attention for medical im-age segmentation. Computational Visual Media , 2026. [14] Qiang Hu, Zhenyu Yi, Ying Zhou, Fang Peng, Mei Liu, Qiang Li, and Zhiwei Wang. Sali: Short-term alignment and long-term interaction network for colonoscopy video polyp seg-mentation. In International Conference on Medical Image Computing and Computer-Assisted Intervention , pages 531– 541. Springer, 2024. [15] Debesh Jha, Pia H Smedsrud, Michael A Riegler, Pål Halvorsen, Thomas De Lange, Dag Johansen, and Håvard D Johansen. Kvasir-seg: A segmented polyp dataset. In Inter-national conference on multimedia modeling , pages 451–462. Springer, 2019. [16] Ge-Peng Ji, Guobao Xiao, Yu-Cheng Chou, Deng-Ping Fan, Kai Zhao, Geng Chen, and Luc Van Gool. Video polyp seg-mentation: A deep learning perspective. Machine Intelligence Research , 19(6):531–549, 2022. [17] Angelos Katharopoulos, Apoorv Vyas, Nikolaos Pappas, and François Fleuret. Transformers are rnns: Fast autoregressive transformers with linear attention. In International conference on machine learning , pages 5156–5165. PMLR, 2020. [18] Taehun Kim, Hyemin Lee, and Daijin Kim. UACANet: Un-certainty augmented context attention for polyp segmentation. In Proceedings of the ACM International Conference on Mul-timedia , pages 2167–2175, 2021. [19] Till Kroeger, Radu Timofte, Dengxin Dai, and Luc Van Gool. Fast optical flow using dense inverse search. In European Conference on Computer Vision , 2016. [20] Kunchang Li, Xinhao Li, Yi Wang, Yinan He, Yali Wang, Limin Wang, and Yu Qiao. Videomamba: State space model for efficient video understanding. In European conference on computer vision , pages 237–255. Springer, 2024. [21] Qin Liu, Jianfeng Wang, Zhengyuan Yang, Linjie Li, Kevin Lin, Marc Niethammer, and Lijuan Wang. Livos: Light video object segmentation with gated linear matching. In 
+
+2025 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 8668–8678. IEEE, 2025. [22] Seoung Wug Oh, Joon-Young Lee, Ning Xu, and Seon Joo Kim. Video object segmentation using space-time memory networks. In 2019 IEEE/CVF International Conference on Computer Vision (ICCV) , pages 9225–9234. IEEE, 2019. [23] Youwei Pang, Xiaoqi Zhao, Tian-Zhu Xiang, Lihe Zhang, and Huchuan Lu. Zoomnext: A unified collaborative pyramid 
+
+9network for camouflaged object detection. IEEE transactions on pattern analysis and machine intelligence , 46(12):9205– 9220, 2024. [24] Md Mostafijur Rahman and Radu Marculescu. G-cascade: Ef-ficient cascaded graph convolutional decoding for 2d medical image segmentation. In 2024 IEEE/CVF Winter Conference on Applications of Computer Vision (WACV) , pages 7713– 7722. IEEE, 2024. [25] Nikhila Ravi, Valentin Gabeur, Yuan-Ting Hu, Ronghang Hu, Chaitanya Ryali, Tengyu Ma, Haitham Khedr, Roman Rädle, Chloe Rolland, Laura Gustafson, et al. Sam 2: Segment anything in images and videos. In International Conference on Learning Representations , pages 28085–28128, 2025. [26] Chaitanya Ryali, Yuan-Ting Hu, Daniel Bolya, Chen Wei, Haoqi Fan, Po-Yao Huang, Vaibhav Aggarwal, Arkabandhu Chowdhury, Omid Poursaeed, Judy Hoffman, et al. Hi-era: A hierarchical vision transformer without the bells-and-whistles. In International conference on machine learning ,pages 29441–29454. PMLR, 2023. [27] Imanol Schlag, Kazuki Irie, and Jürgen Schmidhuber. Linear transformers are secretly fast weight programmers. In Inter-national conference on machine learning , pages 9355–9366. PMLR, 2021. [28] Wenhai Wang, Enze Xie, Xiang Li, Deng-Ping Fan, Kaitao Song, Ding Liang, Tong Lu, Ping Luo, and Ling Shao. PVT v2: Improved baselines with pyramid vision transformer. 
+
+Computational Visual Media , 8:415–424, 2022. [29] Jun Wei, Yiwen Hu, Shuguang Cui, S Kevin Zhou, and Zhen Li. Weakpolyp: You only look bounding box for polyp seg-mentation. In International conference on medical image computing and computer-assisted intervention , pages 757– 766. Springer, 2023. [30] Songlin Yang, Jan Kautz, and Ali Hatamizadeh. Gated delta networks: Improving mamba2 with delta rule. In Interna-tional Conference on Learning Representations , pages 29687– 29707, 2025. 
+
+10 A. Implementation Details 
+
+Architecture and initialization. We encode each frame with Hiera [26] and decode its feature pyramid to a 96-channel grid at one-eighth resolution. Spatial Reference estimates 32-channel background statistics on this grid. Temporal Reference maintains four memory heads per location, each with an 8-dimensional key and a 24-dimensional value. We estimate the current-frame reference before reading memory. The readout corrects the frame features, which are decoded with the shared spatial path and current-frame skips. 
+
+Video training. An episode consists of a history prefix fol-lowed by supervised query frames. We replay the prefix to initialize memory before supervising the queries. Table 7 gives the settings for the full models. We use AdamW, linear warmup followed by cosine decay, bfloat16 autocasting, and gradient clipping at norm 1. We normalize RGB channels with ImageNet statistics. SUN-SEG frames retain their as-pect ratio and are padded to the input canvas; CVC-ClinicDB and PolypGen frames are resized to a square.                                  
+
+> SUN-SEG CVC PolypGen Hiera encoder Base+ Small Small Input side (pixels) 448 352 448 Query frames 16 48Prefix lengths 0/8/32 0/4/8 0/4/12 Episodes per update 622Peak encoder LR 5×10 −63×10 −63×10 −6
+> Peak spatial-head LR 10 −410 −410 −4
+> Peak temporal LR 10 −410 −410 −4
+> Warmup updates 100 46 150 Schedule length (updates) 6,120 1,380 8,100
+> Table 7. Video training settings.
+
+Supervision. On SUN-SEG, the spatial loss supervises query frames and four independently sampled images per episode. We weight refined, coarse, and scale-averaged inter-mediate mask losses by 1, 0.5, and 0.5. Background BCE has weight 0.1; real and synthetic correspondence losses have weights 0.1 and 0.05. Focused BCE on the final video logits has weight 0.1. Of the 1,024 sampled valid locations per query, we allocate 30% to spatial errors, 25% to boundaries, and 25% to uncertain predictions, filling unused slots at ran-dom. The spatial prediction used for selection is detached. On CVC-ClinicDB and PolypGen we use weighted IoU in the segmentation loss and omit focused BCE. PolypGen adds foreground-only BCE with weight 0.15. We target positive and empty frames in a 3:1 ratio and sample feasible strides from {1, 2, 4, 8} with relative weights {0.4, 0.3, 0.2, 0.1}.
+
+Partitions. SUN-SEG provides four evaluation subsets [16]. For CVC-ClinicDB [2], we keep entire video groups together. Using zero-based sequence IDs, validation uses 1, 8, 9, 15, 21, 24 (122 frames), and reporting uses 3, 4, 6, 18, 22, 23 (123 frames). The remaining 17 groups sup-ply 367 training frames. For PolypGen [1], we train on C1–C5 and report on eight C6 sequences (324 positive and 108 empty frames). 
+
+Inference and scoring. We reset memory at each video boundary and otherwise carry it forward one frame at a time. For Dice, we restore FP32 logits to the annotation resolution, apply sigmoid, and threshold at 0.5. We average over all frames, including the first frame and frames with empty masks. An empty prediction against an empty annotation scores one. For pooled SUN-SEG results, every frame has equal weight, irrespective of its subset. For the separate Kvasir-SEG [15] single-frame evaluation, we select the model on 90 validation images and report results on 100 test images. 
+
+Throughput. We time our backbone and module variants on one RTX 5090 with GPU-resident 448 × 448 RGB inputs, batch size one, and FP32 with TF32 disabled. Each of five rounds starts with a fresh recurrent state and includes 40 warmup frames followed by 100 synchronized, timed frames. We report the median throughput across rounds. 11 B. SUN-SEG Results by Official Subset 
+
+Table 8 separates the Seen and Unseen components of SUN-SEG-Easy and SUN-SEG-Hard. Each row reports one method across all four subsets. We report our evaluations of the reproduced methods, except for the daggered STDDNet row, taken from Tables 2 and 3 of its supplement [4] (PVTv2-B2). Our SLT-Net reproduction uses PVTv2-B2 [28] and its two-stage inference procedure, which can use future frames. 
+
+Method Easy-Seen Easy-Unseen 
+
+Sα Emn ϕ F wβ Dice Sα Emn ϕ F wβ Dice ZoomNeXt [23] 93.46 95.68 89.98 91.07 81.49 82.23 72.11 72.64 SLT-Net [7] 93.55 96.83 89.98 91.63 84.97 89.40 78.13 79.59 VideoMamba [20] 87.11 90.58 63.99 85.16 81.36 83.87 58.46 73.24 WeakPolyp [29] 93.73 96.66 89.44 91.72 87.24 90.59 79.52 81.99 PraNet [9] 93.99 96.83 89.85 92.09 85.16 89.34 76.73 78.96 PraNetV2 [13] 92.84 95.89 88.63 90.36 85.22 87.75 76.83 78.42 VP-SAM [10] 90.61 93.73 84.61 86.56 75.99 79.33 62.11 63.74 PNS+ [16] 92.57 93.34 85.13 88.80 79.49 77.95 65.66 68.05 MAST [3] 93.33 96.58 89.69 91.11 82.64 86.85 74.63 75.86 SALI [14] 93.52 96.71 89.92 91.44 83.11 87.55 74.21 76.18 STDDNet † [4] 94.12 96.93 91.22 91.80 85.56 89.92 78.93 79.91 
+
+Parallax  94.43 96.63 90.59 92.44 88.32 90.73 81.35 83.20 
+
+Parallax 95.00 96.50 89.69 92.99 89.49 90.86 81.41 84.47 
+
+Method Hard-Seen Hard-Unseen 
+
+Sα Emn ϕ F wβ Dice Sα Emn ϕ F wβ Dice ZoomNeXt [23] 90.86 93.98 86.52 87.84 82.76 83.46 72.57 73.62 SLT-Net [7] 90.47 95.03 85.58 87.87 86.58 91.70 78.77 81.50 VideoMamba [20] 83.36 87.38 57.59 78.72 81.00 85.13 56.82 73.94 WeakPolyp [29] 91.38 94.74 85.81 88.12 87.55 91.16 78.75 82.03 PraNet [9] 92.16 95.63 87.11 89.55 86.44 90.54 77.51 80.75 PraNetV2 [13] 91.99 95.63 86.88 89.26 84.82 87.94 75.80 78.02 VP-SAM [10] 85.63 89.69 77.75 79.64 75.27 78.99 59.56 61.74 PNS+ [16] 88.56 89.75 78.93 83.20 79.39 78.38 64.08 67.53 MAST [3] 89.87 94.33 85.14 86.97 84.68 90.02 75.93 78.12 SALI [14] 89.42 93.28 83.71 86.03 85.40 90.05 76.07 79.13 STDDNet † [4] 91.22 94.81 87.31 88.35 86.27 90.51 79.33 80.82 
+
+Parallax  93.46 96.20 89.20 91.18 89.52 92.38 82.36 84.99 
+
+Parallax 94.21 95.84 88.03 91.68 90.70 92.42 82.18 86.44 
+
+Table 8. Segmentation results on the four official SUN-SEG subsets (%). denotes our single-frame model; † denotes published results. 
+
+12

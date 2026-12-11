@@ -1,0 +1,2049 @@
+PhyRef: Referring to Interactive Objects Following Specific Physics Laws in
+Videos
+Zhimo Li1, Zongjian Wu1, Lei Zhang1,†
+1School of Microelectronics and Communication Engineering, Chongqing University
+Chongqing 400044, China
+{202512131188, zongjianwu}@stu.cqu.edu.cn
+leizhang@cqu.edu.cn
+Abstract
+Referring video object segmentation (RVOS) aims to seg-
+ment objects in videos based on a referring expression.
+Although recent benchmarks cover referring cues ranging
+from appearance and motion to state changes, interaction
+roles, and temporal order, they pay limited attention to iden-
+tify or refer objects in videos complying with specific phys-
+ical effects. To address this gap, we introduce PhyRef, an
+RVOS benchmark referring to interactive objects following
+specific physical laws such as collisions, elastic recoil, and
+buoyancy, etc. In evaluation, since all-frame J&F may re-
+ward persistently empty predictions, whereas target-present
+J&F overlooks false positives in target-absent scenarios,
+we introduce Localization-Guided J&F (LG-J&F) metric,
+which assigns each correct empty mask the target-present
+score.
+Finally, to address the difficulty faced by Multi-
+modal Large Language Models (MLLMs) in interpreting
+and identifying objects with specific physical interactions,
+we propose Patchwise Temporal-Mean Reference (PTMR),
+a training-free inference strategy. PTMR constructs a vi-
+sual reference by blending patch features with per-location
+temporal means and contrasts the MLLM’s predictions un-
+der the original and reference representations at each gen-
+eration step. Experiments on PhyRef show that PTMR en-
+hances MLLMs’ understanding of physical interactions and
+improves their RVOS performance, paving the way for fur-
+ther research on Physics-centric RVOS.
+1. Introduction
+Referring video object segmentation (RVOS) aims to seg-
+ment the objects in a video that correspond to a given refer-
+ring expression. Previous studies have focused on ground-
+ing descriptions ranging from the appearance and actions of
+individual objects [6, 7, 13, 17, 22, 26, 29, 30] to the shared
+†Corresponding author.
+t
+1 “a blue unit of the toy train”
+2 “a white unit of the toy train”
+(a) Category and Appearance Cues
+t
+3 “the baseball player swings the bat without respite.”
+4 “the baseball player first swings a bat to hit the ball, then
+kneels on the grass.”
+(b) State Change and Action Sequence Cues
+5 “object continues forward through inertia”
+6 “object struck by the ball, losing its forward motion”
+7 “object directly strikes the seat carrying a pillow”
+t
+(c) Physical Interaction Cues
+1
+2
+1
+2
+3
+4
+3
+4
+5
+6
+7
+5
+6
+7
+Figure 1. Examples of common and physical referring cues. In
+each row, matching circled numbers link each phrase to its target
+mask in the first and last frames shown. (a) Color distinguishes
+the toy train’s blue unit ①from its white unit ②. (b) One baseball
+player ③keeps swinging the bat, while the other ④swings and
+then kneels on the grass. (c) The ball ⑦strikes the moving seat ⑥.
+The seat slows on impact, while the pillow ⑤continues forward
+through inertia.
+motion of multiple objects [10, 11, 18, 23]. Recent bench-
+marks [9, 16, 19] have extended the scope of referring ex-
+pressions to include changes of state, interaction roles, and
+the order of events. These developments reflect a growing
+1
+arXiv:2612.11192v1  [cs.CV]  7 Dec 2026
+
+
+Table 1. Comparison of existing RVOS datasets and PhyRef. PhyRef uses physical cues to distinguish the referred objects from other
+participants in the same physical interaction. Compared with most other datasets in the table, PhyRef has longer expressions on average,
+more annotated object instances, and a higher proportion of multi-target expressions.
+Dataset statistics
+Referring cues in the annotation protocol
+Video
+Referring
+Avg.
+Object
+Multi-target Category or
+Motion
+State
+Interaction Temporal
+Physical
+Dataset
+clips
+expressions
+words
+instances
+(%)
+appearance
+patterns
+changes
+roles
+order
+cues
+Refer-YouTube-VOS [26]
+3,978
+15,009
+10.0
+7,451
+0.00
+Ref-DAVIS17 [17]
+90
+820
+6.2
+205
+0.00
+ReVOS [31]
+998
+20,071
+11.5
+3,555
+10.18
+A2D-Sentences [13]
+3,782
+6,656
+6.9
+4,825
+0.00
+ReasonVOS [5]
+91
+458
+14.1
+105
+0.00
+ViCaS [2]
+20,416
+59,436
+13.3
+65,588
+7.15
+MeViS v2 [11]
+2,006
+33,072
+7.0
+8,171
+24.27
+InterRVOS-127K [16]
+8,738
+127,236
+14.1
+35,247
+7.58
+GroundMoRe [9]
+1,715
+7,577
+12.9
+3,942
+0.04
+Long-RVOS [19]
+2,193
+24,689
+14.8
+6,703
+0.00
+PhyRef (Ours)
+14,010
+23,318
+26.3
+30,494
+18.44
+emphasis on the temporal structure of events, as differences
+in the timing or sequence of actions can distinguish partici-
+pants whose behavior is otherwise similar.
+However, these benchmarks pay less attention to refer-
+ring cues in specific physics laws, which describe physi-
+cal interactions and their effects on objects. In the Ref-
+DAVIS17 [17] example in Fig. 1(a), color alone distin-
+guishes the two units of a toy train: one is blue and the
+other is white. Referring expressions can also distinguish
+people or animals by the sequence of actions they perform,
+as in the Long-RVOS [19] example in Fig. 1(b), where both
+players swing a bat but only one then kneels on the grass. In
+contrast, referring expressions for physical interactions of-
+ten need to go beyond appearance and action to describe the
+underlying cause. As shown in Fig. 1(c), the expressions
+identify the ball by the impact it delivers to the seat and
+distinguish the seat from the pillow by their responses to
+that impact. Although the seat and pillow initially move to-
+gether, we can select the seat when the expression describes
+slowing on impact and the pillow when it describes contin-
+ued motion through inertia.
+To systematically evaluate RVOS models on such ex-
+pressions across a range of physical events, we present
+PhyRef, an RVOS benchmark of 14,010 videos with veri-
+fied target annotations for 23,318 referring expressions. Ex-
+isting benchmarks distinguish targets mainly by category,
+appearance, or motion patterns [2, 5, 13, 17, 26, 31]. For
+example, MeViS v2 [11] uses motion patterns to distinguish
+objects of similar appearance or to identify several objects
+that move alike. Beyond these cues, InterRVOS-127K [16]
+introduces interaction roles as an additional referring cue.
+Long-RVOS [19] and GroundMoRe [9] also use interaction
+roles and further incorporate state changes and event or-
+der, respectively. Compared with the other benchmarks in
+Table 1, PhyRef uses descriptions of physical interactions
+as its primary referring cues to distinguish participants by
+the changes they cause or undergo, enabling evaluation of
+whether a model identifies the intended participant or all ob-
+jects that share the specified outcome, and it has the longest
+expressions on average and the second-highest proportion
+of multi-target expressions.
+Furthermore, a PhyRef video may begin before the re-
+ferred object appears or continue after it disappears, and we
+retain these target-absent frames in PhyRef because they
+can still capture how other objects respond to the same
+physical interaction. The conventional all-frame J&F met-
+ric gives full credit for each correct empty mask, so an
+always-empty prediction can score highly if the target is
+absent for most video frames. Although target-present J&F
+gives this prediction a zero score since it averages region
+overlap and boundary accuracy only over frames contain-
+ing a referred object, it does not reward correct predic-
+tions for target absence. Two methods with identical pre-
+dictions on target-present frames therefore receive the same
+score, even if one correctly predicts empty masks after the
+target disappears and the other continues to segment an-
+other participant. To account for both situations, we intro-
+duce Localization-Guided J&F (i.e., LG-J&F) and report it
+alongside all-frame J&F. LG-J&F uses target-present J&F
+as its starting score and penalizes false positives when no
+referred object is visible.
+To
+improve
+the
+physical
+event
+understanding
+of
+MLLMs, we propose Patchwise Temporal-Mean Refer-
+ence (PTMR), a training-free inference strategy that con-
+structs a reference representation from video features. In
+the RVOS pipeline, MLLMs provide bounding boxes to
+guide video segmentation. Our key insight is that MLLMs
+frequently produce contradictory descriptions or select the
+object with the opposite behavior due to the video fea-
+tures lack sufficient temporal information. That is, using
+2
+
+
+fewer input frames or a weaker cross-frame video encoder
+leads a degradation in understanding complex and long
+scenes.
+To improve MLLMs without additional training
+costs, PTMR uses the difference between the response dis-
+tributions elicited by the original and reference video fea-
+tures for the same physical referring query to correct the
+video interpretation by MLLMs at inference time, thereby
+achieving a performance gain on PhyRef.
+Our main contributions are summarized as follows:
+• PhyRef benchmark.
+We propose PhyRef, an RVOS
+benchmark with complex visual and physical interaction
+scenarios, pushing RVOS towards physics-centric refer-
+ring video object segmentation (P-RVOS).
+• Localization-Guided J&F Metric. We introduce a full-
+video RVOS metric that evaluates how well a model seg-
+ments visible targets and avoids false positives when they
+are absent.
+• Patchwise Temporal-Mean Reference (PTMR). We
+propose a training-free inference strategy that improves
+physical events understanding by contrasting the response
+distributions produced by an MLLM between the original
+and reference video features.
+2. Related Works
+2.1. Conventional RVOS Benchmarks
+Resolving a referring expression in a video requires dis-
+tinguishing the target from other objects that could match
+the description. A2D-Sentences [13] uses actor and action
+descriptions, while Ref-DAVIS17 [17] and Refer-YouTube-
+VOS [26] use object descriptions. Bellver et al. [6] found
+that category alone identified many targets in their DAVIS
+and A2D samples. MeViS [10] and MeViS v2 [11] use mo-
+tion to distinguish similar-looking objects or identify groups
+that move alike, while Long-RVOS [19] uses action tim-
+ing. ReVOS [31] includes explicit descriptions and implicit
+queries, ReasonVOS [5] includes reasoning instructions for
+individual objects, and ViCaS [2] covers both individu-
+als and groups. InterRVOS-127K [16] distinguishes actors
+from the targets of their actions, while GroundMoRe [9]
+uses motion and event order. Yet expressions about animal
+behavior and human interaction often emphasize motion
+and action timing over physical effects. We therefore in-
+troduce PhyRef, a benchmark that evaluates whether mod-
+els can identify and segment interactive objects following
+specific physics laws in physical interactions from videos,
+thereby advancing this new topic of physical RVOS.
+2.2. RVOS Methods
+Early RVOS methods [12, 13] combine language and
+video features to segment targets. MTTR [7] and Refer-
+Former [30] predict masks with object queries, while Refer-
+DINO [18] locates targets with a pretrained detector. To
+object
+move
+load
+fall
+support
+descend
+rise
+rotate
+travel
+raise
+roll
+lower
+slide
+light
+turn
+strike
+beam
+break
+upright
+tether
+carry
+drop
+connection
+suspend
+push
+rest
+tip
+pass
+buoyant
+inclined
+airflow
+stop
+contact
+settle
+reflect
+swing
+separate
+attachment
+pivot
+connect
+land
+lift
+float
+hang
+advance
+tilt
+balloon
+redirect
+motion
+elastic
+reflective
+pull
+slow
+fragment
+magnet
+spread
+spring
+shift
+displace
+ascend
+sweep
+air
+scatter
+block
+return
+drive
+impact
+emit
+lose
+mechanism
+launch
+stretch
+draw
+collide
+knock
+force
+slope
+taut
+mirror
+magnetic
+reverse
+cross
+stationary
+hold
+rebound
+collision
+chain
+extend
+climb
+trajectory
+press
+arc
+tumble
+liquid
+wind
+buoyancy
+projectile
+accelerate
+descent
+collapse
+movement
+bounce
+compress
+crank
+release
+airborne
+rock
+flexible
+rope
+tighten
+blow
+intercept
+propel
+slip
+intact
+loose
+drift
+topple
+splash
+shatter
+flow
+suspension
+transfer
+bend
+spin
+anchor
+gravity
+straighten
+mass
+displacement
+momentum
+hit
+gravitational
+stream
+balance
+tension
+deflect
+circle
+laser
+lever
+fold
+aerodynamic
+flight
+rotation
+centrifugal
+concave
+pour
+reciprocate
+friction
+spill
+14,010
+23,318
+videos
+expressions
+PhyRef
+1 expression
+6,533 videos
+2 expressions
+5,849 videos
+3 expressions
+1,455 videos
+≥4 expressions
+173 videos
+Expressions per video
+46.63%
+41.75%
+10.39%
+1.23%
+Physical cues in referring expressions
+% of all (
+% of all with comparison)
+Motion & State
+34.09% (14.50%)
+Collision & Pushing
+32.43% (3.66%)
+Support & Pulling
+20.79% (3.47%)
+Flow, Magnets & Light
+12.69% (1.48%)
+Figure 2. PhyRef dataset statistics. The word cloud shows fre-
+quent terms in the 23,318 referring expressions. The pie chart
+gives the percentages of the 14,010 videos with one, two, three,
+and four or more expressions. Each bar shows the share of all ex-
+pressions that use a given primary cue. The dark segment and the
+value in parentheses show the share of all expressions that both
+use that cue and compare objects.
+track targets across frames, URVOS [26] and HTR [22]
+propagate masks, OnlineRefer [29] propagates queries,
+and SSA [23] refines predictions using object trajectories.
+SAMWISE [8] uses temporal modeling to segment targets
+described by their motion.
+VISA [31], VideoLISA [5],
+Sa2VA [33], and GLUS [20] use multimodal language mod-
+els to infer implicit targets from video context. MAViS [24]
+and Refer-Agent [15] predict boxes in selected frames
+to guide SAM 2 [25] without training.
+When interpret-
+ing physical interactions, MLLMs often struggle to link
+changes in motion or state across frames to the objects that
+cause or undergo them. We introduce PTMR to give tempo-
+ral evidence greater weight in target identification without
+additional training.
+3. Proposed Benchmark: PhyRef
+As shown in Fig. 2, PhyRef contains 23,318 referring ex-
+pressions across 14,010 videos. Each expression identifies
+one or more objects by the physical effects they cause or
+experience. The annotation provides one target mask per
+frame. For a group of objects, the target mask is the union
+of their individual masks.
+3.1. Construction Pipeline
+To pair each referring expression with its target mask se-
+quence, we propose the three-step semi-automated annota-
+tion pipeline shown in Fig. 3.
+Data preparation. PhyRef uses the multiview videos and
+instance masks from PhysInOne [34]. For each scene, we
+first apply Coverage-guided View Selection to choose a sin-
+gle camera view for annotation. Specifically, the instance
+3
+
+
+1.Data Preparation
+Coverage-guided View Selection
+Scene Caption
+2.Expression Generation
+Qwen
+Multi-view Video and Masks
+…
+…
+3.Review & Human Verification
+GPT
+Two black plastic buck-
+ets are positioned. One 
+bucket undergoes [...]
+View 0
+Expression A: segment the object that enters 
+the airflow region of a fan, undergoes reverse 
+translational motion due to aerodynamic forces, 
+and subsequently collides with another object.
+Expression B: segment the object that is struck 
+by a moving object, translates backward as a 
+result of the impact, and moves toward an elastic 
+spring assembly.
+Y
+N
+Draft Referring Expressions
+Verified Referring Expressions
+View 4
+View 9
+…
+…
+Object Metadata
+Video
+Masks
+• Object IDs
+• Categories
+• Mask mappings
+View 9
+Unresolved ambiguity?
+Additional
+Human 
+Verification
+Expression A: segment the object that rolls 
+toward the fan and reverses direction, returning 
+into the other rounded load and pushing it toward 
+the spring-backed end.
+Expression B: segment the object pushed 
+backward by the returning body until it reaches 
+and compresses the spring-backed end, receiving 
+the motion through their collision.
+Figure 3. Annotation pipeline for PhyRef. Qwen drafts expressions and proposes target objects from scene captions and object metadata.
+GPT checks the drafts against video frames and labeled instance masks from the selected view. Ambiguous cases receive human review.
+Matching colors link each draft to its verified version. In Expression B, the draft describes a struck object moving toward a spring. The
+bold phrase in the verified expression specifies that the object reaches and compresses the spring-backed end.
+masks show which objects are visible in each frame of each
+candidate view. We compare the views across the full video,
+favoring the view that shows a wider range of object cate-
+gories and keeps individual objects visible for longer. For
+example, in the scene illustrated in Fig. 3, the selected view
+shows both the object that delivers the impact and what hap-
+pens to the object it strikes. Once we have selected a view,
+we extract frames from it at regular intervals and retain the
+corresponding instance masks for visual review.
+Expression generation. We provide Qwen3.8-Flash with
+videos from selected viewpoints, instance masks, scene cap-
+tions, and object metadata. The object metadata contains
+the ID associated with each instance mask. The model first
+breaks the caption into descriptions of how individual ob-
+jects participate in the physical event and uses these descrip-
+tions to draft referring expressions. For each expression, it
+then lists the IDs of the matching objects, linking the ex-
+pression to their instance masks. In Fig. 3, for example, Ex-
+pression A identifies the object that the fan blows back into
+another object. Expression B identifies the object struck
+by A’s target and describes its subsequent motion toward a
+spring. When several objects play the same role and match
+the description, the model writes a single plural expression
+for the group.
+Review and human verification. To correct potential an-
+notation errors in Qwen’s drafts, we ask GPT to review each
+referring expression and its proposed target IDs. GPT first
+checks the expression against the extracted video frames,
+corrects inaccuracies, and then uses the ID-labeled masks
+to verify which objects match the expression, removing in-
+correct IDs and adding missing ones. In Fig. 3, the revision
+to Expression A adds what happens after the collision: the
+returning object pushes the other object toward the spring-
+backed end. The draft of Expression B says that the struck
+object moves toward the spring; the revision specifies that it
+reaches and compresses the spring-backed end. If ambigu-
+ity remains after GPT’s review, we examine the full video
+and ID-labeled masks, vote on which target IDs match the
+expression, and correct or add descriptive details as needed.
+We also add expressions and target IDs for overlooked ob-
+jects whose roles in the event warrant separate descriptions.
+3.2. Benchmark Characteristics
+PhyRef contains 23,318 referring expressions across 14,010
+videos, with 30,494 referred object instances. Its expres-
+sions use physical cues to distinguish participants by their
+roles in an event, compare their responses, or identify sev-
+eral objects that share an outcome.
+Physical cues in referring expressions. We group expres-
+sions by the main physical cue they use to identify the tar-
+get, as shown in Fig. 2. Motion & State (34.09%) describes
+changes in an object’s own motion or state. Collision &
+Pushing (32.43%) identifies objects through contact and its
+effects, while Support & Pulling (20.79%) describes how
+objects support or pull one another, or what happens when
+support is lost. Flow, Magnets & Light (12.69%) includes
+objects carried by a current, drawn toward a magnet, or
+blocking a light beam. A single video can support expres-
+sions from several of these groups. In the airflow and pen-
+dulum scene in Fig. 4, one expression identifies a load by
+the airflow that drives it past a hanging object, while another
+identifies the hanging objects by their swing after impact.
+Different roles in the same event. Within a single physical
+event, one expression can identify the object that causes a
+change, while another identifies the object that undergoes
+it. In PhyRef, 7,477 videos (53.4%) contain at least two
+referring expressions. In the impact and breakage scene in
+Fig. 4, three expressions refer to three different participants.
+The first identifies the projectile that knocks a suspended
+load aside and then breaks a mirror. The second identifies
+the load that is knocked aside, and the third identifies the
+mirror that breaks.
+Different responses to the same event. Even when ob-
+jects play similar roles in a physical event, a referring ex-
+4
+
+
+“the object that travels through the space between the
+reflective surfaces and interrupts the beam as it crosses
+the light path, then continues beyond the crossing”
+Beam obstruction
+“the object that rolls into a narrow support beneath the
+raised board and displaces it, after which the board
+gradually loses its balance and falls”
+“the surface that gradually tilts and falls after the rolling
+body displaces one of its supports, while the neighboring
+supported surface remains upright”
+Support loss & collapse
+“the object that remains at the upper surface near the
+back of the bowl after falling into the liquid, while the
+other falling object stays submerged farther forward”
+“the object that sinks beneath the liquid toward the front
+of the bowl after falling in, while the other object remains
+visible at the upper surface”
+Falling & buoyancy
+“the object that slides along its strip almost to the far edge
+before stopping, travelling farther than the other loads on
+the neighboring strips”
+“the object that stops after sliding only partway along its
+strip, remaining well short of the edge while the other
+loads continue farther along their surfaces”
+“the object sliding along the middle strip that comes to
+rest beyond the load on the rougher neighboring strip but
+short of the load that reaches the far end, remaining
+between their stopping positions”
+Frictional motion
+“the object driven forward by airflow that reaches the
+hanging body on its path and continues farther across the
+floor, moving beyond that body as the suspension swings”
+“the object in front of the neighboring fan that reaches the
+other hanging body and remains closer beneath it while
+the first sliding body travels farther away”
+“the objects suspended above the two sliding paths that
+begin swinging when the wind-driven bodies reach them,
+remaining constrained by their overhead connections”
+Airflow & pendulum motion
+“the object travelling toward the tethered arrangement
+that first knocks the attached load aside and then
+continues into the mirror, breaking it with a second direct
+impact”
+“the object attached beneath the buoyant body that is
+knocked aside by the passing projectile before that
+projectile reaches and breaks the nearby mirror”
+“the surface that is directly struck and broken by the
+projectile after the same projectile has knocked the
+neighboring tethered load aside”
+Impact & breakage
+Figure 4. Examples of PhyRef. The six scenes show how expressions identify targets by physical effects, from blocking a light beam to
+falling after a support gives way. Matching colors link each expression to its target masks. Bold text highlights the words that distinguish
+the target. The icons in the first frame of each scene indicate the primary cue for each expression.
+pression can distinguish them by comparing how they re-
+spond. In the friction scene in Fig. 4, all three loads slide
+and come to rest. The distance each travels distinguishes
+the load that slides farthest, the one that slides the shortest
+distance, and the one that stops between them. The buoy-
+ancy scene shows a difference in outcome: both objects fall
+into the same liquid, but one stays at the surface while the
+other sinks. Across the four physical cue groups, 5,388 ex-
+pressions (23.1%) use a comparison between objects.
+Shared outcomes and multiple targets. A single expres-
+sion can refer to all objects that share a physical outcome.
+Of the 23,318 expressions in PhyRef, 19,017 refer to one
+object and 4,301 (18.44%) refer to two or more. In multi-
+target expressions, the targets can belong to different object
+categories. For example, a cup, a book, and a pen form one
+target group because the rotating disc carries all three, while
+two loose objects move across the surrounding tabletop. A
+shared outcome can also identify a subset of objects from
+the same category. In a scene with four balls and a rotating
+bowl, one expression refers to the two balls that remain in-
+side the bowl. The ball that leaves the rim and the ball that
+lands directly on the table are identified separately.
+3.3. Proposed Evaluation Metrics
+For each referring expression in RVOS, let J&Ft denote the
+mean of region IoU and boundary F-score in frame t, ex-
+“the object in front of the fan that tips onto its side and rolls away across the floor under 
+the airflow while the other nearby load remains upright”
+Frame 1
+Frame 4
+Frame 8
+Frame 12
+Frame 15
+Frame 50
+t
+14 target-present frames
+36 target-absent frames
+Prediction
+J&Fall
+J&Fpresent
+J&FLG
+Ground truth
+100.0
+100.0
+100.0
+Always empty
+72.0
+0.0
+0.0
+Always wrong object
+0.0
+0.0
+0.0
+Missed detections
+92.0
+71.4
+71.4
+Wrong object after the target leaves
+78.0
+71.4
+61.4
+Target object
+Wrong object
+J&Fall
+J&Fpresent
+J&FLG
+Figure 5. Localization-Guided J&F Metric on PhyRef. The tar-
+get container tips over and rolls out of view after frame 14 (dashed
+line). Each square represents one frame of the ground truth or an
+illustrative prediction. Cyan marks the target, orange marks the
+wrong object, and an empty square denotes an empty mask. In the
+last row, the prediction marks the wrong object for seven frames
+after the target leaves.
+pressed on a 0–100 scale. For expressions with multiple tar-
+gets, frame-level J&F compares the union of the predicted
+masks with the union of the ground-truth target masks. Con-
+5
+
+
+MLLM
+…
+right
+left
+43.00
+42.00
+Prediction with reference video features
+Prediction with original video features
+Next-token logits
+𝑠𝑘
+<visual token> <prompt>
+Answer: “The” “lower” “suspended” “object” “on” “the” “right”
+…
+(incorrect)
+MLLM
+right
+left
+44.50
+36.50
+Next-token logits
+𝑠𝑘
+fused
+<visual token> <prompt>
+Answer: “The” “lower” “suspended” “object” “on” “the” “right”
+(2) Target Identification with the Reference 
+s 下标 k
+s 下标 k ...次方 fused
+s 下标 k 减 s 下标 k ...次方 fused
+s 下标 k ...次方 PTMR
+𝑠𝑘
+𝑠𝑘
+fused
+𝑠𝑘−𝑠𝑘
+fused
+𝑠𝑘
+PTMR(β = 0.5)
+left
+42.00
+36.50
++5.50
+42.00 + β × (+5.50) = 44.75
+right
+43.00
+44.50
+−1.50
+43.00 + β × (−1.50) = 42.25
+…
+…
+…
+Video Encoder
+Layer ℓ
+…
+Video Encoder
+Layer ℓ
+Prompt
+Expression: the lower suspended object that swings through the wider path as its elastic attachment lengthens, moving farther from the resting position than the neighboring suspended body.
+Segment each target referred to by the expression in this RGB video.
+f=1
+f=2
+f=F
+…
+⊕
+(1) Construct Reference
+         at each encoder ℓ
+Segmentation 
+Model
+Patchwise Temporal-Mean Reference
+…
+“key frame”:[4]
+“box”:[692, 562, 
+862, 725]
+Segmentation 
+Model
+“the” “left”
+… … …
+“key frame”:[4]
+“box”:[36, 748, 
+222, 934]
+… … …
+…
+…
+…
+𝐕0
+𝐕ℓ−1
+𝐕ℓ
+𝐂ℓ,𝑝
+𝐕ℓ
+fused
+𝐕0
+fused
+𝐕ℓ−1
+fused
+…
+(correct)
+𝐕fused
+𝐕
+…
+RGB + Mask
+𝐸ℓ𝐕ℓ−1
+fused
+Figure 6. Overview of Patchwise Temporal-Mean Reference (PTMR) for Physics-centric Referring Video Object Segmentation
+(P-RVOS). At each encoder layer, the reference branch blends its patch features with the cross-frame means of the original features at the
+same spatial positions. Given the same prefix from the baseline description, the score adjustment shifts the preferred token from right to
+left. The baseline segments the right ball (red), and PTMR segments the left ball (green), which swings farther.
+ventional all-frame J&F averages these scores over all T
+evaluated frames.
+J&Fall = 1
+T
+T
+X
+t=1
+J&Ft.
+(1)
+In PhyRef, however, a video may continue after the re-
+ferred object disappears. All-frame J&F gives full credit
+for each correctly predicted empty mask, even if the model
+never locates the target. In Fig. 5, the target rolls out of
+view after frame 14 of a 50-frame video. A prediction that
+remains empty throughout therefore earns an all-frame J&F
+of 72.0 from the remaining 36 frames.
+Target-present J&F excludes target-absent frames by av-
+eraging the frame scores over Tpresent, i.e., the set of frames
+in which at least one referred object is visible.
+J&Fpresent =
+1
+|Tpresent|
+X
+t∈Tpresent
+J&Ft.
+(2)
+Although target-present J&F gives the always-empty
+prediction a zero score, it does not penalize a model for
+marking the wrong object after the target leaves. To account
+for both limitations, we introduce Localization-Guided J&F
+(LG-J&F). Let Nfp be the number of frames in which no
+referred object is visible but the model predicts a nonempty
+mask. LG-J&F takes target-present J&F as its starting score
+and reduces it in proportion to the fraction of all evaluated
+frames with such false positives.
+J&FLG = J&Fpresent
+
+1 −Nfp
+T
+
+.
+(3)
+We compute LG-J&F for each referring expression and re-
+port the mean across expressions.
+The last two predictions in Fig. 5 both correctly segment
+the target in 10 of its 14 visible frames and miss it in the
+remaining four, giving both a target-present J&F of 71.4.
+The Missed detections prediction returns empty masks in all
+36 frames after the target disappears, so its LG-J&F remains
+71.4. The last prediction marks the wrong object in seven of
+those frames. Since the seven false-positive frames account
+for 14% of the 50-frame video, its LG-J&F falls by 10.0
+points, from 71.4 to 61.4.
+4. Proposed Patchwise Temporal-Mean Refer-
+ence
+Given a video and a referring expression, our training-free
+RVOS pipeline predicts a binary mask of the referred ob-
+jects in each frame. The MLLM uses the expression and
+uniformly sampled frames to identify each target, select an
+anchor frame in which it is clearly visible, and predict its
+bounding box in that frame. The segmentation model ini-
+tializes a mask from each predicted box and propagates it
+6
+
+
+forward and backward from the anchor frame.
+We integrate Patchwise
+Temporal-Mean Reference
+(PTMR) into MLLMs, which generate the target descrip-
+tions and temporal evidence used for box grounding by con-
+trasting its next-token scores under the original and refer-
+ence video representations as shown in Fig. 6.
+4.1. Formulation
+Let V0 denote the patch embeddings of the sampled video
+and Vℓ= Eℓ(Vℓ−1) the output of encoder block Eℓin the
+original branch. We use f to index the F frame groups in
+the encoder grid and p to index spatial patch positions. At
+each layer ℓ, we compute a cross-frame mean feature for
+each position p by averaging the original patch features at
+that position:
+Cℓ,p = 1
+F
+F
+X
+f=1
+Vℓ,f,p.
+(4)
+The reference branch starts from the same patch embed-
+dings, Vfused
+0
+= V0.
+At each layer, the encoder block
+first processes the fused features from the preceding layer.
+We then combine its output at each position (f, p) with the
+cross-frame mean from the corresponding layer and spatial
+position of the original branch:
+Vfused
+ℓ,f,p = (1 −α)
+
+Eℓ(Vfused
+ℓ−1 )
+
+f,p + α Cℓ,p.
+(5)
+We set α = 0.25 throughout the encoder. At a given spatial
+position p, all frame groups receive the same cross-frame
+feature Cℓ,p. The resulting fused features are fed into the
+next encoder block.
+4.2. Target Identification with the Reference
+At generation step k, both branches use the same identi-
+fication prompt q, containing the referring expression and
+the same sequence of previously generated tokens y<k =
+(y1, . . . , yk−1).
+Let sk and sfused
+k
+denote the next-token
+logit vectors computed from the original and reference
+video representations, respectively:
+sk = gθ(V, q, y<k),
+sfused
+k
+= gθ(Vfused, q, y<k),
+(6)
+where gθ returns a vector of logits.
+PTMR adjusts the original logits using the difference be-
+tween the two score vectors:
+sPTMR
+k
+= sk + β
+ sk −sfused
+k
+
+,
+(7)
+with β = 0.5 at every step. This adjustment raises a token’s
+score when its original logit exceeds its reference logit and
+lowers it, otherwise. We select the next token by greedy
+decoding,
+yk = arg max
+w∈W sPTMR
+k
+[w],
+(8)
+Table 2. Evaluation of MLLM baselines on PhyRef. Best results
+are in bold.
+All frames
+Method
+J
+F
+J&F
+J&Fpresent
+J&FLG
+Qwen3-VL-8B [3]
+49.98
+54.83
+52.40
+50.53
+50.25
+Qwen3-VL-4B-Instruct [3]
+42.67
+47.33
+45.00
+42.96
+42.63
+Qwen2.5-VL-7B-Instruct [4]
+37.67
+42.48
+40.08
+37.92
+37.62
+Ovis2.5-9B [21]
+46.65
+52.20
+49.42
+48.03
+47.68
+InternVL3.5-8B [28]
+32.03
+37.55
+34.79
+32.79
+32.57
+LLaVA-OneVision-2-8B [1]
+35.87
+41.13
+38.50
+35.44
+34.99
+Gemma 4 E4B IT [27]
+40.17
+45.16
+42.67
+40.72
+40.44
+GLM-4.6V-Flash (9B) [14]
+49.81
+54.83
+52.32
+51.12
+50.80
+MiniCPM-V 4.5 [32]
+21.98
+28.09
+25.04
+23.54
+23.21
+and append yk to the shared prefix used by both branches
+at the next step. Repeating this procedure generates a sin-
+gle response containing a description, supporting temporal
+evidence, and an anchor frame for each identified target.
+5. Experiments
+To evaluate the PhyRef benchmark and the proposed
+PTMR strategy, we test nine MLLM backbones in a
+common RVOS pipeline, including Qwen3-VL-8B and
+Qwen3-VL-4B-Instruct [3], Qwen2.5-VL-7B-Instruct [4],
+Ovis2.5-9B [21], InternVL3.5-8B [28], LLaVA-OneVision-
+2-8B [1], Gemma 4 E4B IT [27], GLM-4.6V-Flash [14],
+and MiniCPM-V 4.5 [32]. We also evaluate five existing
+RVOS methods, namely Sa2VA-8B [33], VISA [31], Refer-
+DINO [18], SAMWISE [8], and MAViS [24]. Furthermore,
+PTMR improves both J&Fall and J&FLG for each of the four
+MLLMs evaluated with and without the reference, without
+additional training.
+5.1. Experimental Results
+Main results on segmentation accuracy measured by
+J&Fall. We evaluate 9 MLLMs on PhyRef using SAM2.1
+Large [25] to segment the objects they locate. As shown
+in Table 2, Qwen3-VL-8B and GLM-4.6V-Flash rank first
+and second in J&Fall, with scores of 52.40 and 52.32, re-
+spectively. Both achieve a boundary F-score of 54.83, but
+Qwen3-VL-8B has a slightly higher region IoU of 49.98
+compared with 49.81 for GLM-4.6V-Flash.
+Within the
+Qwen3-VL family, the 8B model outperforms the 4B vari-
+ant in both region overlap and boundary accuracy. The 4B
+variant also surpasses the larger Qwen2.5-VL-7B-Instruct
+and InternVL3.5-8B in J&Fall.
+Main results on J&Fpresent and J&FLG. GLM-4.6V-Flash
+overtakes Qwen3-VL-8B [3] on both J&Fpresent and J&FLG,
+ranking first on both metrics in Table 2. GLM-4.6V-Flash
+leads by 0.59 points in J&Fpresent, and its lead remains at
+0.55 points in J&FLG. Moving from J&Fall to J&FLG re-
+duces GLM-4.6V-Flash’s score by 1.52 points and Qwen3-
+7
+
+
+Table 3. Effect of PTMR on J&Fall, J&Fpresent, and J&FLG for
+multiple MLLMs on PhyRef. Best results are in bold.
+All frames
+Method
+J
+F
+J&F J&Fpresent J&FLG
+Qwen3-VL-8B
+49.98 54.83 52.40
+50.53
+50.25
+Qwen3-VL-8B + PTMR
+52.08 57.10 54.59
+53.10
+52.80
+Ovis2.5-9B
+46.65 52.20 49.42
+48.03
+47.68
+Ovis2.5-9B + PTMR
+46.84 52.71 49.77
+48.57
+48.03
+InternVL3.5-8B
+32.03 37.55 34.79
+32.79
+32.57
+InternVL3.5-8B + PTMR
+32.84 38.56 35.70
+33.58
+33.33
+LLaVA-OneVision-2-8B
+35.87 41.13 38.50
+35.44
+34.99
+LLaVA-OneVision-2-8B + PTMR 39.50 45.94 42.72
+41.52
+40.74
+VL-8B’s by 2.15 points, suggesting that Qwen3-VL-8B
+benefits more from predicting empty masks when the tar-
+get is absent, while GLM-4.6V-Flash is more reliable at
+locating the target and recognizing when it is out of view.
+LLaVA-OneVision-2-8B shows the largest drop from J&Fall
+to J&Fpresent among the nine baselines, falling from 38.50 to
+35.44. Accounting for false positives during target absence
+lowers its J&FLG by a further 0.45 points to 34.99.
+5.2. Evaluation of PTMR on PhyRef
+We evaluate PTMR on Qwen3-VL-8B [3], Ovis2.5-9B [21],
+InternVL3.5-8B [28], and LLaVA-OneVision-2-8B [1]. As
+shown in Table 3, PTMR improves J&Fall, J&Fpresent, and
+J&FLG for all four models. LLaVA-OneVision-2-8B bene-
+fits most, gaining 4.22 points in J&Fall and 6.08 points in
+J&Fpresent. The larger gain in J&Fpresent shows that PTMR is
+particularly helpful when the model must locate the referred
+object. Its J&FLG gain remains at 5.75 points after account-
+ing for masks predicted when the target is absent. Qwen3-
+VL-8B achieves the highest scores with PTMR, reaching
+54.59 in J&Fall, 53.10 in J&Fpresent, and 52.80 in J&FLG.
+Ovis2.5-9B and InternVL3.5-8B show smaller gains, but
+both improve in region overlap and boundary accuracy.
+Across all four models, PTMR yields larger gains in bound-
+ary accuracy than in region overlap. These results show that
+changing how the MLLM identifies the target can improve
+the final segmentation without additional training.
+5.3. Comparison with Existing RVOS Methods
+Table 4 compares our pipeline with five existing RVOS
+methods on PhyRef.
+Among these methods, Sa2VA-
+8B [33] and VISA [31] rank first and second, respectively,
+on all three J&F measures. Our pipeline achieves a J&Fall
+of 54.59, exceeding Sa2VA-8B by 12.70 points. The gain
+is larger in region IoU than in boundary F-score, at 13.50
+and 11.89 points, respectively, indicating that the predicted
+masks improve in both target coverage and boundary ac-
+curacy. Our pipeline leads Sa2VA-8B by 10.66 points in
+Table 4. Comparison with existing RVOS methods on PhyRef.
+Best results are in bold.
+All frames
+Method
+J
+F
+J&F
+J&Fpresent
+J&FLG
+Sa2VA-8B [33]
+38.58
+45.21
+41.89
+42.44
+40.61
+VISA [31]
+24.14
+29.15
+26.65
+26.78
+26.16
+ReferDINO [18]
+21.93
+28.80
+25.36
+26.65
+24.95
+SAMWISE [8]
+22.15
+26.94
+24.54
+24.01
+23.16
+MAViS [24]
+19.12
+24.72
+21.92
+20.16
+19.62
+Ours
+52.08
+57.10
+54.59
+53.10
+52.80
+Table 5.
+Segmentation performance on PhyRef expressions
+with and without object comparisons. Scores are averaged over
+expressions within each subset and then over the nine baselines or
+five existing RVOS methods.
+Method
+Metric
+Without
+(17,930)
+With
+(5,388)
+Mean
+drop
+Methods
+with a drop
+MLLM baselines
+J&Fall
+43.61
+37.71
+5.90
+9/9
+J&FLG
+41.33
+35.65
+5.68
+9/9
+RVOS methods
+J&Fall
+28.99
+25.02
+3.97
+5/5
+J&FLG
+27.80
+23.90
+3.90
+5/5
+J&Fpresent, and this lead widens to 12.19 points in J&FLG.
+This shows that our pipeline segments visible targets more
+accurately and that false positives during target absence
+have a smaller effect on its overall score.
+5.4. Performance on Expressions with/without Ob-
+ject Comparisons
+Table 5 compares performance on the 5,388 PhyRef expres-
+sions that compare objects and the 17,930 that do not. All
+nine MLLM baselines and all five existing RVOS methods
+degrade on expressions with comparisons under both J&Fall
+and J&FLG. The decrease is larger for the MLLM base-
+lines, with 5.90 points in J&Fall on average, compared with
+3.97 points for the existing RVOS methods. The drops in
+J&FLG are similar at 5.68 and 3.90 points, respectively. This
+suggests that identifying a target by comparing its behavior
+with another object remains challenging for both groups,
+even after accounting for target visibility.
+6. Conclusion
+We introduced PhyRef, a benchmark that extends RVOS to
+physical interactions and identify interactive objects follow-
+ing specific physics laws in a video. To construct PhyRef,
+we developed a semi-automated annotation pipeline that
+drafts expressions and verifies their target assignments
+against video frames and instance masks, with human re-
+view of unresolved cases. To bridge the deficiency of the
+all-frame J&F metric, we introduced Localization-Guided
+J&F (LG-J&F), which weights correct empty predictions by
+8
+
+
+segmentation accuracy on visible targets. Furthermore, we
+proposed Patchwise Temporal-Mean Reference (PTMR),
+a training-free inference strategy that identifies targets by
+contrasting an MLLM’s predictions under the original video
+features and a reference constructed using the temporal
+mean at each patch location.
+Experiments on PhyRef
+showed that PTMR improved both metrics across various
+MLLMs, providing a baseline for future work on physics-
+centric referring video object segmentation (P-RVOS).
+LLM Usage Statement
+We used MLLMs to screen abnormal scenes and gener-
+ate referring expression annotations for the construction of
+PhyRef, with all samples manually reviewed and corrected.
+In addition, we used LLMs as translation tools to support
+English writing and LaTeX formatting, and we used GPT
+Codex to assist with code implementation.
+References
+[1] Xiang An, Yin Xie, Feilong Tang, Yunyao Yan, Huajie Tan,
+Didi Zhu, Changrui Chen, Xiuwei Zhao, Bin Qin, Kaicheng
+Yang, et al. Llava-onevision-2: Towards next-generation per-
+ceptual intelligence. arXiv preprint arXiv:2605.25979, 2026.
+7, 8
+[2] Ali Athar, Xueqing Deng, and Liang-Chieh Chen. Vicas:
+A dataset for combining holistic and pixel-level video un-
+derstanding using captions with grounded segmentation. In
+2025 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 19023–19035. IEEE, 2025.
+2, 3
+[3] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, Zesen Cheng, Lianghao Deng, Wei Ding, Chang Gao,
+Chunjiang Ge, et al.
+Qwen3-vl technical report.
+arXiv
+preprint arXiv:2511.21631, 2025. 7, 8
+[4] Shuai Bai, Keqin Chen, Xuejing Liu, Jialin Wang, Wenbin
+Ge, Sibo Song, Kai Dang, Peng Wang, Shijie Wang, Jun
+Tang, Humen Zhong, Yuanzhi Zhu, Mingkun Yang, Zhao-
+hai Li, Jianqiang Wan, Pengfei Wang, Wei Ding, Zheren Fu,
+Yiheng Xu, Jiabo Ye, Xi Zhang, Tianbao Xie, Zesen Cheng,
+Hang Zhang, Zhibo Yang, Haiyang Xu, and Junyang Lin.
+Qwen2.5-vl technical report, 2025. 7
+[5] Zechen Bai, Tong He, Haiyang Mei, Pichao Wang, Ziteng
+Gao, Joya Chen, Lei Liu, Zheng Zhang, and Mike Z Shou.
+One token to seg them all: Language instructed reasoning
+segmentation in videos.
+Advances in Neural Information
+Processing Systems, 37:6833–6859, 2024. 2, 3, 1
+[6] Miriam Bellver, Carles Ventura, Carina Silberer, Ioannis
+Kazakos, Jordi Torres, and Xavier Giro-i Nieto. A closer
+look at referring expressions for video object segmentation.
+Multimedia Tools and Applications, 82(3):4419–4438, 2023.
+1, 3
+[7] Adam Botach, Evgenii Zheltonozhskii, and Chaim Baskin.
+End-to-end referring video object segmentation with mul-
+timodal transformers.
+In 2022 IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pages
+4975–4985. IEEE, 2022. 1, 3
+[8] Claudia Cuttano, Gabriele Trivigno, Gabriele Rosi, Carlo
+Masone, and Giuseppe Averta.
+Samwise: Infusing wis-
+dom in sam2 for text-driven video segmentation. In 2025
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 3395–3405. IEEE, 2025. 3, 7,
+8
+[9] Andong Deng, Tongjia Chen, Shoubin Yu, Taojiannan Yang,
+Lincoln Spencer, Yapeng Tian, Ajmal Saeed Mian, Mohit
+Bansal, and Chen Chen.
+Motion-grounded video reason-
+ing: Understanding and perceiving motion at pixel level. In
+2025 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 8625–8636. IEEE, 2025. 1,
+2, 3
+[10] Henghui Ding, Chang Liu, Shuting He, Xudong Jiang,
+and Chen Change Loy.
+Mevis: A large-scale benchmark
+for video segmentation with motion expressions. In 2023
+IEEE/CVF International Conference on Computer Vision
+(ICCV), pages 2694–2703. IEEE, 2023. 1, 3
+[11] Henghui Ding, Chang Liu, Shuting He, Kaining Ying,
+Xudong Jiang, Chen Change Loy, and Yu-Gang Jiang.
+Mevis: A multi-modal dataset for referring motion expres-
+sion video segmentation.
+IEEE Transactions on Pattern
+Analysis and Machine Intelligence, 2025. 1, 2, 3
+[12] Zihan Ding, Tianrui Hui, Junshi Huang, Xiaoming Wei,
+Jizhong Han, and Si Liu. Language-bridged spatial-temporal
+interaction for referring video object segmentation. In 2022
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 4954–4963. IEEE, 2022. 3
+[13] Kirill Gavrilyuk, Amir Ghodrati, Zhenyang Li, and Cees GM
+Snoek. Actor and action video segmentation from a sentence.
+In 2018 IEEE/CVF conference on computer vision and pat-
+tern recognition, pages 5958–5966. IEEE, 2018. 1, 2, 3
+[14] Wenyi Hong, Wenmeng Yu, Xiaotao Gu, Guo Wang, Guob-
+ing Gan, Haomiao Tang, Jiale Cheng, Ji Qi, Junhui Ji, Li-
+hang Pan, et al. Glm-4.5 v and glm-4.1 v-thinking: Towards
+versatile multimodal reasoning with scalable reinforcement
+learning. arXiv preprint arXiv:2507.01006, 2025. 7
+[15] Haichao Jiang, Tianming Liang, Wei-Shi Zheng, and Jian-
+Fang Hu. Refer-agent: A collaborative multi-agent system
+with reasoning and reflection for referring video object seg-
+mentation.
+In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+39508–39517, 2026. 3, 1
+[16] Woojeong Jin, Seongchan Kim, Jaeho Lee, and Seungry-
+ong Kim. Interrvos: Interaction-aware referring video object
+segmentation. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition, pages 10367–
+10376, 2026. 1, 2, 3
+[17] Anna Khoreva, Anna Rohrbach, and Bernt Schiele. Video
+object segmentation with language referring expressions.
+In Asian conference on computer vision, pages 123–141.
+Springer, 2018. 1, 2, 3
+[18] Tianming Liang, Kun-Yu Lin, Chaolei Tan, Jianguo Zhang,
+Wei-Shi Zheng, and Jian-Fang Hu.
+Referdino: Referring
+video object segmentation with visual grounding founda-
+9
+
+
+tions. In 2025 IEEE/CVF International Conference on Com-
+puter Vision (ICCV), pages 20009–20019. IEEE, 2025. 1, 3,
+7, 8
+[19] Tianming Liang, Haichao Jiang, Yuting Yang, Chaolei Tan,
+Shuai Li, Wei-Shi Zheng, and Jian-Fang Hu. Long-rvos: A
+comprehensive benchmark for long-term referring video ob-
+ject segmentation. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition, pages
+39497–39507, 2026. 1, 2, 3
+[20] Lang Lin, Xueyang Yu, Ziqi Pang, and Yu-Xiong Wang.
+Glus: Global-local reasoning unified into a single large lan-
+guage model for video segmentation. In 2025 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 8658–8667. IEEE, 2025. 3, 1
+[21] Shiyin Lu, Yang Li, Yu Xia, Yuwei Hu, Shanshan Zhao,
+Yanqing Ma, Zhichao Wei, Yinglun Li, Lunhao Duan, Jian-
+shan Zhao, et al. Ovis2. 5 technical report. arXiv preprint
+arXiv:2508.11737, 2025. 7, 8
+[22] Bo
+Miao,
+Mohammed
+Bennamoun,
+Yongsheng
+Gao,
+Mubarak Shah, and Ajmal Mian.
+Temporally consistent
+referring video object segmentation with hybrid memory.
+IEEE Transactions on Circuits and Systems for Video Tech-
+nology, 34(11):11373–11385, 2024. 1, 3
+[23] Feiyu Pan, Hao Fang, Fangkai Li, Yanyu Xu, Yawei Li, Luca
+Benini, and Xiankai Lu. Semantic and sequential alignment
+for referring video object segmentation. In 2025 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 19067–19076. IEEE, 2025. 1, 3
+[24] Tai Peng and Chu-Song Chen. Mavis: A multi-agent ap-
+proach for training-free referring video object segmentation.
+IEEE Transactions on Consumer Electronics, 2026. 3, 7, 8,
+1
+[25] Nikhila Ravi, Valentin Gabeur, Yuan-Ting Hu, Ronghang
+Hu, Chaitanya Ryali, Tengyu Ma, Haitham Khedr, Roman
+R¨adle, Chloe Rolland, Laura Gustafson, et al. Sam 2: Seg-
+ment anything in images and videos. In International Con-
+ference on Learning Representations, pages 28085–28128,
+2025. 3, 7
+[26] Seonguk Seo, Joon-Young Lee, and Bohyung Han. Urvos:
+Unified referring video object segmentation network with a
+large-scale benchmark. In European conference on computer
+vision, pages 208–223. Springer, 2020. 1, 2, 3
+[27] Gemma Team, Sherif El Abd, Vaibhav Aggarwal, Robin Al-
+gayres, Alek Andreev, Olivier Bachem, Ian Ballantyne, Cor-
+mac Brick, Victor C˘arbune, Michelle Casbon, et al. Gemma
+4 technical report. arXiv preprint arXiv:2607.02770, 2026.
+7
+[28] Weiyun Wang, Zhangwei Gao, Lixin Gu, Hengjun Pu, Long
+Cui, Xingguang Wei, Zhaoyang Liu, Linglin Jing, Shenglong
+Ye, Jie Shao, et al.
+Internvl3. 5: Advancing open-source
+multimodal models in versatility, reasoning, and efficiency.
+arXiv preprint arXiv:2508.18265, 2025. 7, 8
+[29] Dongming Wu, Tiancai Wang, Yuang Zhang, Xiangyu
+Zhang, and Jianbing Shen.
+Onlinerefer: A simple online
+baseline for referring video object segmentation. In 2023
+IEEE/CVF International Conference on Computer Vision
+(ICCV), pages 2749–2758. IEEE, 2023. 1, 3
+[30] Jiannan Wu, Yi Jiang, Peize Sun, Zehuan Yuan, and Ping
+Luo. Language as queries for referring video object segmen-
+tation. In 2022 IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 4964–4974. IEEE,
+2022. 1, 3
+[31] Cilin Yan, Haochen Wang, Shilin Yan, Xiaolong Jiang, Yao
+Hu, Guoliang Kang, Weidi Xie, and Efstratios Gavves. Visa:
+Reasoning video object segmentation via large language
+models. In European Conference on Computer Vision, pages
+98–115. Springer, 2024. 2, 3, 7, 8, 1
+[32] Tianyu Yu, Zefan Wang, Chongyi Wang, Fuwei Huang,
+Wenshuo Ma, Zhihui He, Tianchi Cai, Weize Chen, Yuxi-
+ang Huang, Ranchi Zhao, et al. Minicpm-v 4.5: Cooking
+efficient mllms via architecture, data, and training recipe. In
+Proceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition, pages 11704–11715, 2026. 7
+[33] Haobo Yuan, Xiangtai Li, Tao Zhang, Yueyi Sun, Zilong
+Huang, Shilin Xu, Shunping Ji, Yunhai Tong, Lu Qi, Ji-
+ashi Feng, et al.
+Sa2va: Marrying sam2 with llava for
+dense grounded understanding of images and videos. arXiv
+preprint arXiv:2501.04001, 2025. 3, 7, 8, 1
+[34] Siyuan Zhou, Hejun Wang, Hu Cheng, Jinxi Li, Dongsheng
+Wang, Junwei Jiang, Yixiao Jin, Jiayue Huang, Shiwei Mao,
+Shangjia Liu, et al. Physinone: Visual physics learning and
+reasoning in one suite.
+arXiv preprint arXiv:2604.09415,
+2026. 3
+10
+
+
+PhyRef: Referring to Interactive Objects Following Specific Physics Laws in
+Videos
+Supplementary Material
+Table 1. Segmentation results for Qwen3-VL-8B and SAM2.1
+Large with and without PTMR. The higher J&F on each bench-
+mark is in bold. For A2D-Sentences and J-HMDB-Sentences, we
+compute J, F, and J&F from the predicted and ground-truth masks
+on annotated frames.
+Baseline
+Baseline + PTMR
+Benchmark
+Split
+J
+F
+J&F
+J
+F
+J&F
+MeViS v2 [11]
+Valu 51.59 58.98 55.29 53.42 60.05 56.74
+ReasonVOS [5]
+Full
+60.05 65.47 62.76 63.66 69.40 66.53
+ReVOS [31]
+Val
+55.09 59.83 57.46 56.62 61.39 59.00
+InterRVOS-127K [16]
+Val
+62.36 64.99 63.68 62.01 64.66 63.33
+Long-RVOS [19]
+Test
+57.12 58.89 58.01 57.76 59.63 58.69
+A2D-Sentences [13]
+Test
+67.95 73.39 70.67 68.16 73.69 70.92
+J-HMDB-Sentences [13] Full
+68.63 64.11 66.37 68.86 64.37 66.61
+Benchmark Availability.
+To facilitate reproducible re-
+search, we will publicly release PhyRef, including its re-
+ferring expressions and their corresponding target instance
+IDs. We will also release the evaluation protocols and code
+for benchmarking future physics-centric RVOS methods.
+A. Results on Additional RVOS Benchmarks
+To assess how well PTMR generalizes beyond PhyRef, we
+evaluate it on seven additional public RVOS benchmarks.
+Evaluation splits.
+Table 1 lists the evaluation split for
+each benchmark. We follow the original studies in report-
+ing validation results for ReVOS [31] and test results for
+A2D-Sentences [13] and Long-RVOS [19]. For InterRVOS-
+127K [16], we use the 10,892 expressions released with the
+validation videos. For MeViS v2 [11], we use Valu, the
+validation split with publicly available ground-truth masks.
+Full denotes all 458 video–instruction pairs on Reason-
+VOS [5] and all 928 videos on J-HMDB-Sentences, with
+three annotated frames per video evaluated following Gavri-
+lyuk et al. [13].
+Segmentation results. PTMR improves J&F on six of the
+seven benchmarks in Table 1. The largest gain is on Reason-
+VOS, where expressions can require reasoning about which
+object is being described. J&F rises from 62.76 to 66.53
+on ReasonVOS and from 57.46 to 59.00 on ReVOS, which
+also includes implicit queries. On MeViS v2, where mo-
+tion distinguishes the targets, J&F increases from 55.29 to
+56.74. The baseline scores higher on InterRVOS-127K.
+InterRVOS-127K and PhyRef both use interactions to
+identify objects. On InterRVOS-127K, where expressions
+distinguish actors from the targets of their actions, J&F
+0
+10
+20
+30
+40
+50
+20
+30
+40
+50
+60
+J&F on PhyRef
+Baseline
+8.68 s, 54.55
+Baseline + PTMR
+12.15 s, 56.59
+Sa2VA-8B
+3.96 s, 39.73
+GLUS-A
+12.33 s, 26.58
+MAViS
+19.60 s, 21.93
+VISA
+48.44 s, 24.53
+200
+215
+Refer-Agent
+207.01 s
+43.42 J&F
+Inference latency (s/expression)
+Figure 1. Inference latency and J&F on the same 1,200 expres-
+sions. Baseline denotes Qwen3-VL-8B with SAM2.1 Large. The
+break in the latency axis accommodates Refer-Agent.
+Table 2. Inference efficiency on 1,200 PhyRef expressions. † indi-
+cates a lower bound on peak GPU memory because the measure-
+ments cover only part of the pipeline.
+Method
+Time
+(s/expr.) ↓
+Peak memory
+(GiB) ↓
+J&F ↑
+Sa2VA-8B [33]
+3.96
+18.04
+39.73
+GLUS-A [20]
+12.33
+14.65
+26.58
+MAViS [24]
+19.60
+20.49
+21.93
+VISA [31]
+48.44
+31.40†
+24.53
+Refer-Agent [15]
+207.01
+19.58†
+43.42
+Qwen3-VL-8B
+8.68
+19.04†
+54.55
+Qwen3-VL-8B + PTMR
+12.15
+19.85†
+56.59
+changes from 63.68 to 63.33 with PTMR. On PhyRef,
+where expressions distinguish participants by the physical
+changes they cause or undergo, PTMR raises J&F from
+52.40 to 54.59, as shown in Table 3 of the main paper. With
+and without PTMR, the pipeline scores lower on PhyRef
+than on any of the seven additional benchmarks.
+B. Inference Efficiency
+We evaluate Qwen3-VL-8B with and without PTMR along-
+side five other MLLM-based RVOS methods. All meth-
+ods are evaluated on the same 1,200 expressions from 777
+PhyRef videos. Table 2 reports J&F, mean inference time
+per expression, and peak allocated GPU memory.
+Fig-
+ure 1 plots J&F against inference time. We run the Qwen3-
+VL-8B pipeline with and without PTMR on an NVIDIA
+1
+
+
+Video frames (ground truth)
+Qwen3-VL-8B
+Qwen3-VL-8B + PTMR
+“the object that rises normally beside the downward-facing fan while the neighboring buoyant body stays low beneath its airflow, continuing upward as the nearby rolling load reverses course”
+“the object held low by the downward airflow from the overhead fan, unable to rise away like the other buoyant body that continues upward nearby”
+(a) One buoyant object rises while the other stays low
+“the object that carries a loose load while moving and stops after contact with the approaching ball, allowing its load to continue forward and leave the supporting surface”
+“the object carried on the moving seat that is contacted by the approaching ball, continues forward when the seat stops and leaves its support before colliding with the ball again”
+“the object that contacts both the moving seat and its load, then is struck by that load after the seat stops and the load continues forward off its support”
+(b) A moving seat stops while its cushion continues forward
+“the object that travels through the air into two upright supports and knocks them down, causing the raised surface resting above them to collapse”
+“the surface that collapses after the incoming airborne body knocks down two of its supports, losing the raised position those supports had maintained”
+(c) A ball knocks out the supports beneath a raised platform
+“the object that leaves its rotating support and visibly bends away from its previous course under the nearby airflow, unlike the matching object departing without that deflection”
+“the object that leaves its rotating support and continues without the marked sideways deflection shown by the matching object exposed to the nearby airflow”
+(d) Airflow deflects one of two books leaving rotating platforms
+1
+2
+1
+2
+1 2
+1 2
+1
+2
+1
+2
+1
+2
+3
+4
+5
+3
+4
+5
+3 4
+5
+3 4
+5
+3
+4
+5
+3
+4
+5
+3
+4
+5
+6
+7
+6
+7
+6
+7
+6
+7
+6
+7
+6
+7
+6
+7
+8
+9
+8
+9
+8
+9
+8
+9
+8
+9
+8
+9
+8
+9
+Figure 2. Qualitative comparison of Qwen3-VL-8B with and without PTMR on PhyRef. Each row shows the same three frames with
+ground-truth masks (left), baseline predictions (middle), and predictions with PTMR (right). Each expression is evaluated separately.
+Matching colors and circled numbers link each expression to its mask.
+GeForce RTX 4090 with 48 GB of memory and measure
+inference time from model input to mask output.
+Effect of PTMR. Adding PTMR raises J&F from 54.55 to
+56.59 on this subset. PTMR scores each token under both
+the original video features and the temporal-mean reference
+during target identification, increasing mean inference time
+from 8.68 to 12.15 seconds per expression. Peak recorded
+GPU memory rises from 19.04 to 19.85 GiB. These mem-
+ory measurements cover the Qwen3-VL-8B stages and are
+lower bounds for the full pipeline.
+Comparison with other methods.
+Figure 1 shows that
+our pipeline with PTMR and GLUS-A both take about 12
+seconds per expression, yet our pipeline achieves a J&F of
+56.59 compared with 26.58 for GLUS-A. Our pipeline also
+achieves higher J&F in less time than MAViS, VISA, and
+Refer-Agent. Among the five comparison methods, only
+Sa2VA-8B is faster, averaging 3.96 seconds per expression
+with a J&F of 39.73.
+C. Qualitative Results on PhyRef
+Figure 2 compares predictions from Qwen3-VL-8B with
+and without PTMR in four PhyRef scenes. In Fig. 2 (a), one
+buoyant object rises beside the fan while another stays low
+beneath it. The baseline selects the lower object for both
+expressions. For expression ①, the baseline attributes both
+motions to the same object, describing it as “rising upward”
+while it “remains low beneath the airflow.” With PTMR, the
+description assigns the upward motion to the larger object
+beside the fan and identifies the smaller one beneath it as
+stationary. The resulting masks distinguish the rising ob-
+ject ①from the one held low ②.
+The collision scenes illustrate how the target depends
+on each object’s role. In Fig. 2 (b), the cushion and its
+seat initially move together. Their motions diverge when
+the seat stops and the cushion continues forward. Both re-
+sponses name the cushion for expression ④, but the base-
+line mask extends beyond the cushion as it leaves the seat.
+With PTMR, the mask follows the cushion more closely.
+2
+
+
+Table 3. RVOS inference prompt for target identification.
+Identify the object or objects referred to by the complete expres-
+sion in this RGB video. Use their visible motion, interactions,
+temporal order and relations to distinguish the target from other
+participants. Keep all original constraints, including negation and
+alternatives. Describe each physical target once; include multiple
+targets when the expression refers to multiple objects. A support-
+ing surface or interacting object is only a target if the expression
+refers to it.
+For each target, choose one supplied frame where it is clearly vis-
+ible and can be accurately localized. Give a concise description of
+that target’s appearance and position IN THAT FRAME, together
+with the visible temporal evidence that identifies it. The footer
+gives the original frame index. Do not confuse an index with the
+position in the sampled list. If no visible object matches, return an
+empty targets list.
+Expression: segment the lower suspended object that swings
+through the wider path as its elastic attachment lengthens, moving
+farther from the resting position than the neighboring suspended
+body
+Supplied frame indices:
+[0, 2, 4, 6, 9, 11, 13,
+15, 17, 19, 21, 23, 26, 28, 30, 32, 34, 36,
+38, 40, 43, 45, 47, 49]
+Return only JSON: {"targets":[{"description":
+"appearance and position at the anchor
+frame","anchor frame":0,"evidence":"brief
+observed action or relation distinguishing
+this target"}]}.
+In Fig. 2 (c), both methods identify the platform that col-
+lapses ⑦. For the same collision, expression ⑥refers to the
+ball that knocks down the supports. The baseline selects
+the other ball, while PTMR follows the one that delivers the
+impact.
+In Fig. 2 (d), both books leave their rotating platforms.
+Their paths diverge after they leave. The airflow deflects
+one book sideways while the other continues along its origi-
+nal course. Here the baseline describes two distinct trajecto-
+ries but assigns each to the wrong book. For expression ⑧,
+it attributes the deflection to the object “on the right blue
+cylinder.” With PTMR, the response identifies the book on
+the left and describes the one on the right as falling “straight
+down without bending.” The final masks likewise follow the
+left book for the deflection and the right book for the unde-
+flected trajectory.
+D. Prompts and Human Verification
+D.1. Inference Prompts
+The baseline and PTMR use the same prompts for target
+identification and box grounding. Tables 3 and 4 illustrate
+the two steps using the suspended-ball example in Fig. 6 of
+the main paper.
+Target identification. Given the expression and 24 sam-
+pled frames, the MLLM identifies the ball that swings far-
+Table 4. RVOS inference prompt for box grounding.
+Locate the specified target in this unmodified RGB frame. This
+target description was inferred from a video; use the actual visible
+image to identify its spatial extent. Draw a tight box around this
+object only, preserving its complete visible extent and excluding
+nearby participants or supporting surfaces.
+Original referring expression: segment the lower suspended ob-
+ject that swings through the wider path as its elastic attachment
+lengthens, moving farther from the resting position than the neigh-
+boring suspended body
+Target at this frame: The lower suspended soccer ball on the left
+side, swinging through a wider arc with its elastic attachment visi-
+bly lengthening, moving farther from the resting position than the
+neighboring suspended body. At frame 0, it is initially at rest, but
+by frame 4, it has swung significantly to the left, with its shadow
+cast far to the left, indicating a wider path compared to the right-
+side ball.
+Temporal evidence: The left soccer ball swings farther left than
+the right one, and its shadow extends further, indicating a wider
+path.
+The elastic attachment appears stretched, confirming in-
+creased distance from the resting position.
+Original frame index: 4
+Return only JSON {"bbox 2d":[x min,y min,x max,
+y max]}. Coordinates must be integers normalized to 0..1000
+relative to the full image width and height, with x min < x max
+and y min < y max. The upper-left image corner is (0,0),
+lower-right is (1000,1000).
+ther. With PTMR, it selects the left ball, chooses frame 4
+as the anchor, and describes the motion that distinguishes it
+from the neighboring ball.
+Box grounding. The MLLM uses this description and the
+supporting temporal evidence, together with the original ex-
+pression, to locate the ball in frame 4. It returns the bound-
+ing box [36, 748, 222, 934], which the segmenta-
+tion model uses to initialize the mask and propagate it in
+both directions.
+D.2. Annotation Prompts
+Referring expression generation. Using the prompt in Ta-
+ble 5, Qwen3.8-Flash drafts referring expressions from the
+scene caption and assigns each expression the IDs of the ob-
+jects it refers to. When several objects play the same role
+and all satisfy the description, the model generates one plu-
+ral expression and lists their IDs together.
+Annotation review.
+Using the prompt in Table 6, GPT
+checks whether the video frames support the described
+event and whether the ID-labeled masks identify all and
+only the objects that match the expression. It corrects the
+wording or target IDs when the visual evidence is clear and
+flags unresolved cases for human review.
+3
+
+
+Table 5. Dataset annotation prompt for generating referring expressions.
+Create a short list of useful referring segmentation annotations. Return JSON only.
+Evidence and selection:
+• Caption is the narrative source. Candidate Mapping Evidence only maps Caption participants and may correct a Caption
+detail when a concrete, relevant observation establishes a contradiction; missing, unseen, unresolved, or undetected evidence does not
+disprove the Caption. Do not build a new story from measurement labels. Use source-frame intervals only to qualify candidate
+matching; whole-track comparisons do not establish speed at a specific interaction.
+• Select exact candidate id values only from Target Candidates. Aliases only identify entities; color/material/style are weak
+identity clues; shared mask identity cannot provide an individual mask or independent peer comparison. Return a short visible-object
+category, not asset/actor/brand/color/material/style.
+• Use Caption grammar, causal order, relation endpoints, and candidate-local evidence.
+Distinguish initiator from affected end-
+point; preserve measured contact direction and ordered intermediates; do not collapse A -> B -> C into A -> C. Do not turn
+may/might/could/possibly into definite events. If an entity cannot be mapped, skip that relation instead of substituting another ob-
+ject.
+• mounted component carrier: select the whole carrier for carrier motion; select the component only when that component itself
+emits, blocks, is struck, or otherwise interacts.
+Grouping and budget:
+• Within one event and interaction role, if matching participants share the described behavior and the complete expression cannot dis-
+tinguish them, use one plural expression with all matching participants. Do not emit interchangeable singleton expressions. Shared
+category alone is not enough. If candidate-local evidence distinguishes outcomes, keep supported subsets separate and express the dis-
+tinction; magnitude difference alone does not distinguish queries that both describe the same shared behavior.
+• Return 0..{annotation limit} useful Caption-grounded annotations (the limit is 2 for SinglePhysics and 3 otherwise); this is a
+ceiling, not a quota. Participants must map to supplied candidates; resolver coverage is not required for every compatible Caption
+relation. Do not emit duplicate participant-ID annotations; merge useful stages for one target. Do not add a broad union that repeats
+separately annotated subsets; an overlapping subset needs an explicit contrasted outcome.
+• One annotation selects one side of an interaction: do not union a cause with its affected body, a moving body with its support, or an
+emitter with a reflector. A single selected target may still be described through several Caption-linked stages.
+Target and context exceptions:
+• Connectors and elastic elements are context only; a spin-producing surface is context rather than a spin target. For a springboard, elastic
+plate, or seesaw board, prefer a mappable external body’s useful response; annotate the board only as fallback or when the Caption
+gives it a distinct physical outcome. Prefer a measured external crank-driven body over the internal transmitting member unless the
+component has a distinct physical outcome.
+• Treat a balloon as a target only when the Caption distinguishes it through a separate outcome, comparison, collision, or deflection.
+Balloons sharing one payload remain lift context; do not emit an all-balloon group plus an overlapping subset for the same outcome.
+• scene relation evidence.optical path classifies the narrative, not a measured light ray. Reflective appearance alone does
+not establish beam redirection. A surface that is hit, moved, detached, or shattered remains a valid physical target; a light emitter is not
+a substitute for a redirecting or blocking surface.
+Multi-stage and expression:
+• Prefer one detailed, scene-specific expression linking multiple Caption stages for one target. Preserve the Caption’s grammatical
+subject and subject changes, causal order, and stage order. Use measured relations as support; replace only a stage explicitly contradicted
+by candidate-local evidence, and keep compatible surrounding stages. When contact produces a later visible response, use that response
+as the main clue rather than contact alone.
+• Begin with a generic head such as “segment the object that”, “segment the objects that”, or “segment the surface whose”. Prefer scene-
+specific detail over short generic role descriptions; there is no word limit, but do not pad with repetition, generic physics explanations,
+or unsupported events. Keep each action attached to its actual participant; preserve subject changes such as launcher -> projectile or
+impactor -> load, relative-motion reference surface, motion modes and stage order, light source vs beam, and existing attachment vs
+new attachment event.
+• Use a plural head and matching plural verb for multiple participants; describe their shared physical relation rather than enumerating
+category names. Do not include categories, aliases, IDs, actor names, colors, resolver labels, or hidden mechanisms in the expression.
+State the physical relation directly; do not use may/might/possible/appears hedging; do not replace an event with initial placement.
+Schema:
+{"events":[{"role":"snake case role","expression":"segment the object that ...",
+"participants":[{"candidate id":"exact candidate id","category":"short visible category"}]}]}
+Caption: {scene.get(’caption’, ’’)}
+Target Candidates: {compact(targets)}
+Context Candidates: {compact(contexts)}
+Candidate Mapping Evidence: {compact(observations)}
+Unavailable Caption Entities: {compact(unavailable)}
+4
+
+
+Table 6. Dataset annotation prompt for reviewing expressions and target IDs.
+You are reviewing referring segmentation annotations for videos of physical interactions. Review the provided batch, up to 100 scenes at a
+time. For each scene, use the caption, RGB frames, numbered candidate masks, generated expressions with assigned target IDs, and prior
+review records if available. Preserve the original model outputs and keep reviewed outputs separate from them.
+REVIEW EACH SCENE
+Review every expression, including scenes with multiple annotations. Also check no-expression scenes for missed worthwhile targets. Use
+the caption to understand the proposed event, RGB frames to check what is visible, masks to identify and track participants, and resolver
+evidence to distinguish similar candidates; resolver evidence is not a complete account of what happened.
+Check two questions separately:
+1. Is the described event accurate? Verify participants, roles, event order, and any claimed cause or outcome.
+2. Does the assigned mask identify exactly the object or group described? A true description attached to the wrong mask is still incorrect.
+Use frames before and after the critical moment when needed. Distinguish direct contact from passing nearby, and direct impact from
+movement transmitted through a support or another object. Preserve sequences: if a falling object touches a suspended load and later
+breaks on the floor, keep that order; do not say the suspended load shattered it. Single-frame overlap does not establish contact; a missing
+contact frame does not automatically invalidate an event if the surrounding sequence is clear. A caption-resolver disagreement is a reason
+to inspect the scene, not by itself a reason to reject the annotation.
+REVISE THE ANNOTATIONS
+Keep accurate, informative expressions. When evidence is clear, correct the wording, target IDs, or both. Write natural English that
+identifies the target through its interaction or motion, with enough scene-specific detail to distinguish nearby candidates. Use the caption
+where helpful, but do not copy unsupported claims, measurement labels, actor names, candidate numbers, or color cues into the expression.
+Preserve useful event sequences for the same target. Add another expression only for an independent target, a genuine contrast, or a
+different role. Do not impose a minimum count, invent differences, or paraphrase the same observation to fill a quota. Use a group mask
+only when the expression identifies the group and every member satisfies the description. Use separate expressions and masks when roles
+differ: a vehicle that hits a suspended load, a second vehicle that stops short, and a hanging object that swings into a rising box are distinct
+targets.
+HANDLE UNCERTAINTY
+Retain useful observations even when a later event is unclear. If an object clearly leaves a rotating surface but its later contact occurs
+off-screen, the departure can still identify it; do not guess what it hit. Mark a scene as having zero expressions only when no worthwhile
+target can be identified reliably, e.g. because of severe occlusion, darkness, or missing footage.
+BATCH OUTPUT
+Report two groups:
+1. Resolved from the evidence: apply the revisions and briefly identify the material corrections.
+2. Human review required: give the scene ID, relevant candidate IDs or mask numbers, and the exact question whose answer would
+change the expression or mask. Provide frame indices and mask numbers, plus links only if already available. Ask about the unresolved
+relationship, not the whole scene.
+After human confirmation, apply the decisions and export the reviewed expressions with their corresponding masks. Verify that each
+exported target matches its reviewed candidate ID or group. This confirmation and export step is handled outside the model’s batch output.
+D.3. Human Verification Criteria
+For cases flagged by GPT, we review the full video and the
+ID-labeled masks using the following four criteria.
+• Event accuracy. Do the actions occur in the order de-
+scribed, with the stated outcome?
+• Physical role accuracy. Does the expression attribute
+each action and its effect to the correct participant?
+• Referential clarity. Does the wording distinguish the in-
+tended object or group from other plausible targets?
+• Target ID accuracy and completeness.
+Does every
+listed ID match the full expression, and is every match-
+ing object included?
+For example, an expression may describe a collision ac-
+curately yet attribute the resulting motion to the object that
+delivered the impact. We revise ambiguous wording and
+vote on which target IDs match the complete expression.
+For a group expression, we add any missing member and
+remove any object that fails to match. If an overlooked par-
+ticipant plays a distinct role that warrants its own descrip-
+tion, we add a separate expression with its target ID.
+5

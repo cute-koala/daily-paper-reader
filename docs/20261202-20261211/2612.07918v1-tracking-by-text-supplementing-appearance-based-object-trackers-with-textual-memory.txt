@@ -1,0 +1,1355 @@
+Tracking-by-text: Supplementing Appearance-based Object Trackers with Textual
+Memory
+Aarush Umap
+Bharath Hariharan
+Cornell University
+SAM2
+Ours
+Figure 1. Top row: SAM2 fails to recover object track after camera motion seen in the middle column. Bottom row: Our pipeline,
+Tracking-by-text, correctly identifies the lost object with textual memory and continues tracking. Sequence from TREK-150 [16].
+Abstract
+Tracking objects in egocentric video provides rich informa-
+tion for downstream tasks like studying human behavior and
+training autonomous agents, however, the setting proves dif-
+ficult for current appearance-based trackers. Existing meth-
+ods focus on maintaining rich, high-dimensional short term
+memory to track appearance and spatial continuity. As such
+these methods underperform when scenes rapidly change in
+the face of sudden camera motion, motion blur, or occlusion.
+In this paper, we introduce a simple pipeline for object track-
+ing that builds cheap, long-term memory by way of language
+that we name Tracking-by-text. By supplementing the ap-
+pearance signals from base trackers with textual memory, we
+improve the ability to recover object tracks lost in complex
+egocentric scenes. Our pipeline is training-free, building on
+base trackers and acting only when they lose track. We show
+that this joint tracking improves performance by nearly 7
+points in tracking success. Additional results can be found
+at https://trackingbytext.github.io/.
+1. Introduction
+Consider Figure 1, where a person grabs a plate with their
+left hand, grabs a sponge with their right, and proceeds to
+wash the plate. It is a simple, every-day interaction, but state-
+of-the-art object trackers like SAM2 [29] flounder: when the
+egocentric camera moves suddenly from the dishes to the
+sink, SAM2 loses track. The reason is that there are now too
+many round white things in the field of view. Which round
+white item is it supposed to track?
+Tracking failures like this are ubiquitous. Trackers fail
+when the camera moves too quickly, objects move out of
+view, when they are occluded by other objects, or when they
+are surrounded by distractors of similar appearance. The
+reason for these failures is that existing trackers seem to rely
+primarily on appearance and 2D spatiotemporal continuity:
+they expect objects to maintain their appearance and to move
+slowly through the visual field. When the camera moves
+suddenly, or the object is occluded or is out of frame, the spa-
+tiotemporal cue is lost. When the object re-enters the frame
+but is surrounded by other objects of similar appearance,
+trackers struggle to re-identify the object.
+These failures are particularly exacerbated in egocentric
+videos for a multitude of reasons. First, people move their
+head frequently to focus on the next task they need to do,
+causing significant, rapid camera motion. Second, people
+often move objects around, causing objects to disappear
+from view, and reappear later. As such, trackers struggle
+significantly more in egocentric videos [16, 17].
+How can we mitigate these failures? We posit that higher-
+level reasoning beyond appearance and spatial position is
+necessary. For instance, in Figure 1, we can see that the plate
+in question is being held by the person’s hand, which means
+that likely the person is carrying the plate. Therefore, when
+1
+arXiv:2612.07918v1  [cs.CV]  4 Dec 2026
+
+
+Stage 1
+Detect
+Failure
+Stage 2
+Describe
+Stage 3
+Ground & Verify
+Stage 4
+Reprompt & Resume
+SAM2
+obj_score_logit
+time
+trigger Stage 2
+Tracked history
+Match found
+DINO (
+)
+Tracked history
+Ours
+PerceptionLM
+{
+  "category": "plate",
+  "attributes": ["white", "circular"],
+  "holder": "left_hand",
+  "location": "on the counter"
+}
+“the white circular plate
+in the left hand”
+MolmoPoint
+SAM2
+τ
+object lost
+Figure 2. A summary of the Tracking-by-text pipeline.
+the camera moves suddenly and we lose track of the plate
+amidst a sea of similar round white objects, we can simply
+search for the round white plate held by the person’s hand
+and – voila! – easily disambiguate to find the right object.
+In this paper we formalize this insight into an object
+tracking pipeline that specifically targets failures of modern
+state-of-the-art trackers such as SAM2. Our pipeline (a)
+detects when the base SAM2 tracker fails, (b) calls a vision
+language model to describe the object’s state just before it
+disappeared, and (c) uses a grounding model to recover the
+object from this state description when it reappears. Thus,
+our system maintains a textual memory of object state just be-
+fore disappearance, and uses this textual memory to recover
+when the object re-emerges. Our approach, which we chris-
+ten Tracking-by-text, is training-free and is designed so that
+it only kicks in when the base tracker fails, thus providing a
+strict improvement over prior art.
+We evaluate our approach on the challenging egocentric
+tracking domain, where tracking failures are frequent. We
+find that our approach provides nearly a 7 point improvement
+in tracking success on difficult sequences from EgoTracks
+[31] a 4.2 point improvement on sequences with object dis-
+appearances in the TREK-150 benchmark[16].
+2. Related Works
+2.1. Tracking Paradigms
+Early learning-based methods for object tracking frame the
+problem definition as a classification and estimation task
+[3, 14]. Although these methods factor in both the object of
+interest and its surrounding, they require expensive updates
+and suffer from noise introduced at any point [11]. The task
+of single object tracking has since experienced 3 main shifts
+in paradigms that improve upon its predecessors to better
+remember an object’s appearance and location.
+Tracking-by-detection. Following the success of deep ob-
+ject detection models [21], tracking models adopted deeper
+architecture to isolate visual feature embeddings of template
+2
+
+
+Visual History
+Textual Memory
+Point to...
+{
+    “category”: “spoon”,
+    “attributes”: [“wooden”],
+    “holder”: “right_hand”,
+    “location”: “on the counter”
+}
+“the wooden spoon in
+the right hand”
+{
+    “category”: “water bottle”,
+    “attributes”: [“plastic”],
+    “holder”: “none”,
+    “location”: “on the counter”
+}
+“the plastic water
+bottle on the
+counter”
+{
+    “category”: “knife”,
+    “attributes”: [“metal”],
+    “holder”: “left_hand”,
+    “location”: “in the sink”
+}
+“the metal knife in
+the left hand”
+{
+    “category”: “receipt”,
+    “attributes”: [“paper”],
+    “holder”: “none”,
+    “location”: “in the basket”
+}
+“the paper receipt in
+the basket”
+Figure 3. Qualitative examples of JSON responses generated by PerceptionLM[8]. The right most column shows the compiled phrase that
+MolmoPoint[9] then receives.
+objects and compare detections of similar objects in subse-
+quent frames. Siamese networks are a popularly leveraged
+architecture to directly facilitate the comparison of object
+features but face challenges with visually similar distractor
+objects and continually changing target object appearances
+[2, 33, 37].
+Tracking-by-attention. While tracking-by-detection fo-
+cuses on a single frame’s search regions and their relation to
+a single template, tracking-by-attention utilizes the global na-
+ture of transformers to look beyond local neighborhoods of
+information and factor in temporal information without the
+need of explicit heuristics [25]. Transformer based models
+largely out-compete the tracking-by-detection but underper-
+form when object absences get longer [10, 25, 31, 34, 36].
+Tracking with explicit memory. Recent methods explicitly
+leverage dedicated memory systems to address common
+issues like object disappearances and reappearances,
+appearance changes, occlusions, and distractions [6, 7, 29].
+The memory-based paradigm extrapolates transformers’
+spatio-temporal reasoning to act on persistent representa-
+tions of frames and masks. To this end, XMem introduces a
+hierarchical multi-store memory which Cutie complementes
+with learned object queries. SAM2 combines and refines
+these concepts with large scale training, quickly cementing
+itself as a competitive solution to object tracking. Follow
+ups of SAM2 like SAMURAI [35] and DAM4SAM
+[32] improve results on long video by adjusting memory
+mechanisms and training data.
+Each of the discussed paradigms relies on visual charac-
+teristics and their similarity to assign tracks, failing in the
+difficult first person vision setting where visual continuity
+is not guaranteed. Our approach differs in that we extend
+the reasoning beyond pure appearance-based matching to
+add explicit textual memory that better informs the tracking
+process.
+2.2. Grounding with MLLMs
+As multi-modal research advances visual and language pro-
+cessing, frontier models seek to marry the two modalities
+by enabling grounded reasoning [1, 23, 28]. Building on
+the transformative work CLIP [27], modern methods use the
+shared embedding space to accomplish tasks from caption-
+ing [28] to localization [1, 9, 24]. Recently, attention has
+shifted towards improving understanding in videos [1, 8, 38].
+Our approach leans on both directions, namely with video
+captioning and grounding to build a representative textual
+memory.
+3
+
+
+SS
+NPS
+P
+R
+F1
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Score
+.34
+.33
+.34
+.32
+.33
+.57
+.59
+.64
+.56
+.60
+.61
+.64
+.65
+.61
+.63
+Molmo+SAM2
+SAM2 baseline
+Ours
+Figure 4. Comparison between Tracking-by-text (Ours), SAM2, and the naive baseline Molmo+SAM2 on the 38 TREK-150 sequences with
+at least one object absence. In such cases, our pipeline outperforms both SAM2 and the naive baseline across all metrics.
+2.3. Egocentric Tracking
+Recently, there has been a growing interest in recovering the
+performance lost due to the challenging nature of egocentric
+video. As majority of prior datasets and benchmark are all
+centered around third person video [18, 22], the community
+has banded together to gather and annotate sizable egocentric
+data with works like Epic-Kitchens and Ego4D [12, 13, 20].
+Subsets of these works extend challenges to include object
+tracking [15, 31].
+In the egocentric setting, generic object trackers show
+a decline in performance which has inspired methods like
+EgoSTARK [31] to adjust training data such that the domain
+gap is reduced. However, fine-tuning methods suffer from
+lack of generality. Our method is training-free and build on
+the otherwise strong performance of large scale trackers like
+SAM2.
+Tracking in egocentric can be extended to 3D where the
+goal is no longer to simply find the object per frame but
+rather to know the precise 3D coordinates of the object at all
+times. OSNOM [26] formalizes the 3D tracking wherein the
+task requires tracking world-coordinate locations of a target
+object even when it is out of sight. Lift, Match, Keep [26]
+and Whareformer [4] use known camera poses and object
+features to associate objects with existing tracks leaving the
+method vulnerable in scenes where 3D geometry and camera
+information is completely unknown. LEDGER [5] builds a
+memory of objects in an egocentric scene that can be queried
+for spatio-temporal localization, and although not explic-
+itly a tracking system, can help relocate objects. However,
+this system underperforms in cases of high frequency hand-
+object interactions and inherits the 3D geometry concerns
+from aforementioned methods. Tracking-by-text remains in
+2D but adopts asking the basic questions: what is the object
+and where is it.
+3. Method
+Object tracking requires reasoning about an object’s past
+and the past’s implication for its future. Modern trackers im-
+bue this reasoning through feature representations of tracks
+and object appearances. However, these methods fail when
+scenes rapidly change and in Figure 1, we see exactly one
+such case: when the camera wearer quickly turns their head
+to the sink, SAM2 fails to keep track of the plate it was
+prompted to follow. With Tracking-by-text, we present a
+solution that recalls an object’s last seen state as high-level
+reasoning to recover a base tracker’s lost tracks.
+In this section, we explore the components that define
+our pipeline that adds textual memory for object tracking.
+Our method improves SAM2 in situations it finds difficult
+in 4 stages. First, we use SAM2’s own internal signals to
+determine when our pipeline must activate. We then use a
+vision language model (VLM) to compactly remember the
+object’s trajectory thus far. After, we relocate the object
+using the additional textual information. Finally, we return
+back to object tracking with SAM2 with stronger signals. A
+summary of the pipeline is shown in Figure 2.
+3.1. Trigger Signals
+In the egocentric setting, objects often disappear from the
+scene or get blurred in instances of rapid camera motion
+causing difficulty in recovering objects for existing trackers.
+While an object remains in frame, however, trackers excels
+[17]. As such, our pipeline exists to recover only from those
+difficult cases and return a base tracker’s stability. To test
+this effect, we use state-of-the-art tracker, SAM2 [29]. To
+know when our system must be called, we investigate using
+SAM2’s own occlusion score. On top of its mask prediction
+for each frame, SAM2 emits an occlusion score that has
+been tuned to predict if the object is present in the scene
+and a predicted IoU score that aims to measure mask-quality.
+We elect the occlusion score as it maps best with our intent
+4
+
+
+SS
+NPS
+P
+R
+F1
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Score
++0.07
++0.07
+-0.02
++0.07
++0.04
+Ours
+SAM2
+Figure 5. Comparison between Tracking-by-text (Ours) and SAM2 on the Ego50 subset of EgoTracks. Marked above each pair are the
+deltas measured where ∆is the paired difference (Ours - SAM2). On Success Score (SS), Tracking-by-text outperforms SAM2 by 13.8%.
+to find when SAM2 believes the object may be missing.
+While the score varies largely between predictions and does
+not serve well as a confidence metric, the sign of the raw
+logits directly correlates with its decision to emit a mask. To
+trigger our system, we wait for ntrigger frames where raw
+logit score < 0.0 signaling that SAM2 believes the object
+has been missing for at least ntrigger frames. In these cases,
+SAM2 does not make any predictions.
+3.2. Tracking in Language
+Within our pipeline after experiencing a trigger, we incite
+reasoning about the object’s history by prompting a VLM
+with annotated frames. The VLM’s goal is to concisely
+convey the object’s state from before SAM2 stopped its
+tracking. To achieve this, we leverage PerceptionLM’s [8]
+ability to understand video and its video captioning strength.
+Naively asking the model where it thinks the object is
+leads to unstructured output often misclassifying the object
+entirely. Instead, we choose to separate the reasoning in
+two parts: (1) recognizing the object and its attributes and
+(2) understanding the object’s history for localization. To
+better inform PerceptionLM on these two tasks, we supply
+frames annotated with SAM2 produced masks represented
+as bounding boxes. We choose bounding boxes over masks
+as a non-trivial failure point of mask annotations is conflat-
+ing properties of the mask with those of the object, most
+commonly overlay color. Rather than exhaustively providing
+all frames, we use a max of 20 evenly spaced frames as to
+avoid using the full budget and receiving degenerate outputs.
+To explicitly force the separation of reasoning described
+above, we request the output to be in JSON structure with
+the following fields: category, attributes, holder,
+location. Category is a short 1-3 name of the object.
+The attributes field asks for a list of 0-2 visible features that
+help differentiate the object from similar objects. We then
+split the object’s possible location into two fields that iden-
+tify whether the object is in someone’s hands or stationary
+respectively. We propose using this intentional divide as
+stationary objects can be described by static locations but
+hand held objects rapidly move and can be located by first
+locating the hands. The holder specifically queries which
+hand(s) the object resides in as four possible options, left,
+right, both, or none. Location is only non-null when holder
+is none and is prompted to be a short phrase of where the
+object rests. Qualitative examples are shown in Figure 3. We
+then compile the JSON into a readable phrase which prefers
+hand state information over static location descriptions. This
+choice is made as any hand-held object is likely to experi-
+ence motion and cannot be described by a single location.
+We additionally experiment with providing these motivations
+directly to the VLM and allowing it to compose the final
+phrase itself without any explicit JSON structuring. In this
+configuration, each field is described individually and the
+VLM is prompted to construct its phrase in the exact manner
+mentioned in the following step.
+3.3. Re-identifying the Object
+To re-identify the object based on its history and context
+clues, we assign MolmoPoint the job of finding candidate
+pixel locations in subsequent frames. We design the phrase
+produced by the VLM to allow MolmoPoint to properly
+locate the object in any given frame following the struc-
+ture ”Point to the [attribute] [object category] [location/hand
+state]”. MolmoPoint’s coarse-to-fine search lends itself to
+the phrase format where it can first look towards the static
+location or hand state as described and then refine its search
+to the object’s specification.
+While MolmoPoint shows impressive ability to locate the
+described object, we take precautionary steps to avoid trust-
+ing false positives. Marrying the language based localization
+with appearance based matching, we perform a similarity
+check with historical object appearance that mitigates using
+5
+
+
+incorrect points. First, we use the point as a direct prompt
+to SAM2 in image mode which returns a set of 3 masks
+{M1, M2, M3} where each mask Mi corresponds to a pre-
+diction at a specific scale. These masks are emitted as a
+point is an ambiguous prompt. We then compute DINOv3
+[30] mean pooled features for each mask in the tracking his-
+tory {H1, . . . , HT }. In order to manage a growing history
+and changing appearances, we find the k-medoid features
+{ ˆ
+H1, . . . , ˆ
+Hk}. Similarly, we mean pool the features of
+the 3 candidate masks such that we have { ˆ
+M1, ˆ
+M2, ˆ
+M3}.
+Once we have collected historical features and candidate fea-
+tures, we compute the max pairwise similarly where indices
+i ∈{1, . . . , k}, j ∈{1, 2, 3} as
+max
+j
+cosine sim( ˆ
+Hi, ˆ
+Mj)
+and use the mask associated with ˆ
+Mj as the chosen mask.
+We only accept the mask if the resulting similarity score
+exceeds some threshold τsim. This process is illustrated in
+the third row of Figure 2.
+3.4. Reprompting SAM2
+Upon finding Mj, our pipeline must use SAM2 to continue
+tracking the object. SAM2 accepts additional prompts to use
+as corrections, a behavior we take advantage of by prompt-
+ing at frame j with the bounding box that describes Mj. The
+bounding box allows SAM2 to condition its segmentation
+of frame j directly on its history providing a second confir-
+mation of mask scale. From there, we loop back to the first
+step of the pipeline and execute until the end of the frames.
+If SAM2’s original video track has a mask at frame j or ear-
+lier, we opt to use SAM2’s prediction and allow it continue
+instead. We make this choice as SAM2 benefits from high
+quality short term spatiotemporal memory, allowing it to
+find objects at small scales on recovery. In effect, this acts
+as a race between SAM2 and the earlier step giving SAM2
+to chance to recover on its own.
+4. Experiments
+Datasets. We evaluate our pipeline on two egocentric, sin-
+gle object tracking datasets, namely TREK-150[16] and
+EgoTracks[31].
+TREK-150 is built from EPIC-KITCHENS-55 [12] and
+features 150 object tracking sequences with densely anno-
+tated bounding boxes. In TREK-150, objects in the dataset
+disappear an average of 0.6 times per sequence for a mean
+duration of 0.4s. We compute performance of baselines and
+our pipeline over the entire benchmark at 10fps using the
+OPE protocol.
+EgoTracks is a large scale subset of Ego4D [19] with
+clearly defined training, validation, and evaluation splits. We
+reserve the tracks in the validation set for our benchmark-
+ing and use a small fraction of training videos for sweeping
+Table 1. Comparison with baselines over TREK-150 sequences.
+Arm
+SS
+NPS
+P
+R
+F1
+Molmo+SAM2
+0.449
+0.463
+0.457
+0.438
+0.447
+SAM2
+0.715
+0.752
+0.758
+0.723
+0.740
+Ours
+0.726
+0.763
+0.762
+0.735
+0.748
+similarity thresholds. Due to compute constraints, we ar-
+bitrarily sample 50 such sequences from unique videos as
+our test set, which we will refer to as Ego50. EgoTracks
+evaluates on 4 protocols varying where tracking begins and
+where the template comes from. These protocols were de-
+signed for trackers that take in a cropped image of the target
+object from the video and use that to initialize the trackers
+from any start location. To match SAM2’s expectations,
+we introduce a new protocol, Visual Crop Template - For-
+ward (VCT-Forward) wherein the crop’s bounding box is
+the prompt and tracking begins from the frame the crop was
+annotated at. Under VCT-Forward, objects disappear 12.7
+times on average, with a mean duration of 13.8s in Ego50.
+We compute performance over these two subsets at the anno-
+tation rate, 5fps.
+Metrics. We primarily measure the Success Score (SS) and
+Normalized Precision Score (NPS) metrics as used in [16].
+We similarly adopt EgoTracks’ [31] metrics for Precision
+(P), Recall (R), and F1. We exclude both General Success
+Robustness, as it better fits TREK-150’s MSE protocol, and
+sweeps over multiple confidence thresholds for EgoTracks
+style metrics as there exists no such analog for SAM2.
+Implementation Details. Our pipeline employs SAM2 [29]
+as the base tracker, MolmoPoint-8B [9] as the grounding
+model, DINOv3 [30], and PerceptionLM-8B [8]. For Ego-
+Tracks, we run MolmoPoint at a stride of 2. We select
+τsim=0.8 by minimally tuning over a few sequences of the
+EgoTracks training split totaling 12% of the size of Ego50.
+4.1. Baseline Comparisons
+We compare our method against two baselines, each at differ-
+ent ends, tracking either with appearance or with text. For the
+former case, we use SAM2 as it has shown impressive perfor-
+mance on general tracking, analyzing object appearances to
+inform its predictions. At the other end of the spectrum, we
+use a combination of MolmoPoint and SAM2 in image mode
+that we refer to as Molmo+SAM2. These two settings are
+given initial prompts corresponding to their domain where
+SAM2 is given the ground truth bounding box at the first
+frame and Molmo+SAM2 is given the ground truth noun.
+We convert TREK-150 nouns into human readable nouns by
+moving the main noun as needed, for example pan:dust
+becomes ”dust pan”.
+TREK-150. Looking closely at the 38 sequences where
+6
+
+
+the objects disappear at least once Figure 4, we see that
+Tracking-by-text improves performance against both base-
+lines across all metrics. Molmo+SAM2’s SS is outperformed
+by 25.6 points and SAM2’s SS by 4.2. Our pipeline only acts
+when SAM2’s own signal suggests the object is presumed
+absent and is not recovered within ntrigger frames. On all
+other cases, Tracking-by-text simply defers to SAM2 for
+predictions. As such, we remain an improvement of both
+baselines as seen in Table 1 where metrics are computed
+over the entire TREK-150 dataset. Here, Tracking-by-text
+nets 1.1 points of improvement over SAM2 and 27.7 points
+over Molmo+SAM2.
+EgoTracks. EgoTracks presents longer and more frequent
+object disappearances giving us an additional insight into
+how textual memory serves as concise long-term memory.
+Given the challenging cases presented in Ego50, we see
+SAM2’s memory system fail to relocate objects after long
+absences. Figure 5 shows 6.6 points of improvement over
+SAM2 in this setting taking SS from 0.475 to 0.542, a 13.8%
+increase in performance. We break down these cases further
+by disappearance length in Table 2 to isolate our pipeline’s
+effectiveness during long absences. We see that as absence
+duration increases beyond 10s, Tracking-by-text’s tracking
+success pulls further ahead of SAM2.
+These findings
+elucidate textual memory’s use as a compact representation
+of object state.
+We believe that when dealing with egocentric challenges
+like sudden camera motion and frequent occlusion, trackers
+designed to follow visually similar features fail as their mem-
+ory gets filled with absent frames. Text, however, remains
+invariant near the loss of track as it captures longer present
+history as memory. As absences grow longer, SAM2’s FIFO
+memory can no longer has reliable information about the
+last seen state of the object. Our Tracking-by-text pipeline,
+however, can maintain context on the object’s last seen lo-
+cation indefinitely as it does not need to update when the
+object is not being tracked. The text-only Molmo+SAM2
+baseline forgoes memory entirely and therefore severely
+under-performs. While it can consistently reference what
+the object is should locate is, it cannot reference where the
+object has been leading it to predict on distractors.
+4.2. Pipeline Component Justification
+The design choices behind our pipeline are systematically
+ablated and summarized in Table 3.
+We find that removing the similarity check with DINOv3
+reduces SS by 2.1 points largely because MolmoPoint often
+finds distractor objects, an effect that is in practice miti-
+gated by comparisons with historical appearances. Although
+SAM2 does this on its own internally, it seems its memory
+falters in the face of long absences. Our similarity check
+complements SAM2’s version by comparing against features
+Table 2. Comparison with the SAM2 baseline on Ego50, split by
+longest absence duration.
+<10 s (n=16)
+10–30 s (n=16)
+30 s+ (n=18)
+Metric
+SAM2
+Method
+SAM2
+Method
+SAM2
+Method
+SS
+0.595
+0.612
+0.424
+0.525
+0.415
+0.495
+NPS
+0.606
+0.625
+0.429
+0.537
+0.399
+0.491
+P
+0.519
+0.510
+0.573
+0.680
+0.655
+0.607
+R
+0.595
+0.613
+0.408
+0.517
+0.398
+0.485
+F1
+0.554
+0.556
+0.508
+0.588
+0.496
+0.540
+Table 3. Ablation results measured over TREK-150. The table is
+ordered in rank of Success Score (SS) where the bottom row is the
+best performing setting.
+Setting
+SS
+NPS
+P
+R
+F1
+SAM2 baseline
+0.715
+0.752
+0.758
+0.723
+0.740
+– DINO
+0.715
+0.751
+0.724
+0.724
+0.724
+– SAM2 Race
+0.706
+0.741
+0.765
+0.714
+0.739
+– JSON
+0.726
+0.763
+0.762
+0.735
+0.748
+Ours
+0.726
+0.763
+0.762
+0.735
+0.748
+representing across a more comprehensive duration of time.
+When removing the SAM2 race, we find SS falls by 2
+points. Without the race condition, MolmoPoint fails to lo-
+cate objects until they are recognizably within the scene and
+the similarity check is more likely to pass later when more of
+the object re-enters the scene. As such, the pipeline without
+the race finds the object slightly later than it would other-
+wise reducing recall. However, reserving similar precision
+suggests that the pipeline recovers roughly the same object
+SAM2 might have on its own, validating its correctness.
+Removing JSON structure prompting does not change
+performance suggesting that VLMs like PerceptionLM can
+implement the basic logic of deciding to prefer hand-state in
+one-shot before returning its response. We maintain the use
+of JSON structuring as a protection against rare edge cases
+of faulty output caused when short phrases fail to fit within
+the max token limit.
+4.3. Qualitative Results
+We showcase qualitative tracking results on the two baselines
+and Tracking-by-text in Figure 6. In the 6 different examples,
+Molmo+SAM2 and SAM2 show a consistent pattern. The
+former predicts at almost every frame, and is often wrong.
+SAM2 exhibits the opposite behavior in that it refuses to
+make predictions after rapid camera motion causes it to lose
+track. Take, for instance, the sequence in the top left corner.
+Molmo+SAM2 predicts the wrong object before, during,
+and after the object’s disappearance. SAM2 correctly stops
+predicting masks while the object is gone after the camera
+7
+
+
+IoU 0.00
+wrong object
+IoU 0.00
+IoU 0.88
+no pred.
+lost
+IoU 0.88
+no pred.
+IoU 0.57
+re-prompt
+VLM phrase: "the glass bottle in the left hand"
+IoU 0.93
+wrong object
+IoU 0.42
+IoU 0.95
+no pred.
+lost
+IoU 0.95
+no pred.
+IoU 0.79
+re-prompt
+VLM phrase: "the electric plastic blender on the counter"
+IoU 0.81
+wrong object
+wrong object
+IoU 0.86
+no pred.
+no pred.
+IoU 0.86
+no pred.
+wrong object
+VLM phrase: "the knife is being washed by the person in the sink"
+IoU 0.71
+no pred.
+IoU 0.85
+IoU 0.71
+no pred.
+lost
+IoU 0.71
+no pred.
+IoU 0.84
+re-prompt
+VLM phrase: "the wall decoration picture on the wall"
+IoU 0.87
+wrong object
+IoU 0.85
+IoU 0.92
+no pred.
+lost
+IoU 0.92
+no pred.
+IoU 0.69
+re-prompt
+VLM phrase: "the metal lawnmower on the floor"
+IoU 0.89
+wrong object
+IoU 0.93
+IoU 0.86
+no pred.
+lost
+IoU 0.86
+no pred.
+IoU 0.92
+re-prompt
+VLM phrase: "the small white container on the table"
+time 
+Molmo
++SAM2
+"jar"
+SAM2
+Ours
+Molmo
++SAM2
+"blender"
+SAM2
+Ours
+Molmo
++SAM2
+"knife"
+SAM2
+Ours
+Molmo
++SAM2
+"picture"
+SAM2
+Ours
+Molmo
++SAM2
+"lawn
+mower"
+SAM2
+Ours
+Molmo
++SAM2
+"bucket"
+SAM2
+Ours
+GT
+Molmo+SAM2
+SAM2
+Ours
+Figure 6. Qualitative examples of tracking. Each group of 3 rows is organized as follows. First row is the naive baseline Molmo+SAM2,
+followed by SAM2, with our pipeline as the bottom row. The leftmost column of every row is before an object disappearance, the middle
+column is the frame of disappearance, and the right column is our pipeline finding a match. Molmo+SAM2 is labeled with the noun used
+and the phrase our pipeline produces is found under its predictions.
+wearer snaps their head to the right but fails to recover the
+jar even as it re-enters the frame. Tracking-by-text, however,
+uses its memory to recall that the object was just picked up
+and is likely to be in the hand upon re-entry, ultimately track-
+ing the jar correctly. This observation holds across examples.
+Occasionally, Molmo+SAM2 can recover an object simply
+by looking for the noun at the cost of false positives along
+the way. We additionally present a failure case of Tracking-
+by-text wherein semantic similarity is not a strong enough
+gate the prediction made. Although Tracking-by-text does
+recover only a few frames later, this example suggests a need
+for more robust distractor awareness.
+5. Conclusion
+We introduce a simple training-free pipeline, Tracking-by-
+text, that acts on base trackers to recover from failures. Our
+system maintains a textual memory of an object’s state that
+assists in re-locating it after a disappearance. We find that
+by annotating a tracker’s history and describing the object’s
+last seen state we can infer where the object may re-enter.
+This system reliably relocates objects that have been lost
+8
+
+
+by existing trackers, especially in situations of long object
+disappearances. We compare against a naive baseline testing
+how pure textual systems fair and against SAM2, a leading
+appearance-based system, and find that jointly using both
+appearance based priors and textual memory allow for better
+performance than when used alone.
+6. LLM Statement
+The authors of this work take full responsibility for all con-
+tent and findings. We used generative AI tools for code im-
+plementation and execution. These tools were not used for re-
+search ideas, experimental design, or evaluation and analysis
+of the results.
+References
+[1] Shuai Bai, Keqin Chen, Xuejing Liu, Jialin Wang, Wenbin Ge,
+Sibo Song, Kai Dang, Peng Wang, Shijie Wang, Jun Tang,
+Humen Zhong, Yuanzhi Zhu, Mingkun Yang, Zhaohai Li,
+Jianqiang Wan, Pengfei Wang, Wei Ding, Zheren Fu, Yiheng
+Xu, Jiabo Ye, Xi Zhang, Tianbao Xie, Zesen Cheng, Hang
+Zhang, Zhibo Yang, Haiyang Xu, and Junyang Lin. Qwen2.5-
+VL Technical Report, 2025. arXiv:2502.13923 [cs.CV]. 3
+[2] Luca Bertinetto, Jack Valmadre, Jo˜ao F. Henriques, Andrea
+Vedaldi, and Philip H. S. Torr. Fully-Convolutional Siamese
+Networks for Object Tracking, 2021.
+arXiv:1606.09549
+[cs.CV]. 3
+[3] Goutam Bhat, Martin Danelljan, Luc Van Gool, and Radu
+Timofte. Learning Discriminative Model Prediction for Track-
+ing. In 2019 IEEE/CVF International Conference on Com-
+puter Vision (ICCV), pages 6181–6190, Seoul, Korea (South),
+2019. IEEE. 2
+[4] Jacob Chalk, Saptarshi Sinha, Dima Damen, Yannis Kalan-
+tidis, and Diane Larlus.
+Whareformer:
+Learning to
+Track What is Where in Long Egocentric Videos, 2026.
+arXiv:2607.08537 [cs.CV]. 4
+[5] Shravan Chaudhari, William Paul, Suchi Saria, Rama Chel-
+lappa, and Homanga Bharadhwaj. Never look back: Under-
+standing persistence in 3d object memory from egocentric
+videos, 2026. 4
+[6] Ho Kei Cheng and Alexander G. Schwing. XMem: Long-
+Term Video Object Segmentation with an Atkinson-Shiffrin
+Memory Model. In Computer Vision – ECCV 2022, pages
+640–658. Springer Nature Switzerland, Cham, 2022. Series
+Title: Lecture Notes in Computer Science. 3
+[7] Ho Kei Cheng, Seoung Wug Oh, Brian Price, Joon-Young
+Lee, and Alexander Schwing. Putting the Object Back into
+Video Object Segmentation, 2024. arXiv:2310.12982 [cs.CV].
+3
+[8] Jang Hyun Cho, Andrea Madotto, Effrosyni Mavroudi, Tri-
+antafyllos Afouras, Tushar Nagarajan, Muhammad Maaz,
+Yale Song, Tengyu Ma, Shuming Hu, Suyog Jain, Miguel
+Martin, Huiyu Wang, Hanoona Rasheed, Peize Sun, Po-Yao
+Huang, Daniel Bolya, Nikhila Ravi, Shashank Jain, Tammy
+Stark, Shane Moon, Babak Damavandi, Vivian Lee, Andrew
+Westbury, Salman Khan, Philipp Kr¨ahenb¨uhl, Piotr Doll´ar,
+Lorenzo Torresani, Kristen Grauman, and Christoph Feichten-
+hofer. PerceptionLM: Open-Access Data and Models for
+Detailed Visual Understanding, 2025.
+arXiv:2504.13180
+[cs.CV]. 3, 5, 6
+[9] Christopher Clark, Yue Yang, Jae Sung Park, Zixian Ma, Jieyu
+Zhang, Rohun Tripathi, Mohammadreza Salehi, Sangho Lee,
+Taira Anderson, Winson Han, and Ranjay Krishna. Molmo-
+Point: Better Pointing for VLMs with Grounding Tokens,
+2026. arXiv:2603.28069 [cs.CV]. 3, 6
+[10] Yutao Cui, Cheng Jiang, Limin Wang, and Gangshan Wu.
+MixFormer: End-to-End Tracking with Iterative Mixed At-
+tention, 2022. arXiv:2203.11082 [cs.CV]. 3
+[11] Kenan Dai, Yunhua Zhang, Dong Wang, Jianhua Li, Huchuan
+Lu, and Xiaoyun Yang. High-Performance Long-Term Track-
+ing with Meta-Updater, 2020. 2
+[12] Dima Damen, Hazel Doughty, Giovanni Maria Farinella,
+Sanja Fidler, Antonino Furnari, Evangelos Kazakos, Da-
+vide Moltisanti, Jonathan Munro, Toby Perrett, Will Price,
+and Michael Wray. Scaling Egocentric Vision: The EPIC-
+KITCHENS Dataset, 2018. arXiv:1804.02748 [cs.CV]. 4,
+6
+[13] Dima Damen, Hazel Doughty, Giovanni Maria Farinella, An-
+tonino Furnari, Evangelos Kazakos, Jian Ma, Davide Molti-
+santi, Jonathan Munro, Toby Perrett, Will Price, and Michael
+Wray. Rescaling Egocentric Vision, 2020. arXiv:2006.13256
+[cs.CV]. 4
+[14] Martin Danelljan, Goutam Bhat, Fahad Shahbaz Khan, and
+Michael Felsberg. ATOM: Accurate Tracking by Overlap
+Maximization, 2019. arXiv:1811.07628 [cs.CV]. 2
+[15] Ahmad Darkhalil, Dandan Shan, Bin Zhu, Jian Ma, Amlan
+Kar, Richard Higgins, Sanja Fidler, David Fouhey, and Dima
+Damen. Epic-kitchens visor benchmark: Video segmentations
+and object relations, 2022. 4
+[16] Matteo Dunnhofer, Antonino Furnari, Giovanni Maria
+Farinella, and Christian Micheloni. Is First Person Vision
+Challenging for Object Tracking? In 2021 IEEE/CVF Interna-
+tional Conference on Computer Vision Workshops (ICCVW),
+pages 2698–2710, 2021. ISSN: 2473-9944. 1, 2, 6
+[17] Matteo Dunnhofer, Zaira Manigrasso, and Christian Mich-
+eloni. Is Tracking really more challenging in First Person
+Egocentric Vision?, 2025. arXiv:2507.16015 [cs.CV]. 1, 4
+[18] Heng Fan, Hexin Bai, Liting Lin, Fan Yang, Peng Chu, Ge
+Deng, Sijia Yu, Harshit, Mingzhen Huang, Juehuan Liu, Yong
+Xu, Chunyuan Liao, Lin Yuan, and Haibin Ling. LaSOT: A
+High-quality Large-scale Single Object Tracking Benchmark,
+2020. 4
+[19] Kristen Grauman, Andrew Westbury, Eugene Byrne, Zachary
+Chavis, Antonino Furnari, Rohit Girdhar, Jackson Hamburger,
+Hao Jiang, Miao Liu, Xingyu Liu, Miguel Martin, Tushar
+Nagarajan, Ilija Radosavovic, Santhosh Kumar Ramakrish-
+nan, Fiona Ryan, Jayant Sharma, Michael Wray, Meng-
+meng Xu, Eric Zhongcong Xu, Chen Zhao, Siddhant Bansal,
+Dhruv Batra, Vincent Cartillier, Sean Crane, Tien Do, Morrie
+Doulaty, Akshay Erapalli, Christoph Feichtenhofer, Adri-
+ano Fragomeni, Qichen Fu, Abrham Gebreselasie, Cristina
+Gonz´alez, James Hillis, Xuhua Huang, Yifei Huang, Wenqi
+Jia, Weslie Khoo, J´achym Kol´a˘ı, Satwik Kottur, Anurag Ku-
+mar, Federico Landini, Chao Li, Yanghao Li, Zhenqiang Li,
+9
+
+
+Karttikeya Mangalam, Raghava Modhugu, Jonathan Munro,
+Tullie Murrell, Takumi Nishiyasu, Will Price, Paola Ruiz
+Puentes, Merey Ramazanova, Leda Sari, Kiran Somasun-
+daram, Audrey Southerland, Yusuke Sugano, Ruijie Tao,
+Minh Vo, Yuchen Wang, Xindi Wu, Takuma Yagi, Ziwei
+Zhao, Yunyi Zhu, Pablo Arbel´aez, David Crandall, Dima
+Damen, Giovanni Maria Farinella, Christian Fuegen, Bernard
+Ghanem, Vamsi Krishna Ithapu, C. V. Jawahar, Hanbyul Joo,
+Kris Kitani, Haizhou Li, Richard Newcombe, Aude Oliva,
+Hyun Soo Park, James M. Rehg, Yoichi Sato, Jianbo Shi,
+Mike Zheng Shou, Antonio Torralba, Lorenzo Torresani,
+Mingfei Yan, and Jitendra Malik. Ego4D: Around the World
+in 3,000 Hours of Egocentric Video. In 2022 IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+pages 18973–18990, 2022. ISSN: 2575-7075. 6
+[20] Kristen Grauman, Andrew Westbury, Lorenzo Torresani,
+Kris Kitani, Jitendra Malik, Triantafyllos Afouras, Kumar
+Ashutosh, Vijay Baiyya, Siddhant Bansal, Bikram Boote,
+Eugene Byrne, Zach Chavis, Joya Chen, Feng Cheng, Fu-
+Jen Chu, Sean Crane, Avijit Dasgupta, Jing Dong, Maria
+Escobar, Cristhian Forigua, Abrham Gebreselasie, Sanjay
+Haresh, Jing Huang, Md Mohaiminul Islam, Suyog Jain,
+Rawal Khirodkar, Devansh Kukreja, Kevin J. Liang, Jia-
+Wei Liu, Sagnik Majumder, Yongsen Mao, Miguel Martin,
+Effrosyni Mavroudi, Tushar Nagarajan, Francesco Ragusa,
+Santhosh Kumar Ramakrishnan, Luigi Seminara, Arjun So-
+mayazulu, Yale Song, Shan Su, Zihui Xue, Edward Zhang,
+Jinxu Zhang, Angela Castillo, Changan Chen, Xinzhu Fu,
+Ryosuke Furuta, Cristina Gonzalez, Prince Gupta, Jiabo Hu,
+Yifei Huang, Yiming Huang, Weslie Khoo, Anush Kumar,
+Robert Kuo, Sach Lakhavani, Miao Liu, Mi Luo, Zhengyi
+Luo, Brighid Meredith, Austin Miller, Oluwatumininu Ogun-
+tola, Xiaqing Pan, Penny Peng, Shraman Pramanick, Merey
+Ramazanova, Fiona Ryan, Wei Shan, Kiran Somasundaram,
+Chenan Song, Audrey Southerland, Masatoshi Tateno, Huiyu
+Wang, Yuchen Wang, Takuma Yagi, Mingfei Yan, Xitong
+Yang, Zecheng Yu, Shengxin Cindy Zha, Chen Zhao, Zi-
+wei Zhao, Zhifan Zhu, Jeff Zhuo, Pablo Arbelaez, Gedas
+Bertasius, David Crandall, Dima Damen, Jakob Engel, Gio-
+vanni Maria Farinella, Antonino Furnari, Bernard Ghanem,
+Judy Hoffman, C. V. Jawahar, Richard Newcombe, Hyun Soo
+Park, James M. Rehg, Yoichi Sato, Manolis Savva, Jianbo
+Shi, Mike Zheng Shou, and Michael Wray. Ego-Exo4D:
+Understanding Skilled Human Activity from First- and Third-
+Person Perspectives, 2023. 4
+[21] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian
+Sun. Deep residual learning for image recognition. CoRR,
+abs/1512.03385, 2015. 2
+[22] Lianghua Huang, Xin Zhao, and Kaiqi Huang.
+GOT-
+10k: A Large High-Diversity Benchmark for Generic Ob-
+ject Tracking in the Wild. IEEE Transactions on Pattern
+Analysis and Machine Intelligence, 43(5):1562–1577, 2021.
+arXiv:1810.11981 [cs.CV]. 4
+[23] Xin Lai, Zhuotao Tian, Yukang Chen, Yanwei Li, Yuhui Yuan,
+Shu Liu, and Jiaya Jia. LISA: Reasoning Segmentation via
+Large Language Model, 2024. arXiv:2308.00692 [cs.CV]. 3
+[24] Shilong Liu, Zhaoyang Zeng, Tianhe Ren, Feng Li, Hao
+Zhang, Jie Yang, Qing Jiang, Chunyuan Li, Jianwei Yang,
+Hang Su, Jun Zhu, and Lei Zhang. Grounding dino: Marrying
+dino with grounded pre-training for open-set object detection,
+2024. 3
+[25] Tim Meinhardt, Alexander Kirillov, Laura Leal-Taix´e, and
+Christoph Feichtenhofer. TrackFormer: Multi-Object Track-
+ing With Transformers. pages 8844–8854, 2022. 3
+[26] Chiara Plizzari, Shubham Goel, Toby Perrett, Jacob Chalk,
+Angjoo Kanazawa, and Dima Damen. Spatial Cognition from
+Egocentric Video: Out of Sight, Not Out of Mind, 2024. 4
+[27] Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya
+Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry,
+Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen
+Krueger, and Ilya Sutskever.
+Learning transferable vi-
+sual models from natural language supervision.
+CoRR,
+abs/2103.00020, 2021. 3
+[28] Hanoona Rasheed, Muhammad Maaz, Sahal Shaji Mullap-
+pilly, Abdelrahman Shaker, Salman Khan, Hisham Cholakkal,
+Rao M. Anwer, Erix Xing, Ming-Hsuan Yang, and Fahad S.
+Khan. GLaMM: Pixel Grounding Large Multimodal Model,
+2024. arXiv:2311.03356 [cs.CV]. 3
+[29] Nikhila Ravi, Valentin Gabeur, Yuan-Ting Hu, Ronghang
+Hu, Chaitanya Ryali, Tengyu Ma, Haitham Khedr, Roman
+R¨adle, Chloe Rolland, Laura Gustafson, Eric Mintun, Junting
+Pan, Kalyan Vasudev Alwala, Nicolas Carion, Chao-Yuan
+Wu, Ross Girshick, Piotr Doll´ar, and Christoph Feichtenhofer.
+SAM 2: Segment Anything in Images and Videos, 2024.
+arXiv:2408.00714 [cs.CV]. 1, 3, 4, 6
+[30] Oriane Sim´eoni, Huy V. Vo, Maximilian Seitzer, Federico
+Baldassarre, Maxime Oquab, Cijo Jose, Vasil Khalidov, Marc
+Szafraniec, Seungeun Yi, Micha¨el Ramamonjisoa, Francisco
+Massa, Daniel Haziza, Luca Wehrstedt, Jianyuan Wang, Tim-
+oth´ee Darcet, Th´eo Moutakanni, Leonel Sentana, Claire
+Roberts, Andrea Vedaldi, Jamie Tolan, John Brandt, Camille
+Couprie, Julien Mairal, Herv´e J´egou, Patrick Labatut, and Pi-
+otr Bojanowski. DINOv3, 2025. arXiv:2508.10104 [cs.CV].
+6
+[31] Hao Tang, Kevin Liang, Matt Feiszli, and Weiyao Wang.
+EgoTracks: A Long-term Egocentric Visual Object Tracking
+Dataset, 2023. arXiv:2301.03213 [cs.CV]. 2, 3, 4, 6
+[32] Jovana Videnovic, Alan Lukezic, and Matej Kristan.
+A
+Distractor-Aware Memory for Visual Object Tracking with
+SAM2, 2024. 3, 1
+[33] Paul Voigtlaender, Jonathon Luiten, Philip H. S. Torr, and Bas-
+tian Leibe. Siam R-CNN: Visual Tracking by Re-Detection,
+2020. arXiv:1911.12836 [cs.CV]. 3
+[34] Bin Yan, Houwen Peng, Jianlong Fu, Dong Wang, and
+Huchuan Lu. Learning Spatio-Temporal Transformer for
+Visual Tracking, 2021. 3
+[35] Cheng-Yen Yang,
+Hsiang-Wei Huang,
+Wenhao Chai,
+Zhongyu Jiang, and Jenq-Neng Hwang. SAMURAI: Adapt-
+ing Segment Anything Model for Zero-Shot Visual Track-
+ing with Motion-Aware Memory, 2024. arXiv:2411.11922
+[cs.CV]. 3
+[36] Botao Ye, Hong Chang, Bingpeng Ma, Shiguang Shan,
+and Xilin Chen.
+Joint Feature Learning and Relation
+Modeling for Tracking: A One-Stream Framework, 2022.
+arXiv:2203.11991 [cs.CV]. 3
+10
+
+
+[37] Lichao Zhang, Abel Gonzalez-Garcia, Joost van de Weijer,
+Martin Danelljan, and Fahad Shahbaz Khan. Learning the
+Model Update for Siamese Trackers, 2019. arXiv:1908.00855
+[cs.CV]. 3
+[38] Jinguo Zhu, Weiyun Wang, Zhe Chen, Zhaoyang Liu, Shen-
+glong Ye, Lixin Gu, Hao Tian, Yuchen Duan, Weijie Su, Jie
+Shao, Zhangwei Gao, Erfei Cui, Xuehui Wang, Yue Cao,
+Yangzhou Liu, Xingguang Wei, Hongjie Zhang, Haomin
+Wang, Weiye Xu, Hao Li, Jiahao Wang, Nianchen Deng,
+Songze Li, Yinan He, Tan Jiang, Jiapeng Luo, Yi Wang, Con-
+ghui He, Botian Shi, Xingcheng Zhang, Wenqi Shao, Junjun
+He, Yingtong Xiong, Wenwen Qu, Peng Sun, Penglong Jiao,
+Han Lv, Lijun Wu, Kaipeng Zhang, Huipeng Deng, Jiaye Ge,
+Kai Chen, Limin Wang, Min Dou, Lewei Lu, Xizhou Zhu,
+Tong Lu, Dahua Lin, Yu Qiao, Jifeng Dai, and Wenhai Wang.
+Internvl3: Exploring advanced training and test-time recipes
+for open-source multimodal models, 2025. 3
+11
+
+
+Tracking-by-text: Supplementing Appearance-based Object Trackers with Textual
+Memory
+Supplementary Material
+Table 4. Sensitivity of Tracking-by-text to τsim, computed on the full TREK-150 benchmark and on the 38 sequences in which the target
+object disappears at least once. Best value per column in bold and the shaded row is our pre-defined operating threshold.
+Full TREK-150
+38 disappearance sequences
+Threshold
+SS
+NPS
+P
+R
+F1
+SS
+NPS
+P
+R
+F1
+SAM2 (no gate)
+0.715
+0.752
+0.758
+0.723
+0.740
+0.565
+0.591
+0.636
+0.564
+0.598
+0.60
+0.720
+0.758
+0.735
+0.730
+0.732
+0.559
+0.581
+0.558
+0.559
+0.559
+0.64
+0.727
+0.765
+0.742
+0.736
+0.739
+0.585
+0.610
+0.584
+0.586
+0.585
+0.68
+0.732
+0.771
+0.749
+0.743
+0.746
+0.607
+0.634
+0.609
+0.610
+0.610
+0.72
+0.736
+0.775
+0.758
+0.746
+0.752
+0.633
+0.664
+0.649
+0.637
+0.643
+0.76
+0.728
+0.766
+0.761
+0.737
+0.749
+0.608
+0.638
+0.647
+0.610
+0.628
+Ours (0.80)
+0.726
+0.763
+0.762
+0.735
+0.748
+0.607
+0.638
+0.653
+0.610
+0.630
+A. Additional Implementation Details
+In Algorithm 1, we summarize the Track-by-text execution
+where the reacquisition of a lost object track is part of a
+greater object tracking loop. Let Sv be SAM2 initialized
+for object tracking in video mode and Si be SAM2 in image
+mode. Since different model choices can be dropped in as
+replacements to parts of the system, we leave the functions
+describe, point, and ϕ as generic options for prompting
+a VLM, querying a grounding model, and mean-pooling
+features from an encoder. As mentioned in Section 4, we
+leave τsim = 0.80 after tuning on a small subset of training
+sequences of EgoTracks but ntrigger is held at 3 arbitrarily
+to prevent searching simply when SAM2 has a transitory
+lapse of judgment.
+B. Sensitivity Analysis
+To test the robustness of Tracking-by-text, we perform a
+sensitivity analysis on τsim which effectively gates when the
+pipeline should reprompt SAM2. Over the interval [0.64,
+0.8], SS stays above the baseline with little variation as de-
+scribed by Figure 7 with only τsim = 0.6 marginally under.
+The peak is found at τsim = 0.72 but does not widely stray
+from the general range of SS achieved by other thresholds
+around it. Table 4 maintains the same pattern across the
+greater TREK-150 dataset. As expected, the general trend
+is that a stricter threshold elicits higher precision since it is
+more conservative on what constitutes a viable re-injection
+point. As the threshold approaches 1.0, the pipeline is less
+likely to find matches and will defer to the original SAM2
+track, thereby meeting SAM2’s performance. As the thresh-
+old decreases, however, we can expect performance to more
+closely resemble that of the -DINO ablation.
+0.60
+0.64
+0.68
+0.72
+0.76
+0.80
+τsim
+-0.08
+-0.06
+-0.04
+-0.02
+0
++0.02
++0.04
++0.06
++0.08
+Δ Success vs. SAM2
+SAM2
+Figure 7. Sensitivity of τsim shown as the ∆Success between
+(Ours - SAM2). Success score reported over the sequences where
+Tracking-by-text is triggered across TREK-150 sequences contain-
+ing at least one disappearance (n=38). Threshold interval computed
+over [0.6,0.8] with a step size of 0.04.
+C. Limitations
+We acknowledge key limitations of the Tracking-by-text
+pipeline. Tracking-by-text triggers only when SAM2 be-
+lieves an object is missing and recovers false negatives. We
+assume trackers like SAM2 that may be used in this pipeline
+are robust when the object is in the scene and are unlikely to
+produce false positives. By design of the trigger system, the
+pipeline cannot prevent any incorrect predictions, which if
+made, will propagate into the pipeline and pollute the future
+predictions. While models like DAM4SAM [32] propose
+techniques to recognize potential distractors that may cause
+1
+
+
+false positives so they can be avoided, recognizing when
+SAM2 is already tracking the wrong object remains an open
+problem.
+D. Visualizations
+We provide visualizations of the pipeline and qualitative
+results here. This link also provides references to the exact
+subsets used for benchmarking.
+2
+
+
+Algorithm 1 Track-by-text pipeline execution order.
+Input: Frames F, initial box b0, threshold τsim, patience ntrigger
+Output: Per-frame bounding boxes out
+1: function REACQUIRE(f, ˆt, {hk}3
+k=1)
+2:
+(x, y) ←point(f, ˆt)
+▷localize in f
+3:
+{mj}3
+j=1 ←Si(f, (x, y))
+▷candidate masks
+4:
+(k∗, j∗) ←arg maxk,j cos
+ hk, ϕ(mj)
+
+5:
+return mj∗if cos
+ hk∗, ϕ(mj∗)
+
+> τsim else ∅
+6: H ←∅, c ←0, lost ←false, output ←∅
+7: for i = 1 to |F| do
+8:
+(m, s) ←Sv(fi, b0)
+9:
+if not lost then
+10:
+if s < 0 then
+11:
+c ←c + 1
+12:
+if c = ntrigger then
+13:
+lost ←True
+14:
+ˆt ←describe(H)
+▷describe target
+15:
+{hk}3
+k=1 ←k-medoids
+ {ϕ(p)}p∈H, 3
+
+▷get representative features
+16:
+else
+17:
+c ←0
+18:
+H ←H ∪{bbox(m)}
+19:
+else
+20:
+ˆm ←REACQUIRE(fi, ˆt, {hk}3
+k=1)
+21:
+if m = ∅then
+22:
+m ←ˆm
+23:
+if m̸ = ∅then
+24:
+H ←H ∪{Sv(fi, bbox(m))}
+25:
+c ←0
+26:
+lost ←False
+27:
+output ←output ∪bbox(m)
+3
